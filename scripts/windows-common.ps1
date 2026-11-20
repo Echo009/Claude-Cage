@@ -1,4 +1,4 @@
-# Shared build helpers. PowerShell 7 runs these scripts on Windows, macOS and Linux.
+﻿# Shared build helpers. PowerShell 7 runs these scripts on Windows, macOS and Linux.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -33,6 +33,109 @@ function Resolve-WindowsBuildDirectory {
         }
     }
     return $resolved
+}
+
+function Get-WindowsDosDeviceTarget {
+    param([Parameter(Mandatory)][string]$Drive)
+    if (-not $IsWindows) { return $null }
+    if (-not ('CageWin32DosDevice' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class CageWin32DosDevice {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint QueryDosDeviceW(string lpDeviceName, char[] lpTargetPath, uint ucchMax);
+
+    public static string Query(string deviceName) {
+        char[] buffer = new char[32768];
+        uint count = QueryDosDeviceW(deviceName, buffer, (uint)buffer.Length);
+        if (count == 0) {
+            return null;
+        }
+        int end = Array.IndexOf(buffer, '\0');
+        if (end < 0) {
+            end = (int)Math.Min(count, (uint)buffer.Length);
+        }
+        return new string(buffer, 0, end);
+    }
+}
+'@
+    }
+    return [CageWin32DosDevice]::Query($Drive)
+}
+
+function Expand-WindowsSubstPath {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [scriptblock]$QueryDosDevice = { param([string]$Drive) Get-WindowsDosDeviceTarget $Drive }
+    )
+    $current = $Path
+    $substExpanded = $false
+    for ($depth = 0; $depth -lt 8; $depth++) {
+        if ($current -notmatch '^([A-Za-z]:)(.*)$') { break }
+        $drive = $Matches[1]
+        $rest = $Matches[2]
+        $target = & $QueryDosDevice $drive
+        if (-not $target -or -not $target.StartsWith('\??\', [StringComparison]::Ordinal)) { break }
+        $mapped = $target.Substring(4)
+        if ($mapped.StartsWith('UNC\', [StringComparison]::OrdinalIgnoreCase)) {
+            $mapped = '\\' + $mapped.Substring(4)
+        }
+        $mappedBase = $mapped.TrimEnd('\', '/')
+        if (-not $rest) {
+            $current = $mapped
+        } elseif ($rest.StartsWith('\') -or $rest.StartsWith('/')) {
+            $current = $mappedBase + $rest
+        } else {
+            $current = $mappedBase + '\' + $rest
+        }
+        $substExpanded = $true
+    }
+    return [pscustomobject]@{
+        Path = $current
+        SubstExpanded = $substExpanded
+    }
+}
+
+function Resolve-WindowsPhysicalPath {
+    param(
+        [Parameter(Mandatory)][string]$Directory,
+        [scriptblock]$QueryDosDevice = { param([string]$Drive) Get-WindowsDosDeviceTarget $Drive }
+    )
+    $full = [IO.Path]::GetFullPath($Directory)
+    $first = Expand-WindowsSubstPath -Path $full -QueryDosDevice $QueryDosDevice
+    $resolved = Resolve-WindowsBuildDirectory $first.Path
+    $second = Expand-WindowsSubstPath -Path $resolved -QueryDosDevice $QueryDosDevice
+    return [pscustomobject]@{
+        Path = $second.Path
+        SubstExpanded = ($first.SubstExpanded -or $second.SubstExpanded)
+    }
+}
+
+function Get-WindowsQemuStagePathWarning {
+    param(
+        [Parameter(Mandatory)][string]$StagePath,
+        [string]$ResolvedPath,
+        [bool]$SubstExpanded = $false,
+        [int]$MaxLength = 48
+    )
+    if (-not $ResolvedPath) { $ResolvedPath = $StagePath }
+    $changed = -not [string]::Equals(
+        $ResolvedPath.TrimEnd('\', '/'),
+        $StagePath.TrimEnd('\', '/'),
+        [StringComparison]::OrdinalIgnoreCase
+    )
+    if ($SubstExpanded -and $ResolvedPath.Length -gt $MaxLength) {
+        return "QEMU build directory $StagePath is on a SUBST drive that resolves to long physical path $ResolvedPath (length $($ResolvedPath.Length) > $MaxLength); Python/pip expands SUBST drives to the physical path and may fail with 'The filename or extension is too long'. Set CAGE_QEMU_BUILD_ROOT to a short physical path such as C:\CageBuildTemp."
+    }
+    if ($changed -and $ResolvedPath.Length -gt $MaxLength) {
+        return "QEMU build directory $StagePath resolves to long physical path $ResolvedPath (length $($ResolvedPath.Length) > $MaxLength); pip may fail with 'The filename or extension is too long'. Set CAGE_QEMU_BUILD_ROOT to a short physical path such as C:\CageBuildTemp."
+    }
+    if ($StagePath.Length -gt $MaxLength -or $ResolvedPath.Length -gt $MaxLength) {
+        return "QEMU build directory $StagePath is long; pip may fail with 'The filename or extension is too long'. Set CAGE_QEMU_BUILD_ROOT to a short physical path such as C:\CageBuildTemp."
+    }
+    return $null
 }
 
 function Assert-WindowsWorkbenchTestBase {
@@ -302,24 +405,143 @@ function Expand-BuildArchive {
     Invoke-BuildTool $SevenZip @('x', '-y', '-bso0', '-bsp0', "-o$Destination", $Archive)
 }
 
+function Get-ResumableCurlCommand {
+    if ($IsWindows) {
+        $systemRoot = if ($env:SystemRoot) { $env:SystemRoot } else { 'C:\Windows' }
+        $systemCurl = Join-Path $systemRoot 'System32/curl.exe'
+        if (Test-Path -LiteralPath $systemCurl -PathType Leaf) { return $systemCurl }
+        return Get-BuildCommand @('curl.exe', 'curl') -Optional
+    }
+    return Get-BuildCommand @('curl') -Optional
+}
+
+function Invoke-ResumableCurlTransfer {
+    param(
+        [Parameter(Mandatory)][string]$CurlPath,
+        [Parameter(Mandatory)][string]$Uri,
+        [Parameter(Mandatory)][string]$Destination,
+        [bool]$Resume
+    )
+    $start = [Diagnostics.ProcessStartInfo]::new($CurlPath)
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $false
+    $arguments = @(
+        '--disable', '--fail', '--location', '--max-redirs', '5',
+        '--proto', '=https', '--proto-redir', '=https',
+        '--connect-timeout', '20', '--speed-limit', '1', '--speed-time', '45'
+    )
+    if ($Resume) { $arguments += @('--continue-at', '-') }
+    $arguments += @('--output', $Destination, '--write-out', '%{http_code}', $Uri)
+    foreach ($argument in $arguments) { $start.ArgumentList.Add($argument) }
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $http = $process.StandardOutput.ReadToEnd()
+        $process.WaitForExit()
+        return [pscustomobject]@{
+            Code = $process.ExitCode
+            Http = $http.Trim()
+        }
+    } finally { $process.Dispose() }
+}
+
+function Invoke-ResumableDownload {
+    param(
+        [Parameter(Mandatory)][string]$Uri,
+        [Parameter(Mandatory)][string]$Destination,
+        [int]$MaxTransfers = 64,
+        [scriptblock]$Transfer = $null,
+        [scriptblock]$SleepAction = $null
+    )
+    if ($Uri -notlike 'https://*') { throw 'Build downloads must use HTTPS.' }
+    $curl = if ($Transfer) { 'curl' } else { Get-ResumableCurlCommand }
+    if (-not $curl) {
+        Invoke-WebRequest -Uri $Uri -OutFile $Destination -TimeoutSec 600 -MaximumRedirection 5 -ErrorAction Stop
+        return
+    }
+    $name = [IO.Path]::GetFileName($Destination)
+    $parent = Split-Path -Parent $Destination
+    if ($parent) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+    $attempt = 1
+    $transfers = 1
+    while ($attempt -le 4 -and $transfers -le $MaxTransfers) {
+        $before = if (Test-Path -LiteralPath $Destination -PathType Leaf) { (Get-Item -LiteralPath $Destination).Length } else { 0 }
+        $resume = $before -gt 0
+        $result = if ($Transfer) {
+            & $Transfer $Uri $Destination $resume
+        } else {
+            Invoke-ResumableCurlTransfer -CurlPath $curl -Uri $Uri -Destination $Destination -Resume $resume
+        }
+        $code = [int]$result.Code
+        $http = [string]$result.Http
+        $permanentHttp = $code -eq 22 -and ($http -match '^4\d\d$') -and ($http -notin @('408', '425', '429'))
+        if ($permanentHttp -and -not ($resume -and $http -eq '416')) {
+            Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+            throw "Could not download $name (curl exit $code, HTTP $http)."
+        }
+        if ($code -eq 0 -or ($resume -and $http -eq '416')) {
+            if (Test-Path -LiteralPath $Destination -PathType Leaf) { return }
+            if (-not $resume -or $attempt -eq 4) {
+                throw "Could not download $name (curl exit $code, HTTP $http)."
+            }
+        } elseif ($attempt -lt 4 -and $resume -and ($code -in @(33, 36))) {
+            # Some proxies or origins do not support HTTP Range.
+            Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+        } else {
+            $kept = if (Test-Path -LiteralPath $Destination -PathType Leaf) { (Get-Item -LiteralPath $Destination).Length } else { 0 }
+            if ($transfers -eq $MaxTransfers -or ($attempt -eq 4 -and $kept -le $before)) {
+                Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+                throw "Could not download $name (curl exit $code, HTTP $http)."
+            }
+            if ($kept -gt $before) { $attempt = 0 }
+        }
+        $keptNow = if (Test-Path -LiteralPath $Destination -PathType Leaf) { (Get-Item -LiteralPath $Destination).Length } else { 0 }
+        Write-Warning "Retrying download of $name ($keptNow bytes kept)."
+        $delayMs = [Math]::Max($attempt, 1) * 500
+        if ($SleepAction) { & $SleepAction $delayMs } else { Start-Sleep -Milliseconds $delayMs }
+        $attempt++
+        $transfers++
+    }
+    Remove-Item -LiteralPath $Destination -Force -ErrorAction SilentlyContinue
+    throw "Could not download $name."
+}
+
 function Save-ReleaseSourceTar {
-    param([string]$Uri, [string]$Tar)
+    param(
+        [string]$Uri,
+        [string]$Tar,
+        [string]$ArchiveSha256 = $null,
+        [scriptblock]$Transfer = $null,
+        [scriptblock]$SleepAction = $null
+    )
     if ($Uri -notlike 'https://*') { throw 'Source archive downloads must use HTTPS.' }
     $gzip = "$Tar.gz"
     try {
-        Invoke-WebRequest -Uri $Uri -OutFile $gzip -TimeoutSec 120 -MaximumRedirection 5 -ErrorAction Stop
+        $fetcher = Join-Path $PSScriptRoot 'fetch-build-artifact.mjs'
+        $node = if (-not $Transfer -and $ArchiveSha256) { Get-BuildCommand @('node.exe', 'node') -Optional } else { $null }
+        if ($ArchiveSha256 -and $node -and (Test-Path -LiteralPath $fetcher -PathType Leaf)) {
+            Invoke-BuildTool $node @($fetcher, $Uri, $ArchiveSha256, $gzip)
+        } else {
+            Invoke-ResumableDownload -Uri $Uri -Destination $gzip -Transfer $Transfer -SleepAction $SleepAction
+        }
     } catch {
         Write-Warning "Release source download failed. Falling back to Git: $($_.Exception.Message)"
         return $false
     }
-    $inputStream = [IO.File]::OpenRead($gzip)
     try {
-        $stream = [IO.Compression.GZipStream]::new($inputStream, [IO.Compression.CompressionMode]::Decompress)
+        $inputStream = [IO.File]::OpenRead($gzip)
         try {
-            $outputStream = [IO.File]::Create($Tar)
-            try { $stream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
-        } finally { $stream.Dispose() }
-    } finally { $inputStream.Dispose() }
+            $stream = [IO.Compression.GZipStream]::new($inputStream, [IO.Compression.CompressionMode]::Decompress)
+            try {
+                $outputStream = [IO.File]::Create($Tar)
+                try { $stream.CopyTo($outputStream) } finally { $outputStream.Dispose() }
+            } finally { $stream.Dispose() }
+        } finally { $inputStream.Dispose() }
+    } catch {
+        Remove-Item -LiteralPath $gzip, $Tar -Force -ErrorAction SilentlyContinue
+        Write-Warning "Release source archive decompression failed. Falling back to Git: $($_.Exception.Message)"
+        return $false
+    }
     return $true
 }
 
@@ -331,7 +553,8 @@ function Get-VerifiedGitArchive {
         New-Item -ItemType Directory -Path $stage -Force | Out-Null
         $partial = Join-Path $stage 'source.tar'
         try {
-            $fromRelease = $Dependency.PSObject.Properties['archiveUrl'] -and (Save-ReleaseSourceTar $Dependency.archiveUrl $partial)
+            $archiveSha256 = if ($Dependency.PSObject.Properties['archiveSha256']) { [string]$Dependency.archiveSha256 } else { $null }
+            $fromRelease = $Dependency.PSObject.Properties['archiveUrl'] -and (Save-ReleaseSourceTar -Uri $Dependency.archiveUrl -Tar $partial -ArchiveSha256 $archiveSha256)
             if (-not $fromRelease) {
                 $git = Get-BuildCommand @('git.exe', 'git')
                 $checkout = Join-Path $stage 'git'

@@ -5,12 +5,13 @@ package hostbridge
 import (
 	"os/exec"
 	"strconv"
-	"syscall"
+
+	"github.com/sylvinus/agent-vm/internal/host"
 )
 
 func shellCommand(command string) *exec.Cmd {
 	cmd := exec.Command("powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	host.HideCommandWindow(cmd)
 	return cmd
 }
 
@@ -26,16 +27,20 @@ func lookProgram(name string, _ []string) string { return name }
 // hideWindow keeps a console program from opening a window of its own: the
 // application has no console for it to share.
 func hideWindow(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
+	host.HideCommandWindow(cmd)
+}
+
+func killTreeCommand(pid int) *exec.Cmd {
+	kill := exec.Command("taskkill.exe", "/T", "/F", "/PID", strconv.Itoa(pid))
+	host.HideCommandWindow(kill)
+	return kill
 }
 
 func killTree(cmd *exec.Cmd) {
 	if cmd.Process == nil {
 		return
 	}
-	kill := exec.Command("taskkill.exe", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
-	kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	if kill.Run() != nil {
+	if killTreeCommand(cmd.Process.Pid).Run() != nil {
 		_ = cmd.Process.Kill()
 	}
 }

@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 [CmdletBinding()]
 param(
     [string]$DependencyCache,
@@ -53,10 +53,13 @@ function Build-WindowsQemuRuntime {
         catch [UnauthorizedAccessException], [IO.IOException] { continue }
     }
     # QEMU configure installs Python packages through pip, whose nested wheel
-    # cache paths below this directory can exceed MAX_PATH. SUBST drives do not
-    # help because Python expands them to the physical path.
-    if ($stage -and $stage.Length -gt 48) {
-        Write-Warning "QEMU build directory $stage is long; pip may fail with 'The filename or extension is too long'. Set CAGE_QEMU_BUILD_ROOT to a short physical path such as C:\CageBuildTemp."
+    # cache paths below this directory can exceed MAX_PATH. Resolve SUBST drives
+    # and directory junctions/symlinks before checking length, because Python
+    # expands them to the underlying physical path.
+    if ($stage) {
+        $physical = Resolve-WindowsPhysicalPath $stage
+        $warning = Get-WindowsQemuStagePathWarning -StagePath $stage -ResolvedPath $physical.Path -SubstExpanded $physical.SubstExpanded
+        if ($warning) { Write-Warning $warning }
     }
     if (-not $stage) {
         throw 'QEMU needs a writable, short local build path with ASCII characters and no spaces. Create one and set CAGE_QEMU_BUILD_ROOT to it.'

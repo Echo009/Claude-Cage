@@ -1,10 +1,18 @@
 package vm
 
 import (
+	"context"
 	"testing"
 
 	"golang.org/x/sys/windows"
 )
+
+func TestWindowsQEMUQueryCommandHidesWindow(t *testing.T) {
+	cmd := windowsQEMUQueryCommand(context.Background(), 4242)
+	if cmd.SysProcAttr == nil || !cmd.SysProcAttr.HideWindow || cmd.SysProcAttr.CreationFlags&windows.CREATE_NO_WINDOW == 0 {
+		t.Fatalf("expected hidden console attributes, got %+v", cmd.SysProcAttr)
+	}
+}
 
 func TestWindowsQEMUIdentityHandlesSpacesAndRequiresInstance(t *testing.T) {
 	dir := `C:\Users\测试 User\.claude-cage\state\lima\test`
