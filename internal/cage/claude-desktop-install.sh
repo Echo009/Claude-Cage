@@ -10,12 +10,33 @@ fi
 case "$(dpkg --print-architecture)" in arm64|amd64) ;; *) echo 'Unsupported desktop architecture.' >&2; exit 1;; esac
 apt_get() {
   local status
-  if sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get -o DPkg::Lock::Timeout=60 "$@" </dev/null; then
+  if sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=60 "$@" </dev/null; then
     return 0
   else
     status=$?
   fi
   printf 'APT_FAILED exit=%s command=apt-get %s\n' "$status" "$*" >&2
+  return "$status"
+}
+fetch_signing_key() {
+  local destination="$1" attempts=4 attempt status http
+  for ((attempt=1; attempt<=attempts; attempt++)); do
+    rm -f "$destination"
+    if http="$(cage_curl_download "$destination" --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --connect-timeout 15 --write-out '%{http_code}' https://downloads.claude.ai/claude-desktop/key.asc -o "$destination" </dev/null)"; then
+      return 0
+    else
+      status=$?
+    fi
+    case "$status" in
+      5|6|7|18|28|35|52|55|56|92) ;; # Connection, partial body, TLS EOF or timeout.
+      22) case "$http" in 408|429|500|502|503|504) ;; *) return "$status" ;; esac ;;
+      *) return "$status" ;;
+    esac
+    if [ "$attempt" != "$attempts" ]; then
+      printf '下载签名密钥中断（退出码 %s），正在重试（%s/%s）…\n' "$status" "$((attempt + 1))" "$attempts" >&2
+      sleep "$attempt"
+    fi
+  done
   return "$status"
 }
 printf '正在准备安装依赖…\n'
@@ -24,9 +45,9 @@ apt_get update
 # resolving Claude, so apt does not pull in a KDE/Qt desktop toolchain.
 apt_get install -y --no-install-recommends ca-certificates curl gnupg dbus-x11 xauth x11-utils x11-xserver-utils tigervnc-standalone-server tigervnc-tools openbox gnome-keyring gcr bubblewrap socat openssh-client libglib2.0-bin ibus ibus-gtk3 gir1.2-ibus-1.0 gir1.2-gtk-3.0 python3-gi python3-pil python3-xlib xsettingsd
 temporary=$(mktemp -d)
-trap 'rm -rf "$temporary"' EXIT
+trap 'rm -rf "$temporary"; [ -z "${_curl_compat_home:-}" ] || rm -rf "$_curl_compat_home"' EXIT
 printf '正在验证 Anthropic 安装源…\n'
-cage_curl_download "$temporary/key.asc" --proto '=https' --proto-redir '=https' -fSL --connect-timeout 15 https://downloads.claude.ai/claude-desktop/key.asc -o "$temporary/key.asc"
+fetch_signing_key "$temporary/key.asc"
 fingerprint=$(gpg --batch --show-keys --with-colons "$temporary/key.asc" | awk -F: '$1 == "fpr" {print $10; exit}')
 test "$fingerprint" = 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE || { echo 'Anthropic signing key did not match; installation stopped.' >&2; exit 1; }
 sudo install -m 0644 "$temporary/key.asc" /usr/share/keyrings/claude-desktop-archive-keyring.asc
