@@ -340,6 +340,29 @@ try {
     Check ((Get-Content (Join-Path $old 'my-project/work.txt') -Raw) -eq 'kept project') 'The kept-data update lost a project.'
     Check (!(Test-Path -LiteralPath $backup) -and !(Test-Path -LiteralPath $receipt)) 'The kept-data update left its backup or receipt.'
     if ($windows) {
+        # A briefly held staged file (such as an antivirus scan during attach)
+        # succeeds once the transient lock clears within the retry window.
+        $scenario = Join-Path $root 'attach-transient-lock'
+        $old = Join-Path $scenario 'installed'; $stage = Join-Path $scenario 'staged'; $receipt = Join-Path $scenario 'receipt.json'
+        $backup = $old + '-backup'
+        App $old 'old'; App $stage 'new'
+        Write-File (Join-Path $old 'CageData/vm/disk.vhdx') 'persistent disk'
+        Invoke-Helper @('-Operation','prepare','-Source',$old,'-Target',$stage,'-Receipt',$receipt,'-Backup',$backup,'-KeepInPlace','CageData')
+        Invoke-Helper @('-Operation','detach','-Source',$old,'-Target',$backup,'-Receipt',$receipt)
+        Invoke-Helper @('-Operation','move','-Source',$backup,'-Target',$stage,'-Receipt',$receipt)
+        $transientLock = [IO.File]::Open((Join-Path $stage 'program.txt'), 'Open', 'Read', 'Read')
+        $releaser = $null
+        try {
+            $releaser = [Threading.Timer]::new([Threading.TimerCallback]{ param($stream) try { $stream.Dispose() } catch {} }, $transientLock, 400, [Threading.Timeout]::Infinite)
+            Invoke-Helper @('-Operation','attach','-Source',$stage,'-Target',$old,'-Receipt',$receipt)
+        } finally {
+            if ($releaser) { $releaser.Dispose() }
+            try { $transientLock.Dispose() } catch {}
+        }
+        Check ((Get-Content (Join-Path $old 'program.txt') -Raw) -eq 'new') 'Attach did not recover after a transient file lock cleared.'
+        Check (!(Test-Path -LiteralPath $stage)) 'Attach left the staged folder behind after retry.'
+        Invoke-Helper @('-Operation','cleanup','-Source',$backup,'-Target',$old,'-Receipt',$receipt)
+
         # An open program file blocks detaching; every moved entry returns and
         # the diagnostic names only the kind of entry, never its path.
         $scenario = Join-Path $root 'detach-rollback'
@@ -381,6 +404,59 @@ try {
     $previousCopies = @(Get-ChildItem (Join-Path $old 'Cage-preserved-files') -File -Recurse)
     Check (@($previousCopies | Where-Object { (Get-Content $_.FullName -Raw) -eq 'before attempted update' }).Count -eq 1) 'Legacy recovery deleted the previous project version.'
     Check (@($previousCopies | Where-Object { (Get-Content $_.FullName -Raw) -eq 'old personal file' }).Count -eq 1) 'Legacy recovery deleted the previous personal-file version.'
+    # Cross-platform unit checks for Move-TopLevel transient retry helpers.
+    $parseErrors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile($helper, [ref]$null, [ref]$parseErrors)
+    Check (@($parseErrors).Count -eq 0) 'installation-files.ps1 has PowerShell parse errors.'
+    $retryFunctions = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in @('Test-TransientMoveError', 'Invoke-MoveWithRetry') }, $false))
+    Check ($retryFunctions.Count -eq 2) 'Expected Test-TransientMoveError and Invoke-MoveWithRetry in installation-files.ps1.'
+    foreach ($fn in $retryFunctions) { Invoke-Expression $fn.Extent.Text }
+
+    Check (Test-TransientMoveError ([UnauthorizedAccessException]::new('denied'))) 'UnauthorizedAccessException was not treated as transient.'
+    Check (Test-TransientMoveError ([Management.Automation.MethodInvocationException]::new('wrapped', [UnauthorizedAccessException]::new('denied')))) 'Wrapped UnauthorizedAccessException was not treated as transient.'
+    Check (Test-TransientMoveError ([IO.IOException]::new('access denied', -2147024891))) 'IOException 0x80070005 was not treated as transient.'
+    Check (Test-TransientMoveError ([Management.Automation.MethodInvocationException]::new('wrapped', [IO.IOException]::new('sharing violation', -2147024864)))) 'Wrapped IOException 0x80070020 was not treated as transient.'
+    Check (Test-TransientMoveError ([IO.IOException]::new('lock violation', -2147024863))) 'IOException 0x80070021 was not treated as transient.'
+    Check (!(Test-TransientMoveError ([IO.DirectoryNotFoundException]::new('missing')))) 'DirectoryNotFoundException was misclassified as transient.'
+    Check (!(Test-TransientMoveError ([IO.FileNotFoundException]::new('missing')))) 'FileNotFoundException was misclassified as transient.'
+    Check (!(Test-TransientMoveError ([IO.IOException]::new('already exists', -2147024713)))) 'IOException 0x800700B7 was misclassified as transient.'
+    Check (!(Test-TransientMoveError ([InvalidOperationException]::new('other')))) 'InvalidOperationException was misclassified as transient.'
+
+    $attempts = 0
+    $sleeps = [Collections.Generic.List[int]]::new()
+    Invoke-MoveWithRetry -Action {
+        $script:attempts++
+        if ($script:attempts -eq 1) { throw [Management.Automation.MethodInvocationException]::new('wrapped', [UnauthorizedAccessException]::new('denied')) }
+        if ($script:attempts -eq 2) { throw [IO.IOException]::new('access denied', -2147024891) }
+        if ($script:attempts -eq 3) { throw [IO.IOException]::new('sharing violation', -2147024864) }
+        if ($script:attempts -eq 4) { throw [IO.IOException]::new('lock violation', -2147024863) }
+        if ($script:attempts -eq 5) { throw [UnauthorizedAccessException]::new('denied') }
+    } -MaxAttempts 8 -InitialDelayMs 100 -MaxDelayMs 500 -SleepAction { param($ms) $sleeps.Add($ms) }
+    Check ($attempts -eq 6) "Expected 6 attempts for transient recovery, got $attempts."
+    Check (($sleeps -join ',') -eq '100,200,400,500,500') "Unexpected backoff sequence: $($sleeps -join ',')."
+
+    $permanentAttempts = 0
+    $permanentSleeps = [Collections.Generic.List[int]]::new()
+    $permanentThrew = $false
+    try {
+        Invoke-MoveWithRetry -Action {
+            $script:permanentAttempts++
+            throw [IO.DirectoryNotFoundException]::new('missing')
+        } -MaxAttempts 5 -InitialDelayMs 100 -MaxDelayMs 500 -SleepAction { param($ms) $permanentSleeps.Add($ms) }
+    } catch [IO.DirectoryNotFoundException] { $permanentThrew = $true }
+    Check ($permanentThrew -and $permanentAttempts -eq 1 -and $permanentSleeps.Count -eq 0) 'Permanent error was retried unexpectedly.'
+
+    $exhaustedAttempts = 0
+    $exhaustedSleeps = [Collections.Generic.List[int]]::new()
+    $exhaustedHResult = 0
+    try {
+        Invoke-MoveWithRetry -Action {
+            $script:exhaustedAttempts++
+            throw [IO.IOException]::new('persistent access denied', -2147024891)
+        } -MaxAttempts 4 -InitialDelayMs 50 -MaxDelayMs 150 -SleepAction { param($ms) $exhaustedSleeps.Add($ms) }
+    } catch { $exhaustedHResult = $_.Exception.HResult }
+    Check ($exhaustedAttempts -eq 4 -and ($exhaustedSleeps -join ',') -eq '50,100,150' -and $exhaustedHResult -eq -2147024891) 'Exhausted transient retry did not preserve bounded attempts or HResult.'
+
     if ($windows) {
         & $HelperShell -NoProfile -File (Join-Path $PSScriptRoot 'test-windows-verified-file-deletion.ps1')
         if ($LASTEXITCODE -ne 0) { throw 'Verified-handle deletion regression failed.' }

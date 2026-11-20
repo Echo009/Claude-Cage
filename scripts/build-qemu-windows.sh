@@ -75,16 +75,27 @@ if [[ "$phase" == configure ]]; then
     cd "$build_dir"
     # Let configure resolve its source path relative to the build directory.
     # This avoids passing an already converted drive path to a second shell.
+    configure_log="$TMPDIR/qemu-configure.log"
+    set +e
     ../source/configure --target-list=x86_64-softmmu --without-default-features \
         --prefix=C:/CageQemu --bindir=. --datadir=share --with-suffix= \
         --extra-cflags=-D_WIN32_WINNT=0x0A00 \
         --enable-whpx --enable-tcg --enable-pixman --enable-slirp --enable-tools \
         --disable-docs --disable-guest-agent --disable-werror \
-        --disable-debug-info -Dcage_install_bundle=false || {
-        status=$?
+        --disable-debug-info -Dcage_install_bundle=false 2>&1 | tee "$configure_log"
+    status=${PIPESTATUS[0]}
+    set -e
+    if (( status != 0 )); then
+        configure_logs=()
+        for log_file in "$configure_log" "$build_dir/config.log" "$build_dir/meson-logs/meson-log.txt"; do
+            [[ -f "$log_file" ]] && configure_logs+=("$log_file")
+        done
+        if (( ${#configure_logs[@]} )) && grep -Eqi 'filename or extension is too long|file name too long' "${configure_logs[@]}"; then
+            printf 'Hint: QEMU configure hit a Windows path-length limit (MAX_PATH). Set CAGE_QEMU_BUILD_ROOT to a short physical path such as C:\\CageBuildTemp (SUBST drives do not help because Python expands them to the original physical path).\n' >&2
+        fi
         printf 'QEMU configuration failed. Check config.log and meson-logs/meson-log.txt under %s.\n' "$(cygpath -w "$build_dir")" >&2
         exit "$status"
-    }
+    fi
     exit
 fi
 [[ "$phase" == package ]] || { echo "Unknown QEMU build phase: $phase" >&2; exit 2; }

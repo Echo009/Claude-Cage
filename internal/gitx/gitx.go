@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/sylvinus/agent-vm/internal/host"
 )
 
 // Untrusted is git for agent-vm's own calls in a folder the VM can write.
@@ -22,6 +24,7 @@ import (
 // that read the index, and --no-pager the pager its config would start.
 func Untrusted(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false"}, args...)...)
+	host.HideCommandWindow(cmd)
 	if available, err := Available(ctx); err != nil {
 		cmd.Err = err
 	} else if !available {

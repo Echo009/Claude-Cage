@@ -103,8 +103,7 @@ func Validate(ctx context.Context, profile string, s Store) error {
 	f.Close()
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, core, "-t", "-d", dir, "-f", f.Name())
-	cmd.Env = coreEnvironment(dir)
+	cmd := validateCoreCommand(ctx, core, dir, f.Name())
 	output := diagnostics.New(profile).Stream("proxy-validation", "error")
 	defer output.Close()
 	cmd.Stdout, cmd.Stderr = output, output
@@ -112,6 +111,13 @@ func Validate(ctx context.Context, profile string, s Store) error {
 		return errors.New("随附的 Mihomo 核心未通过配置校验，请核对节点协议和参数；可在设置的“日志与诊断”中导出诊断包查看校验记录；原配置已保留")
 	}
 	return nil
+}
+
+func validateCoreCommand(ctx context.Context, core, dir, file string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, core, "-t", "-d", dir, "-f", file)
+	cmd.Env = coreEnvironment(dir)
+	host.HideCommandWindow(cmd)
+	return cmd
 }
 func API(ctx context.Context, profile, method, path string, body any, reply any) error {
 	tr := &http.Transport{Proxy: nil, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

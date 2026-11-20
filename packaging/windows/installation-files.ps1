@@ -146,6 +146,56 @@ function Program-Names([string]$Root) {
     return ,$names
 }
 
+# Security software can briefly hold files just unpacked into the staging
+# directory, causing Win32 ERROR_ACCESS_DENIED (0x80070005),
+# ERROR_SHARING_VIOLATION (0x80070020) or ERROR_LOCK_VIOLATION (0x80070021)
+# on directory/file renames. Retry with bounded backoff (~10s), matching the
+# fresh-install MoveFileExW retry window in Cage.nsi.
+function Test-TransientMoveError([Exception]$Exception) {
+    $transientHResults = @(
+        -2147024891, # 0x80070005 ERROR_ACCESS_DENIED
+        -2147024864, # 0x80070020 ERROR_SHARING_VIOLATION
+        -2147024863  # 0x80070021 ERROR_LOCK_VIOLATION
+    )
+    $current = $Exception
+    for ($depth = 0; $current -and $depth -lt 4; $depth++) {
+        if ($current -is [UnauthorizedAccessException]) { return $true }
+        if ($current -is [IO.IOException] -and ($current.HResult -in $transientHResults)) { return $true }
+        $current = $current.InnerException
+    }
+    return $false
+}
+
+function Invoke-MoveWithRetry(
+    [scriptblock]$Action,
+    [int]$MaxAttempts = 21,
+    [int]$InitialDelayMs = 100,
+    [int]$MaxDelayMs = 500,
+    [scriptblock]$SleepAction = $null
+) {
+    $delayMs = $InitialDelayMs
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            & $Action
+            return
+        } catch {
+            if ($attempt -ge $MaxAttempts -or !(Test-TransientMoveError $_.Exception)) {
+                throw
+            }
+            if ($SleepAction) { & $SleepAction $delayMs }
+            else { Start-Sleep -Milliseconds $delayMs }
+            $delayMs = [Math]::Min($MaxDelayMs, $delayMs * 2)
+        }
+    }
+}
+
+function Move-Entry([string]$SourcePath, [string]$DestinationPath, [bool]$IsDirectory) {
+    Invoke-MoveWithRetry {
+        if ($IsDirectory) { [IO.Directory]::Move($SourcePath, $DestinationPath) }
+        else { [IO.File]::Move($SourcePath, $DestinationPath) }
+    }
+}
+
 # Renaming the installation folder as a whole fails while any file below it is
 # open without delete sharing, as a registered VM's disk or configuration can
 # be, or while a process works in that folder. Moving its top-level entries
@@ -164,8 +214,8 @@ function Move-TopLevel([string]$From, [string]$To, [string[]]$Keep, [switch]$Rem
                 else { 'personal' }
             $destination = Join-Path $To $entry.Name
             if (Get-Item -LiteralPath $destination -Force -ErrorAction SilentlyContinue) { throw 'The destination already has an entry of this name.' }
-            if ($entry.Attributes -band [IO.FileAttributes]::Directory) { [IO.Directory]::Move($entry.FullName, $destination) }
-            else { [IO.File]::Move($entry.FullName, $destination) }
+            $isDirectory = [bool]($entry.Attributes -band [IO.FileAttributes]::Directory)
+            Move-Entry $entry.FullName $destination $isDirectory
             $moved.Add($entry.Name)
         }
         $script:blockedEntry = $null
@@ -174,8 +224,8 @@ function Move-TopLevel([string]$From, [string]$To, [string[]]$Keep, [switch]$Rem
         for ($index = $moved.Count - 1; $index -ge 0; $index--) {
             $current = Get-Item -LiteralPath (Join-Path $To $moved[$index]) -Force
             $original = Join-Path $From $moved[$index]
-            if ($current.Attributes -band [IO.FileAttributes]::Directory) { [IO.Directory]::Move($current.FullName, $original) }
-            else { [IO.File]::Move($current.FullName, $original) }
+            $isDirectory = [bool]($current.Attributes -band [IO.FileAttributes]::Directory)
+            Move-Entry $current.FullName $original $isDirectory
         }
         if ($RemoveEmptyTarget -and !@(Get-ChildItem -LiteralPath $To -Force).Count) { [IO.Directory]::Delete($To) }
         throw $failure
