@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/sylvinus/agent-vm/internal/host"
 	"github.com/sylvinus/agent-vm/internal/hostimage"
 	"github.com/sylvinus/agent-vm/internal/managedproxy"
+	"github.com/sylvinus/agent-vm/internal/vm"
 )
 
 var loadConfig = cage.Load
@@ -284,7 +286,7 @@ func (s *Server) runCage(args ...string) error {
 			cmd.Dir = s.profile
 		}
 	}
-	cmd.Env = append(os.Environ(), cage.ConfigEnv+"="+s.configPath)
+	cmd.Env = append(s.cageCommandEnv(), cage.ConfigEnv+"="+s.configPath)
 	execution := s.jobs.execution()
 	if len(args) == 1 && args[0] == "setup" {
 		cmd.Env = append(cmd.Env, "CAGE_SETUP_PROGRESS=1")
@@ -560,6 +562,92 @@ type jobRecoveryError struct {
 func (e *jobRecoveryError) Error() string { return e.Err.Error() }
 func (e *jobRecoveryError) Unwrap() error { return e.Err }
 
+type pendingStaticDraftError struct{ error }
+
+func (e pendingStaticDraftError) Unwrap() error { return e.error }
+
+func (s *Server) cageCommandEnv() []string {
+	limaBackendMu.Lock()
+	env := os.Environ()
+	userLimaHome := vm.UserLimaHome()
+	limaBackendMu.Unlock()
+	return sanitizeCageLimaHomeEnv(env, s.deviceResetLimaHome(), userLimaHome)
+}
+
+func sanitizeCageLimaHomeEnv(env []string, cageLimaHome, userLimaHome string) []string {
+	current := ""
+	hasLimaHome := false
+	for _, entry := range env {
+		key, val, ok := strings.Cut(entry, "=")
+		if ok && sameEnvKey(key, "LIMA_HOME") {
+			hasLimaHome = true
+			current = val
+		}
+	}
+	if !hasLimaHome || !sameLimaHomePath(current, cageLimaHome) {
+		return slices.Clone(env)
+	}
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, ok := strings.Cut(entry, "=")
+		if ok && sameEnvKey(key, "LIMA_HOME") {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	if userLimaHome != "" {
+		filtered = append(filtered, "LIMA_HOME="+userLimaHome)
+	}
+	return filtered
+}
+
+func sameEnvKey(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func sameLimaHomePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if fa, err := os.Stat(a); err == nil {
+		if fb, err := os.Stat(b); err == nil {
+			return os.SameFile(fa, fb)
+		}
+	}
+	ca := canonicalPath(a)
+	cb := canonicalPath(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+func canonicalPath(p string) string {
+	p = filepath.Clean(p)
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return resolved
+	}
+	var tail []string
+	cur := p
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(append([]string{resolved}, tail...)...)
+		}
+	}
+}
+
 func (s *Server) apply(v savedProfile, validate bool) error {
 	return s.applyWithOptions(v, validate, false)
 }
@@ -713,7 +801,11 @@ func (s *Server) applyWithOptions(v savedProfile, validate, saveStaticDraft bool
 		}
 	}
 	if pendingStaticDraftErr != nil {
-		return networkCheckError{fmt.Errorf("已保存待验证的静态 IP 基准（%s），外网保持关闭。待代理恢复后请重新检测联网，实时出口、国家与隔离检查全部通过前不会放行外网：%w", v.Config.ExitPolicy.IP, pendingStaticDraftErr)}
+		draftErr := fmt.Errorf("已保存待验证的静态 IP 基准（%s），外网保持关闭。待代理恢复后请重新检测联网，实时出口、国家与隔离检查全部通过前不会放行外网：%w", v.Config.ExitPolicy.IP, pendingStaticDraftErr)
+		if changed && wasReady {
+			return networkCheckError{draftErr}
+		}
+		return pendingStaticDraftError{draftErr}
 	}
 	return nil
 }

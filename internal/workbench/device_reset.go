@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
@@ -230,30 +231,53 @@ func (s *Server) deviceResetLimaHome() string {
 	return filepath.Join(s.profile, "state", "lima")
 }
 
-func (s *Server) limaBackend() (*vm.Lima, error) {
-	return vm.NewLima(s.deviceResetLimaHome(), filepath.Join(s.profile, "state"))
+var limaBackendMu sync.Mutex
+
+func (s *Server) withLimaBackend(fn func(*vm.Lima) error) error {
+	limaBackendMu.Lock()
+	defer limaBackendMu.Unlock()
+	prev, had := os.LookupEnv("LIMA_HOME")
+	b, err := vm.NewLima(s.deviceResetLimaHome(), filepath.Join(s.profile, "state"))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if had {
+			_ = os.Setenv("LIMA_HOME", prev)
+		} else {
+			_ = os.Unsetenv("LIMA_HOME")
+		}
+	}()
+	return fn(b)
 }
 
 func (s *Server) hookCurrentLima(ctx context.Context, name string) (vm.IdentityInfo, error) {
 	if s.deviceReset.currentLima != nil {
 		return s.deviceReset.currentLima(ctx, name)
 	}
-	b, err := s.limaBackend()
-	if err != nil {
-		return vm.IdentityInfo{}, err
-	}
-	return b.CurrentIdentity(ctx, name)
+	var info vm.IdentityInfo
+	err := s.withLimaBackend(func(b *vm.Lima) error {
+		var err error
+		info, err = b.CurrentIdentity(ctx, name)
+		return err
+	})
+	return info, err
 }
 
 func (s *Server) hookRotateLima(ctx context.Context, name string, next *guestidentity.Identity) (*guestidentity.Identity, bool, error) {
 	if s.deviceReset.rotateLima != nil {
 		return s.deviceReset.rotateLima(ctx, name, next)
 	}
-	b, err := s.limaBackend()
-	if err != nil {
-		return nil, false, err
-	}
-	return b.RotateIdentity(ctx, name, next)
+	var (
+		previous *guestidentity.Identity
+		vzReset  bool
+	)
+	err := s.withLimaBackend(func(b *vm.Lima) error {
+		var err error
+		previous, vzReset, err = b.RotateIdentity(ctx, name, next)
+		return err
+	})
+	return previous, vzReset, err
 }
 
 func (s *Server) hookStopEnv() error {
