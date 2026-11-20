@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sylvinus/agent-vm/internal/cage"
@@ -303,6 +304,21 @@ func proposedSettings(input Settings, old cage.Config, profile string) (cage.Con
 	}
 	return c, p, nil
 }
+func workspaceResolveError(err error) error {
+	switch {
+	case errors.Is(err, errors.ErrUnsupported):
+		return errors.New("当前目录所在的虚拟盘或网络挂载文件系统不支持安全的路径校验，暂无法直接添加为项目。请改用本地磁盘目录，或将文件同步到本地后再添加。")
+	case errors.Is(err, os.ErrNotExist):
+		return errors.New("项目目录不存在，请检查路径是否正确，或确认外接磁盘与网络驱动器已连接")
+	case errors.Is(err, os.ErrPermission):
+		return errors.New("没有权限访问该项目目录，请检查文件夹权限或更换目录")
+	case errors.Is(err, syscall.ENOTDIR):
+		return errors.New("请选择一个项目文件夹")
+	default:
+		return errors.New("无法访问项目目录，请确认目录所在磁盘或挂载驱动器已就绪后重试")
+	}
+}
+
 func validateWorkspace(path, profile string) (string, error) {
 	home, _ := os.UserHomeDir()
 	if strings.HasPrefix(path, "~/") {
@@ -314,10 +330,13 @@ func validateWorkspace(path, profile string) (string, error) {
 	}
 	abs, err = paths.Resolve(abs)
 	if err != nil {
-		return "", errors.New("项目目录不存在或无法访问")
+		return "", workspaceResolveError(err)
 	}
 	st, err := os.Stat(abs)
-	if err != nil || !st.IsDir() {
+	if err != nil {
+		return "", workspaceResolveError(err)
+	}
+	if !st.IsDir() {
 		return "", errors.New("请选择一个项目文件夹")
 	}
 	if realHome, err := paths.Resolve(home); err == nil {
