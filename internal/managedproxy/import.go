@@ -118,6 +118,10 @@ func parseNodes(data []byte, sourceID string) ([]Node, []NodeIssue, error) {
 				issue.Reason = "SSH 节点的 private-key 必须直接填写私钥内容，不能引用本机文件"
 			} else if unsafeOption(withoutSSHPrivateKey(p)) {
 				issue.Reason = "节点不能引用本机文件、网络接口或额外路由"
+			} else if typ == "ssh" {
+				if err := normalizeSSHHostKeys(p); err != nil {
+					issue.Reason = err.Error()
+				}
 			} else if typ == "hysteria2" {
 				if err := normalizeHysteria2(p); err != nil {
 					issue.Reason = err.Error()
@@ -349,6 +353,118 @@ func withoutSSHPrivateKey(p map[string]any) map[string]any {
 	clone := maps.Clone(p)
 	delete(clone, "private-key")
 	return clone
+}
+
+// normalizeSSHHostKeys constrains SSH host-key algorithm negotiation to the
+// pinned host-key types when the user has not explicitly configured
+// host-key-algorithms (#589). Without this, dual-key servers (e.g. Ed25519 +
+// ECDSA) can negotiate a different key type than the pinned one and fail the
+// handshake with a host key mismatch.
+func normalizeSSHHostKeys(p map[string]any) error {
+	if p["type"] != "ssh" {
+		return nil
+	}
+	if err := normalizeImportKeys(p, "host-key", "host-key-algorithms"); err != nil {
+		return err
+	}
+	if raw, exists := p["host-key-algorithms"]; exists && !emptyStringList(raw) {
+		return nil
+	}
+	raw, exists := p["host-key"]
+	if !exists {
+		return nil
+	}
+	keys, ok := stringList(raw)
+	if !ok || len(keys) == 0 {
+		return nil
+	}
+	var algorithms []string
+	seen := map[string]bool{}
+	for _, entry := range keys {
+		if strings.TrimSpace(entry) == "" {
+			continue
+		}
+		derived := sshHostKeyAlgorithms(entry)
+		if len(derived) == 0 {
+			// Leave host-key-algorithms unset if any entry uses an unknown or
+			// malformed key type so we never exclude a pinned key silently.
+			return nil
+		}
+		for _, alg := range derived {
+			if !seen[alg] {
+				seen[alg] = true
+				algorithms = append(algorithms, alg)
+			}
+		}
+	}
+	if len(algorithms) > 0 {
+		p["host-key-algorithms"] = algorithms
+	}
+	return nil
+}
+
+func emptyStringList(raw any) bool {
+	if raw == nil {
+		return true
+	}
+	switch v := raw.(type) {
+	case []string:
+		return len(v) == 0
+	case []any:
+		return len(v) == 0
+	default:
+		return false
+	}
+}
+
+func stringList(raw any) ([]string, bool) {
+	switch v := raw.(type) {
+	case []string:
+		return v, true
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, s)
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+func sshHostKeyAlgorithms(entry string) []string {
+	fields := strings.Fields(entry)
+	if len(fields) < 2 {
+		return nil
+	}
+	switch fields[0] {
+	case "ssh-ed25519",
+		"ecdsa-sha2-nistp256",
+		"ecdsa-sha2-nistp384",
+		"ecdsa-sha2-nistp521",
+		"sk-ssh-ed25519@openssh.com",
+		"sk-ecdsa-sha2-nistp256@openssh.com",
+		"ssh-dss",
+		"ssh-ed25519-cert-v01@openssh.com",
+		"ecdsa-sha2-nistp256-cert-v01@openssh.com",
+		"ecdsa-sha2-nistp384-cert-v01@openssh.com",
+		"ecdsa-sha2-nistp521-cert-v01@openssh.com",
+		"sk-ssh-ed25519-cert-v01@openssh.com",
+		"sk-ecdsa-sha2-nistp256-cert-v01@openssh.com":
+		return []string{fields[0]}
+	case "ssh-rsa":
+		// RFC 8332: RSA keys negotiate rsa-sha2-512/256 on modern OpenSSH
+		// while their public key entry still starts with "ssh-rsa".
+		return []string{"rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"}
+	case "ssh-rsa-cert-v01@openssh.com":
+		return []string{"rsa-sha2-512-cert-v01@openssh.com", "rsa-sha2-256-cert-v01@openssh.com", "ssh-rsa-cert-v01@openssh.com"}
+	default:
+		return nil
+	}
 }
 
 func normalizeHysteria2(p map[string]any) error {
