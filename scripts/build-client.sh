@@ -15,17 +15,19 @@ version="$(tr -d '\r\n' < VERSION)"
 short_version="${version%%-*}"
 output_root="$PWD/_output/client-$platform-$arch"
 mkdir -p "$output_root"
-stage="$(mktemp -d "$output_root/.stage.XXXXXX")"
-trap 'rm -rf "$stage"' EXIT
-suffix="${stage##*.stage.}"
-destination="$output_root/build-$(date +%Y%m%d-%H%M%S)-$suffix"
-[[ ! -e "$destination" ]] || { echo 'Client output already exists; no files were replaced.' >&2; exit 1; }
 
 if [[ "$platform" == macos ]]; then
   source scripts/macos-build-env.sh
   macos_prepare_caches
   macos_check_toolchain
+  stage="$(macos_make_stage_dir cage-client-build)"
+else
+  stage="$(mktemp -d "$output_root/.stage.XXXXXX")"
 fi
+trap 'rm -rf "$stage"' EXIT
+suffix="${stage##*.}"
+destination="$output_root/build-$(date +%Y%m%d-%H%M%S)-$suffix"
+[[ ! -e "$destination" ]] || { echo 'Client output already exists; no files were replaced.' >&2; exit 1; }
 if [[ "$skip_ui" == false ]]; then
   [[ -d ui/node_modules ]] || npm --prefix ui ci --no-audit --no-fund
   npm --prefix ui run build
@@ -51,8 +53,7 @@ if [[ "$platform" == macos ]]; then
   node scripts/bundle-cloud-kit.mjs "$bundle/Contents/Resources"
   cp "$stage/cage" "$bundle/Contents/Resources/cage"
   node scripts/collect-app-licenses.mjs "$bundle/Contents/Resources/licenses"
-  xcrun swift ${swift_flags[@]+"${swift_flags[@]}"} desktop/Icon.swift logo.png "$stage/Cage.iconset"
-  iconutil -c icns "$stage/Cage.iconset" -o "$bundle/Contents/Resources/Cage.icns"
+  macos_build_app_icon "$stage/Cage.iconset" "$bundle/Contents/Resources/Cage.icns"
   cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

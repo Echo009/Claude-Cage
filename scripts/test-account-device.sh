@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-temporary="$(mktemp -d)"
+source scripts/macos-build-env.sh
+macos_prepare_caches
+temporary="$(macos_make_stage_dir cage-account-device-tests)"
 trap 'rm -rf "$temporary"' EXIT
 binary="$temporary/account-device-tests"
 case "${1:-}" in
@@ -19,7 +21,7 @@ PLIST
     ;;
   *) echo 'Usage: scripts/test-account-device.sh [--biometric]' >&2; exit 2 ;;
 esac
-xcrun swiftc -O -parse-as-library -framework Security -framework LocalAuthentication \
+xcrun swiftc ${swift_flags[@]+"${swift_flags[@]}"} -O -parse-as-library -framework Security -framework LocalAuthentication \
   desktop/AccountDevice.swift desktop/AccountDeviceTests.swift -o "$binary"
 if [[ "${1:-}" == --biometric ]]; then
   codesign --force --sign "$CAGE_SIGNING_IDENTITY" --timestamp=none "$binary"
