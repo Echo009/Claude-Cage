@@ -49,3 +49,15 @@ func TestExecutionFailureNamesMissingQEMU(t *testing.T) {
 		}
 	}
 }
+
+func TestExecutionFailureNamesCurlTLSEOF(t *testing.T) {
+	for _, line := range []string{
+		"正在验证 Anthropic 安装源…\ncurl: (35) TLS connect error: error:0A000126:SSL routines::unexpected eof while reading\n",
+		"OpenSSL SSL_connect: SSL_ERROR_SYSCALL in connection to downloads.claude.ai:443",
+	} {
+		message := executionFailure("安装或更新环境软件", errors.New("exit status 35"), line).Error()
+		if !strings.Contains(message, "TLS") || !strings.Contains(message, "TLS 1.2") || !strings.Contains(message, "不要关闭证书验证") || strings.Contains(message, "可识别") {
+			t.Fatalf("%q -> %q", line, message)
+		}
+	}
+}
