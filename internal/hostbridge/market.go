@@ -39,13 +39,14 @@ var CommunityMarket = Market{
 
 // MarketEntry is one plugin in the list.
 type MarketEntry struct {
-	Name        string   `json:"name"`
-	DisplayName string   `json:"displayName,omitempty"`
-	Version     string   `json:"version"`
-	Description string   `json:"description"`
-	Platforms   []string `json:"platforms,omitempty"`
-	Permissions []string `json:"permissions"`
-	Categories  []string `json:"categories,omitempty"`
+	Name        string        `json:"name"`
+	DisplayName string        `json:"displayName,omitempty"`
+	Version     string        `json:"version"`
+	Description string        `json:"description"`
+	Author      *MarketAuthor `json:"author,omitempty"`
+	Platforms   []string      `json:"platforms,omitempty"`
+	Permissions []string      `json:"permissions"`
+	Categories  []string      `json:"categories,omitempty"`
 	// Kind, Engines and Contributes repeat the plugin's manifest. Kind is
 	// host when the list leaves it out.
 	Kind        string       `json:"kind,omitempty"`
@@ -59,6 +60,12 @@ type MarketEntry struct {
 	Bytes   int64  `json:"bytes"`
 	// Icon is the address of the plugin's picture, if it has one.
 	Icon string `json:"icon,omitempty"`
+}
+
+// MarketAuthor is the attribution published by the market for a listing.
+type MarketAuthor struct {
+	Name     string `json:"name"`
+	Official bool   `json:"official,omitempty"`
 }
 
 // FetchIcon downloads the entry's picture and returns it with its media type.

@@ -2417,5 +2417,9 @@
   "颜色须为六位十六进制值，例如 #fdf6e3": "Les couleurs doivent être des valeurs hexadécimales à six chiffres, par exemple #fdf6e3",
   "高对比": "Contraste élevé",
   "黄色": "Jaune",
-  "黑色": "Noir"
+  "黑色": "Noir",
+  "Cage 官方 · {0}": "Cage officiel · {0}",
+  "社区作者 · {0}": "Auteur communautaire · {0}",
+  "作者未注明": "Auteur non indiqué",
+  "市场署名：{0}": "Auteur sur le marché : {0}"
 }

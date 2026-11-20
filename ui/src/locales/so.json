@@ -2417,5 +2417,9 @@
   "颜色须为六位十六进制值，例如 #fdf6e3": "Midabku waa inuu noqdaa qiime hexadecimal ah oo lix xaraf ah, tusaale #fdf6e3",
   "高对比": "Kala-soocid sare",
   "黄色": "Jaalle",
-  "黑色": "Madow"
+  "黑色": "Madow",
+  "Cage 官方 · {0}": "Rasmi ah oo Cage ah · {0}",
+  "社区作者 · {0}": "Qoraa ka tirsan bulshada · {0}",
+  "作者未注明": "Qoraaga lama sheegin",
+  "市场署名：{0}": "Qoraaga ku qoran suuqa: {0}"
 }
