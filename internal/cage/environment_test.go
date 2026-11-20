@@ -101,15 +101,18 @@ func TestEnvironmentDirCandidatesSpaceFreeFallbackAcrossPlatforms(t *testing.T) 
 		if len(candidates) < 2 {
 			t.Fatalf("expected ProgramData and Public fallbacks, got %v", candidates)
 		}
-		if !strings.HasPrefix(candidates[0], `C:\ProgramData\claude-cage-downloads-`) {
-			t.Fatalf("first Windows fallback = %q, want C:\\ProgramData\\claude-cage-downloads-*", candidates[0])
+		if !strings.HasPrefix(candidates[0], `C:\ProgramData\transfers-`) {
+			t.Fatalf("first Windows fallback = %q, want C:\\ProgramData\\transfers-*", candidates[0])
 		}
-		if !strings.HasPrefix(candidates[1], `C:\Users\Public\Downloads\claude-cage-downloads-`) {
-			t.Fatalf("second Windows fallback = %q, want C:\\Users\\Public\\Downloads\\claude-cage-downloads-*", candidates[1])
+		if !strings.HasPrefix(candidates[1], `C:\Users\Public\Downloads\transfers-`) {
+			t.Fatalf("second Windows fallback = %q, want C:\\Users\\Public\\Downloads\\transfers-*", candidates[1])
 		}
 		for _, c := range candidates {
 			if why, bad := mounts.Unmountable(paths.Host(c)); bad {
 				t.Fatalf("Windows candidate %q is unmountable: %s", c, why)
+			}
+			if strings.Contains(strings.ToLower(c), "cage") {
+				t.Fatalf("fallback path %q must not expose project identity", c)
 			}
 		}
 	})
@@ -120,12 +123,17 @@ func TestEnvironmentDirCandidatesSpaceFreeFallbackAcrossPlatforms(t *testing.T) 
 			t.Fatal(err)
 		}
 		darwinCands := environmentDirCandidates(profile, "darwin", func(string) string { return "" }, "/tmp")
-		if len(darwinCands) == 0 || !strings.HasPrefix(darwinCands[0], "/Users/Shared/claude-cage-downloads-") {
+		if len(darwinCands) == 0 || !strings.HasPrefix(darwinCands[0], "/Users/Shared/transfers-") {
 			t.Fatalf("darwin fallbacks = %v", darwinCands)
 		}
 		linuxCands := environmentDirCandidates(profile, "linux", func(string) string { return "" }, "/tmp")
-		if len(linuxCands) == 0 || !strings.HasPrefix(linuxCands[0], "/var/tmp/claude-cage-downloads-") {
+		if len(linuxCands) == 0 || !strings.HasPrefix(linuxCands[0], "/var/tmp/transfers-") {
 			t.Fatalf("linux fallbacks = %v", linuxCands)
+		}
+		for _, c := range append(darwinCands, linuxCands...) {
+			if strings.Contains(strings.ToLower(c), "cage") {
+				t.Fatalf("fallback path %q must not expose project identity", c)
+			}
 		}
 	})
 }
