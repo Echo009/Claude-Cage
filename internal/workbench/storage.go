@@ -91,8 +91,12 @@ func (s *Server) recoverEnvironmentStorage(w http.ResponseWriter, r *http.Reques
 		if err := cage.RecoverStorage(s.operationContext(), s.profile, nil); err != nil {
 			return s.failStorageRecovery(err)
 		}
-		if _, err := cage.GetStorageLocation(s.profile); err != nil {
+		loc, err := cage.GetStorageLocation(s.profile)
+		if err != nil {
 			return s.failStorageRecovery(err)
+		}
+		if loc.Missing {
+			return s.failStorageRecovery(fmt.Errorf("环境存储不可用，请重新连接原磁盘或在设置中更换存储目录：%s", loc.Directory))
 		}
 		if err := s.prepareEnvironment(); err != nil {
 			return s.failStorageRecovery(err)
@@ -126,7 +130,7 @@ func (s *Server) environmentStorage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		suggested := ""
-		if !location.Custom && !location.HasEnvironment {
+		if !location.Custom && !location.HasEnvironment && !location.Missing {
 			initialization, err := s.initializationState()
 			if err != nil {
 				requestError(w, err)
@@ -144,9 +148,10 @@ func (s *Server) environmentStorage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var input struct {
-		Directory string `json:"directory"`
-		Previous  string `json:"previous"`
-		Migrate   bool   `json:"migrate"`
+		Directory    string `json:"directory"`
+		Previous     string `json:"previous"`
+		Migrate      bool   `json:"migrate"`
+		ResetDefault bool   `json:"reset_default"`
 	}
 	if !readJSON(w, r, &input) {
 		return
@@ -161,6 +166,11 @@ func (s *Server) environmentStorage(w http.ResponseWriter, r *http.Request) {
 		}
 		if current.Directory != input.Previous || current.HasEnvironment != input.Migrate {
 			return errors.New("环境或存储位置已改变，请重新打开设置后再选择")
+		}
+		if input.ResetDefault || (current.Missing && cage.IsDefaultStorageTarget(s.profile, input.Directory)) {
+			s.setMessage("正在恢复默认环境存储目录…")
+			_, err = cage.ResetMissingStorage(s.profile, current)
+			return err
 		}
 		if err = cage.ValidateStorageTarget(s.profile, input.Directory); err != nil {
 			if errors.Is(err, os.ErrPermission) {

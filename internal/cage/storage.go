@@ -20,10 +20,26 @@ import (
 )
 
 type StorageLocation struct {
-	Directory      string `json:"directory"`
-	Custom         bool   `json:"custom"`
-	HasEnvironment bool   `json:"has_environment"`
-	Backup         string `json:"backup,omitempty"`
+	Directory        string `json:"directory"`
+	DefaultDirectory string `json:"default_directory,omitempty"`
+	Custom           bool   `json:"custom"`
+	HasEnvironment   bool   `json:"has_environment"`
+	Missing          bool   `json:"missing,omitempty"`
+	CanChange        bool   `json:"can_change"`
+	Backup           string `json:"backup,omitempty"`
+}
+
+// limaDiskFiles lists the VM disk/image files Lima creates inside an instance directory.
+// A base-building directory lacking any of these only holds early metadata from an
+// aborted first boot and must not lock storage or guest-profile selection.
+var limaDiskFiles = []string{
+	"disk",
+	"disk.vhdx",
+	"diffdisk",
+	"basedisk",
+	"image",
+	"image.ipsw",
+	"cage-opencore.img",
 }
 
 type storageRecord struct {
@@ -157,12 +173,20 @@ func StoragePrivatePaths(profile string) ([]string, error) {
 	private := append([]string(nil), r.Backups...)
 	if r.Directory != "" {
 		private = append(private, r.Directory)
-	} else if _, e := os.Readlink(storageAnchor(profile)); e == nil {
+	} else if target, e := os.Readlink(storageAnchor(profile)); e == nil {
 		real, e := paths.Resolve(storageAnchor(profile))
 		if e != nil {
-			return nil, e
+			if os.IsNotExist(e) {
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(profile, target)
+				}
+				private = append(private, filepath.Clean(target))
+			} else {
+				return nil, e
+			}
+		} else {
+			private = append(private, real)
 		}
-		private = append(private, real)
 	}
 	// A partially copied environment must also be protected from new shares.
 	b, err := os.ReadFile(filepath.Join(profile, pendingFile))
@@ -181,29 +205,112 @@ func StoragePrivatePaths(profile string) ([]string, error) {
 
 func storageAnchor(profile string) string { return filepath.Join(profile, "state") }
 
+func defaultStoragePhysicalPath(profile string) (string, error) {
+	p, err := StoragePhysicalPath(profile)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(p, "state"), nil
+}
+
+// IsDefaultStorageTarget reports whether directory names the profile's default
+// <profile>/state storage location.
+func IsDefaultStorageTarget(profile, directory string) bool {
+	if strings.TrimSpace(directory) == "" {
+		return false
+	}
+	anchor := storageAnchor(profile)
+	if sameStoragePath(directory, anchor) {
+		return true
+	}
+	p1, err1 := defaultStoragePhysicalPath(profile)
+	p2, err2 := StoragePhysicalPath(directory)
+	return err1 == nil && err2 == nil && sameStoragePath(p1, p2)
+}
+
+func customStorageMissing(anchor string, r storageRecord) bool {
+	if r.Directory == "" {
+		return false
+	}
+	if _, err := os.Lstat(anchor); err == nil {
+		if _, linkErr := os.Readlink(anchor); linkErr != nil {
+			// Anchor is a real directory or file rather than a link to the missing custom dir.
+			return false
+		}
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(r.Directory, "state")); err == nil {
+		return false
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	return true
+}
+
+func hasLimaDisk(dir string) (bool, error) {
+	for _, name := range limaDiskFiles {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err == nil {
+			if !info.IsDir() {
+				return true, nil
+			}
+			continue
+		}
+		if !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
 func getStorageLocation(profile string) (StorageLocation, error) {
 	r, err := readStorageRecord(profile)
 	if err != nil {
 		return StorageLocation{}, err
 	}
 	anchor := storageAnchor(profile)
-	loc := StorageLocation{Directory: anchor, Custom: r.Directory != ""}
+	loc := StorageLocation{
+		Directory:        anchor,
+		DefaultDirectory: anchor,
+		Custom:           r.Directory != "",
+		CanChange:        true,
+	}
+	if len(r.Backups) > 0 {
+		loc.Backup = r.Backups[len(r.Backups)-1]
+	}
 	if loc.Custom {
 		loc.Directory = r.Directory
 		real, err := paths.Resolve(anchor)
 		target, te := paths.Resolve(filepath.Join(r.Directory, "state"))
 		marker, me := os.ReadFile(filepath.Join(r.Directory, storageMarker))
 		if err != nil || te != nil || me != nil || string(marker) != r.ID || !sameStoragePath(real, target) {
+			if customStorageMissing(anchor, r) {
+				loc.Missing = true
+				loc.HasEnvironment = false
+				loc.CanChange = true
+				return loc, nil
+			}
 			return loc, fmt.Errorf("环境存储不可用，请重新连接原磁盘：%s", r.Directory)
 		}
 		if err = localStorageVolume(target); err != nil {
 			return loc, err
 		}
-	} else if _, e := os.Readlink(anchor); e == nil {
+	} else if linkTarget, e := os.Readlink(anchor); e == nil {
 		// Older installs may have an operator-managed symlink. Keep their
 		// original cache, VM identity and path resolution on ordinary starts.
 		real, e := paths.Resolve(anchor)
 		if e != nil {
+			if os.IsNotExist(e) {
+				if !filepath.IsAbs(linkTarget) {
+					linkTarget = filepath.Join(profile, linkTarget)
+				}
+				loc.Directory = filepath.Clean(linkTarget)
+				loc.Missing = true
+				loc.HasEnvironment = false
+				loc.CanChange = true
+				return loc, nil
+			}
 			return loc, e
 		}
 		fi, e := os.Stat(real)
@@ -214,23 +321,31 @@ func getStorageLocation(profile string) (StorageLocation, error) {
 			return loc, errors.New("环境存储配置缺失，请恢复原有配置")
 		}
 		loc.Directory = real
+		loc.CanChange = false
 	} else if info, err := os.Lstat(anchor); err == nil && !info.IsDir() {
 		return loc, fmt.Errorf("环境目录类型异常：%s", anchor)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return loc, err
-	}
-	if len(r.Backups) > 0 {
-		loc.Backup = r.Backups[len(r.Backups)-1]
 	}
 	entries, err := os.ReadDir(filepath.Join(anchor, "lima"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return loc, err
 	}
 	for _, entry := range entries {
-		if entry.IsDir() && !strings.HasPrefix(entry.Name(), "_") {
-			loc.HasEnvironment = true
-			break
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), "_") {
+			continue
 		}
+		if entry.Name() == "base-building" {
+			hasDisk, err := hasLimaDisk(filepath.Join(anchor, "lima", entry.Name()))
+			if err != nil {
+				return loc, err
+			}
+			if !hasDisk {
+				continue
+			}
+		}
+		loc.HasEnvironment = true
+		break
 	}
 	if _, err := os.Stat(filepath.Join(profile, "windows-guest.json")); err == nil {
 		loc.HasEnvironment = true
@@ -260,6 +375,10 @@ func AcquireStorageUse(profile string) (*os.File, StorageLocation, error) {
 	if err != nil {
 		lock.Close()
 		return nil, loc, err
+	}
+	if loc.Missing {
+		lock.Close()
+		return nil, loc, fmt.Errorf("环境存储不可用，请重新连接原磁盘或在设置中更换存储目录：%s", loc.Directory)
 	}
 	return lock, loc, nil
 }
@@ -315,12 +434,20 @@ func ValidateStorageTarget(profile, directory string) error {
 }
 
 func validateStorageTarget(profile, directory, app, platform string) error {
-	if _, err := os.Readlink(storageAnchor(profile)); err == nil {
-		r, err := readStorageRecord(profile)
-		if err != nil {
-			return err
-		}
-		if r.Directory == "" {
+	anchor := storageAnchor(profile)
+	r, err := readStorageRecord(profile)
+	if err != nil {
+		return err
+	}
+	missingCustom := r.Directory != "" && customStorageMissing(anchor, r)
+	missingManualLink := ""
+	if linkTarget, err := os.Readlink(anchor); err == nil && r.Directory == "" {
+		if _, statErr := os.Stat(anchor); os.IsNotExist(statErr) {
+			if !filepath.IsAbs(linkTarget) {
+				linkTarget = filepath.Join(profile, linkTarget)
+			}
+			missingManualLink = filepath.Clean(linkTarget)
+		} else {
 			return errors.New("当前环境使用手动配置的目录链接。请先恢复原目录，再使用 Cage 迁移")
 		}
 	}
@@ -366,8 +493,16 @@ func validateStorageTarget(profile, directory, app, platform string) error {
 		private = append(private, app)
 	}
 	for _, p := range private {
+		// Allow recreating the exact deleted custom storage folder (still
+		// requiring it to be absent or empty below).
+		if missingCustom && sameStoragePath(p, r.Directory) && (sameStoragePath(directory, r.Directory) || sameStoragePath(target, r.Directory)) {
+			continue
+		}
+		if missingManualLink != "" && sameStoragePath(p, missingManualLink) && (sameStoragePath(directory, missingManualLink) || sameStoragePath(target, missingManualLink)) {
+			continue
+		}
 		real, e := StoragePhysicalPath(p)
-		if e != nil && !errors.Is(e, os.ErrNotExist) {
+		if e != nil && !os.IsNotExist(e) {
 			return e
 		}
 		if StoragePathsOverlap(directory, p) || (real != "" && StoragePathsOverlap(target, real)) {
@@ -444,6 +579,46 @@ func stoppedStorage(source string) error {
 	return nil
 }
 
+// ResetMissingStorage returns a profile whose configured storage directory is
+// missing back to its default <profile>/state directory. It never deletes an
+// existing storage directory or real state folder.
+func ResetMissingStorage(profile string, expected StorageLocation) (StorageLocation, error) {
+	lock, err := openStorageLock(profile, true)
+	if err != nil {
+		return StorageLocation{}, err
+	}
+	defer lock.Close()
+	loc, err := getStorageLocation(profile)
+	if err != nil {
+		return loc, err
+	}
+	if !loc.Missing {
+		return loc, errors.New("当前环境存储可用，请通过迁移更换目录")
+	}
+	if !sameStoragePath(expected.Directory, loc.Directory) || expected.HasEnvironment != loc.HasEnvironment || expected.Missing != loc.Missing {
+		return loc, errors.New("环境或存储位置已改变，请重新选择")
+	}
+	return resetMissingStorageLocked(profile, loc)
+}
+
+func resetMissingStorageLocked(profile string, loc StorageLocation) (StorageLocation, error) {
+	anchor := storageAnchor(profile)
+	if _, err := os.Lstat(anchor); err == nil {
+		if _, linkErr := os.Readlink(anchor); linkErr != nil {
+			return loc, fmt.Errorf("环境目录不是链接，已保留原目录：%s", anchor)
+		}
+		if err := os.Remove(anchor); err != nil && !os.IsNotExist(err) {
+			return loc, err
+		}
+	} else if !os.IsNotExist(err) {
+		return loc, err
+	}
+	if err := os.Remove(filepath.Join(profile, locationFile)); err != nil && !os.IsNotExist(err) {
+		return loc, err
+	}
+	return getStorageLocation(profile)
+}
+
 func MoveStorage(ctx context.Context, profile, directory string, expected StorageLocation, report func(copied, total int64)) (loc StorageLocation, err error) {
 	return MoveStorageWithRuntime(ctx, profile, directory, expected, nil, report)
 }
@@ -454,17 +629,22 @@ func MoveStorageWithRuntime(ctx context.Context, profile, directory string, expe
 		return loc, err
 	}
 	defer lock.Close()
-	if _, bindingErr := os.Stat(filepath.Join(profile, "windows-guest.json")); bindingErr == nil && runtime == nil {
-		return loc, errors.New("Windows 客机迁移需要同步更新系统管理助手的磁盘绑定")
-	} else if bindingErr != nil && !errors.Is(bindingErr, os.ErrNotExist) {
-		return loc, bindingErr
-	}
 	loc, err = getStorageLocation(profile)
 	if err != nil {
 		return loc, err
 	}
-	if !sameStoragePath(expected.Directory, loc.Directory) || expected.HasEnvironment != loc.HasEnvironment {
+	if !loc.Missing {
+		if _, bindingErr := os.Stat(filepath.Join(profile, "windows-guest.json")); bindingErr == nil && runtime == nil {
+			return loc, errors.New("Windows 客机迁移需要同步更新系统管理助手的磁盘绑定")
+		} else if bindingErr != nil && !errors.Is(bindingErr, os.ErrNotExist) {
+			return loc, bindingErr
+		}
+	}
+	if !sameStoragePath(expected.Directory, loc.Directory) || expected.HasEnvironment != loc.HasEnvironment || expected.Missing != loc.Missing {
 		return loc, errors.New("环境或存储位置已改变，请重新选择")
+	}
+	if loc.Missing && IsDefaultStorageTarget(profile, directory) {
+		return resetMissingStorageLocked(profile, loc)
 	}
 	if err = ValidateStorageTarget(profile, directory); err != nil {
 		return loc, err
@@ -474,8 +654,10 @@ func MoveStorageWithRuntime(ctx context.Context, profile, directory string, expe
 		return loc, err
 	}
 	anchor := storageAnchor(profile)
-	if err = stoppedStorage(anchor); err != nil {
-		return loc, err
+	if !loc.Missing {
+		if err = stoppedStorage(anchor); err != nil {
+			return loc, err
+		}
 	}
 	previous, err := readStorageRecord(profile)
 	if err != nil {
@@ -486,24 +668,41 @@ func MoveStorageWithRuntime(ctx context.Context, profile, directory string, expe
 		return loc, err
 	}
 	id := fmt.Sprintf("%x", token)
-	next := storageRecord{Directory: directory, ID: id, Backups: append([]string(nil), previous.Backups...)}
+	backups := append([]string(nil), previous.Backups...)
+	if loc.Missing {
+		filtered := backups[:0]
+		for _, b := range backups {
+			if sameStoragePath(b, directory) {
+				continue
+			}
+			filtered = append(filtered, b)
+		}
+		backups = filtered
+	}
+	next := storageRecord{Directory: directory, ID: id, Backups: backups}
 	anchorBackup := filepath.Join(profile, "state-backup-"+id)
 	src := anchor
 	info, statErr := os.Lstat(anchor)
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 		return loc, statErr
 	}
+	previousLink := false
 	if statErr == nil {
-		backup := anchorBackup
-		if loc.Custom {
-			backup = loc.Directory
-			src = filepath.Join(loc.Directory, "state")
+		if _, linkErr := os.Readlink(anchor); linkErr == nil {
+			previousLink = true
 		}
-		next.Backups = append(next.Backups, backup)
+		if !loc.Missing {
+			backup := anchorBackup
+			if loc.Custom {
+				backup = loc.Directory
+				src = filepath.Join(loc.Directory, "state")
+			}
+			next.Backups = append(next.Backups, backup)
+		}
 	}
-	move := storageMove{Next: next, PreviousCustom: loc.Custom}
+	move := storageMove{Next: next, PreviousCustom: loc.Custom || previousLink}
 	var excluded []string
-	if runtime != nil {
+	if runtime != nil && !loc.Missing {
 		snapshot, snapshotErr := runtime.Snapshot(ctx, src)
 		if snapshotErr != nil {
 			return loc, snapshotErr
@@ -566,12 +765,12 @@ func MoveStorageWithRuntime(ctx context.Context, profile, directory string, expe
 		_ = os.Remove(destState)
 		return loc, err
 	}
-	if runtime != nil {
+	if runtime != nil && !loc.Missing {
 		if err = runtime.Begin(ctx, move.Transition); err != nil {
 			return loc, err
 		}
 	}
-	if info != nil {
+	if info != nil && !loc.Missing {
 		if err = copyStorageExcluding(ctx, src, destState, excluded, report); err != nil {
 			return loc, err
 		}
@@ -586,7 +785,7 @@ func MoveStorageWithRuntime(ctx context.Context, profile, directory string, expe
 	if err = ctx.Err(); err != nil {
 		return loc, err
 	}
-	if runtime != nil {
+	if runtime != nil && !loc.Missing {
 		if err = runtime.Switch(ctx, move.Transition); err != nil {
 			return loc, err
 		}
