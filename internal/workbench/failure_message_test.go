@@ -61,3 +61,19 @@ func TestExecutionFailureNamesCurlTLSEOF(t *testing.T) {
 		}
 	}
 }
+
+func TestExecutionFailureNamesInterruptedDpkgAndLock(t *testing.T) {
+	for _, line := range []string{
+		"E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.\n",
+		"please run dpkg --configure -a to finish setup",
+	} {
+		message := executionFailure("启动环境", errors.New("exit status 1"), line).Error()
+		if !strings.Contains(message, "被中断") || strings.Contains(message, "可识别") {
+			t.Fatalf("%q -> %q", line, message)
+		}
+	}
+	lockMsg := executionFailure("启动环境", errors.New("exit status 2"), "dpkg: error: dpkg frontend lock was locked by another process with pid 42").Error()
+	if !strings.Contains(lockMsg, "另一个软件安装或更新进程") || strings.Contains(lockMsg, "可识别") {
+		t.Fatalf("lock -> %q", lockMsg)
+	}
+}

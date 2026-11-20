@@ -40,3 +40,37 @@ sudo() { echo 'unexpected privileged action' >&2; exit 91; }
 		})
 	}
 }
+
+func TestGuestStartEmitsAPTFailedOnLocalePackageError(t *testing.T) {
+	start := strings.Index(guestStart, "if ! dpkg-query")
+	if start < 0 {
+		t.Fatal("locale migration block missing")
+	}
+	end := strings.Index(guestStart[start:], "\nfi\n")
+	if end < 0 {
+		t.Fatal("locale migration block unterminated")
+	}
+	script := "set -euo pipefail\n" + guestStart[start:start+end+4]
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"dpkg-query": "#!/bin/sh\nexit 1\n",
+		"sudo":       "#!/bin/sh\nexec \"$@\"\n",
+		"apt-get":    "#!/bin/sh\necho \"E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.\" >&2\nexit 100\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "CAGE_APT_CONFIG="+filepath.Join(dir, "apt.conf"))
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected failure, got success: %s", out)
+	}
+	if !strings.Contains(string(out), "APT_FAILED exit=100 command=apt-get update") {
+		t.Fatalf("missing APT_FAILED marker in output: %s", out)
+	}
+	if !strings.Contains(guestStart, "dpkg --force-confdef --force-confold --configure -a") {
+		t.Fatal("guest-start.sh omits dpkg self-healing")
+	}
+}

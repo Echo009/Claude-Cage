@@ -94,5 +94,78 @@ func TestGuestInstallEntrypointsCheckAPTFirst(t *testing.T) {
 		if gate < 0 || (install >= 0 && gate > install) {
 			t.Fatalf("%s installs before APT check", name)
 		}
+		if !strings.Contains(script, "dpkg --force-confdef --force-confold --configure -a") {
+			t.Fatalf("%s omits non-interactive dpkg self-healing", name)
+		}
+	}
+}
+
+func TestAPTBootstrapRepairsInterruptedDpkgAndWaitsOnLock(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		lockFails int
+		hardFail  bool
+		wantCalls string
+		wantErr   bool
+	}{
+		{"repairs-when-apt-current", 0, false, "1", false},
+		{"retries-transient-lock", 2, false, "3", false},
+		{"stops-on-non-lock-error", 0, true, "1", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			os.WriteFile(filepath.Join(dir, "os-release"), []byte("ID=debian\nVERSION_ID=13\n"), 0600)
+			commands := map[string]string{
+				"sudo":       "#!/bin/sh\nexec \"$@\"\n",
+				"sleep":      "#!/bin/sh\nexit 0\n",
+				"dpkg-query": "#!/bin/sh\necho 3.0.4\n",
+				"dpkg": `#!/bin/sh
+if [ "$1" = --compare-versions ]; then exit 0; fi
+[ "$DEBIAN_FRONTEND" = noninteractive ] || exit 91
+count=0
+if [ -f "$FIXTURE/dpkg-calls" ]; then count=$(cat "$FIXTURE/dpkg-calls"); fi
+count=$((count + 1))
+printf '%s' "$count" > "$FIXTURE/dpkg-calls"
+if [ "$HARD_FAIL" = 1 ]; then
+  echo "dpkg: error processing package broken (--configure):" >&2
+  exit 1
+fi
+if [ "$count" -le "$LOCK_FAILS" ]; then
+  echo "dpkg: error: dpkg frontend lock was locked by another process with pid 42" >&2
+  exit 2
+fi
+exit 0
+`,
+			}
+			for name, body := range commands {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := strings.ReplaceAll(APTBootstrapScript, ". /etc/os-release", ". \"$FIXTURE/os-release\"")
+			hardFail := "0"
+			if tc.hardFail {
+				hardFail = "1"
+			}
+			cmd := exec.Command("sh", "-c", script)
+			cmd.Env = append(os.Environ(),
+				"PATH="+dir+":"+os.Getenv("PATH"),
+				"FIXTURE="+dir,
+				"TMPDIR="+dir,
+				"LOCK_FAILS="+string(rune('0'+tc.lockFails)),
+				"HARD_FAIL="+hardFail,
+			)
+			out, err := cmd.CombinedOutput()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("wantErr=%v got err=%v out=%s", tc.wantErr, err, out)
+			}
+			calls, readErr := os.ReadFile(filepath.Join(dir, "dpkg-calls"))
+			if readErr != nil || string(calls) != tc.wantCalls {
+				t.Fatalf("dpkg calls = %q (err=%v), want %q; out=%s", calls, readErr, tc.wantCalls, out)
+			}
+			if tc.hardFail && !strings.Contains(string(out), "error processing package broken") {
+				t.Fatalf("dpkg diagnostic missing from stderr: %s", out)
+			}
+		})
 	}
 }

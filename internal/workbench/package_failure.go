@@ -92,6 +92,8 @@ func packageInstallFailure(action string, cause error, log string) error {
 		patterns     []string
 		reason, next string
 	}{
+		{[]string{"dpkg was interrupted", "dpkg --configure -a"}, "软件包安装状态此前被中断，需要先完成未结束的配置", "请重新启动环境或重试安装，Cage 会自动尝试恢复中断的配置；若仍失败，导出诊断包并附上操作详情。"},
+		{[]string{"could not get lock", "unable to acquire the dpkg", "another process using it", "lock was locked", "unable to lock"}, "环境中已有另一个软件安装或更新进程", "请等待当前安装结束后再继续；不要手动删除安装锁文件。"},
 		{[]string{"temporary failure resolving", "could not resolve", "name or service not known", "something wicked happened resolving", "no address associated with hostname"}, "APT 无法解析下载服务器域名", "请在网络与代理设置中检查所选节点和 DNS，再继续安装。"},
 		{[]string{"unexpected eof while reading", "error reading from server"}, "APT 下载连接提前中断", "请检查所选代理并重试安装，已下载的部分可以继续使用。"},
 		{[]string{"connection timed out", "timed out", "could not connect to", "unable to connect to", "connection failed", "connection refused"}, "APT 连接下载服务器失败或超时", "请检查所选代理是否可用，再继续安装。"},

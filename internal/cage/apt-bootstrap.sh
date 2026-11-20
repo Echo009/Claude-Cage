@@ -6,6 +6,29 @@ set -eu
 if [ "$ID" != debian ] || [ "${VERSION_ID:-}" != 13 ]; then
   exit 0
 fi
+repair_dpkg() {
+  dpkg_attempts=0
+  while [ "$dpkg_attempts" -lt 12 ]; do
+    if dpkg_err=$(env DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a </dev/null 2>&1); then
+      [ -z "$dpkg_err" ] || printf '%s\n' "$dpkg_err"
+      return 0
+    else
+      dpkg_status=$?
+    fi
+    case "$dpkg_err" in
+      *'lock was locked'*|*'unable to lock'*|*'could not get lock'*|*'is locked by another process'*)
+        dpkg_attempts=$((dpkg_attempts + 1))
+        if [ "$dpkg_attempts" -lt 12 ]; then
+          sleep 5
+          continue
+        fi
+        ;;
+    esac
+    [ -z "$dpkg_err" ] || printf '%s\n' "$dpkg_err" >&2
+    return "$dpkg_status"
+  done
+}
+repair_dpkg
 version=$(dpkg-query -W -f='${Version}' apt)
 if dpkg --compare-versions "$version" ge 3.0.4; then
   exit 0
