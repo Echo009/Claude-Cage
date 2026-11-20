@@ -89,7 +89,7 @@ func environmentDirCandidates(profile, goos string, getenv func(string) string, 
 		return []string{primary}
 	}
 	sum := sha256.Sum256([]byte(paths.Fold(paths.Host(filepath.Clean(profile)))))
-	tag := fmt.Sprintf("claude-cage-downloads-%x", sum[:6])
+	tag := fmt.Sprintf("transfers-%x", sum[:6])
 	private := []string{profile}
 	storageDir := ""
 	if r, err := readStorageRecord(profile); err == nil {
