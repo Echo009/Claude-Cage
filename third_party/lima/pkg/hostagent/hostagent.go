@@ -95,8 +95,76 @@ type HostAgent struct {
 
 	showProgress bool // whether to show cloud-init progress
 
-	statusMu      sync.RWMutex
-	currentStatus events.Status
+	statusMu           sync.RWMutex
+	currentStatus      events.Status
+	cloudInitCompleted bool
+
+	cloudInitProgressMu   sync.Mutex
+	cloudInitLastActivity time.Time
+
+	// Test hooks; zero values use production defaults.
+	cloudInitCommandFn     func(context.Context, string) *exec.Cmd
+	requirementRunner      func(context.Context, requirement) error
+	requirementSleep       time.Duration
+	finalWaitMaxDuration   time.Duration
+	finalWaitIdleDuration  time.Duration
+	cloudInitGraceDuration time.Duration
+	nowFn                  func() time.Time
+}
+
+const (
+	firstBootProgressMaxWait    = 2 * time.Hour
+	firstBootProgressIdleWait   = 10 * time.Minute
+	defaultCloudInitFinishGrace = 5 * time.Second
+	requirementRetryInterval    = 3 * time.Second
+	defaultRequirementRetries   = 200
+)
+
+func (a *HostAgent) now() time.Time {
+	if a.nowFn != nil {
+		return a.nowFn()
+	}
+	return time.Now()
+}
+
+func (a *HostAgent) recordCloudInitActivity() {
+	a.cloudInitProgressMu.Lock()
+	a.cloudInitLastActivity = a.now()
+	a.cloudInitProgressMu.Unlock()
+}
+
+func (a *HostAgent) lastCloudInitActivity() time.Time {
+	a.cloudInitProgressMu.Lock()
+	defer a.cloudInitProgressMu.Unlock()
+	return a.cloudInitLastActivity
+}
+
+func (a *HostAgent) finalWaitMax() time.Duration {
+	if a.finalWaitMaxDuration > 0 {
+		return a.finalWaitMaxDuration
+	}
+	return firstBootProgressMaxWait
+}
+
+func (a *HostAgent) finalWaitIdle() time.Duration {
+	if a.finalWaitIdleDuration > 0 {
+		return a.finalWaitIdleDuration
+	}
+	return firstBootProgressIdleWait
+}
+
+func (a *HostAgent) requirementSleepDuration() time.Duration {
+	if a.requirementSleep > 0 {
+		return a.requirementSleep
+	}
+	return requirementRetryInterval
+}
+
+func (a *HostAgent) cloudInitFinishGrace() time.Duration {
+	if a.cloudInitGraceDuration > 0 {
+		return a.cloudInitGraceDuration
+	}
+	return defaultCloudInitFinishGrace
 }
 
 type options struct {
@@ -340,59 +408,87 @@ func determineSSHLocalPort(confLocalPort int, instName, limaVersion string) (int
 	return sshLocalPort, nil
 }
 
-func (a *HostAgent) emitEvent(_ context.Context, ev events.Event) {
-	a.eventEncMu.Lock()
-	defer a.eventEncMu.Unlock()
-
-	a.statusMu.Lock()
-	a.currentStatus = ev.Status
-	a.statusMu.Unlock()
-
+func (a *HostAgent) encodeEventLocked(ev events.Event) {
+	if a.eventEnc == nil {
+		return
+	}
 	if ev.Time.IsZero() {
-		ev.Time = time.Now()
+		ev.Time = a.now()
 	}
 	if err := a.eventEnc.Encode(ev); err != nil {
 		logrus.WithField("event", ev).WithError(err).Error("failed to emit an event")
 	}
 }
 
-func (a *HostAgent) emitCloudInitProgressEvent(ctx context.Context, progress *events.CloudInitProgress) {
+func (a *HostAgent) emitEvent(_ context.Context, ev events.Event) {
+	a.eventEncMu.Lock()
+	defer a.eventEncMu.Unlock()
+
+	saved := ev.Status
+	saved.CloudInitProgress = nil
+	saved.PortForward = nil
+	saved.Vsock = nil
+
+	a.statusMu.Lock()
+	a.currentStatus = saved
+	a.statusMu.Unlock()
+
+	a.encodeEventLocked(ev)
+}
+
+func (a *HostAgent) emitCloudInitProgressEvent(_ context.Context, progress *events.CloudInitProgress) {
+	if progress == nil {
+		return
+	}
 	// LogLine is read verbatim from the guest's cloud-init output over SSH, so an
 	// untrusted guest controls its bytes. limactl start/watch print it to the
 	// operator's terminal, so strip control characters here to keep the guest
 	// from injecting ANSI/OSC escape sequences.
-	progress.LogLine = strutil.RemoveControlChars(progress.LogLine)
+	p := *progress
+	p.LogLine = strutil.RemoveControlChars(p.LogLine)
 
-	a.statusMu.RLock()
+	a.eventEncMu.Lock()
+	defer a.eventEncMu.Unlock()
+
+	a.statusMu.Lock()
+	// Authoritative completion is monotonic: once cloud-init completion is
+	// observed, late or cleanup progress events must not regress it.
+	if a.cloudInitCompleted {
+		p.Completed = true
+		p.Active = false
+	} else if p.Completed {
+		a.cloudInitCompleted = true
+		p.Active = false
+	}
 	currentStatus := a.currentStatus
-	a.statusMu.RUnlock()
+	a.statusMu.Unlock()
 
-	currentStatus.CloudInitProgress = progress
-
-	ev := events.Event{Status: currentStatus}
-	a.emitEvent(ctx, ev)
+	currentStatus.CloudInitProgress = &p
+	a.encodeEventLocked(events.Event{Status: currentStatus})
 }
 
-func (a *HostAgent) emitPortForwardEvent(ctx context.Context, pfEvent *events.PortForwardEvent) {
+func (a *HostAgent) emitPortForwardEvent(_ context.Context, pfEvent *events.PortForwardEvent) {
+	a.eventEncMu.Lock()
+	defer a.eventEncMu.Unlock()
+
 	a.statusMu.RLock()
 	currentStatus := a.currentStatus
 	a.statusMu.RUnlock()
 
 	currentStatus.PortForward = pfEvent
-
-	ev := events.Event{Status: currentStatus}
-	a.emitEvent(ctx, ev)
+	a.encodeEventLocked(events.Event{Status: currentStatus})
 }
 
-func (a *HostAgent) emitVsockEvent(ctx context.Context, vsockEvent *events.VsockEvent) {
+func (a *HostAgent) emitVsockEvent(_ context.Context, vsockEvent *events.VsockEvent) {
+	a.eventEncMu.Lock()
+	defer a.eventEncMu.Unlock()
+
 	a.statusMu.RLock()
 	currentStatus := a.currentStatus
 	a.statusMu.RUnlock()
 
 	currentStatus.Vsock = vsockEvent
-
-	ev := events.Event{Status: currentStatus}
-	a.emitEvent(ctx, ev)
+	a.encodeEventLocked(events.Event{Status: currentStatus})
 }
 
 func generatePassword(length int) (string, error) {
@@ -607,7 +703,7 @@ func (a *HostAgent) startHostAgentRoutines(ctx context.Context) error {
 		essentialRequirements = a.essentialWinRequirements()
 	}
 
-	if err := a.waitForRequirements("essential", essentialRequirements); err != nil {
+	if err := a.waitForRequirements(ctx, "essential", essentialRequirements); err != nil {
 		errs = append(errs, err)
 	}
 
@@ -671,25 +767,24 @@ ln -sf "${SSH_AUTH_SOCK}" /run/host-services/ssh-auth.sock`
 	staticPortForwards := a.separateStaticPortForwards()
 	a.addStaticPortForwardsFromList(ctx, staticPortForwards)
 
+	var (
+		cloudInitDone   chan struct{}
+		cancelCloudInit context.CancelFunc
+	)
 	hasGuestAgentDaemon := !*a.instConfig.Plain && *a.instConfig.OS == limatype.LINUX
 	if hasGuestAgentDaemon {
 		go a.watchGuestAgentEvents(ctx)
 		go a.startTimeSync(ctx)
 		if a.showProgress {
-			cloudInitDone := make(chan struct{})
+			cloudInitDone = make(chan struct{})
+			var timeoutCtx context.Context
+			// Progress mode follows a first boot that may download packages
+			// for a long time; the caller's and final-wait idle timeouts detect a stall.
+			timeoutCtx, cancelCloudInit = context.WithTimeout(ctx, a.finalWaitMax())
 			go func() {
-				// Progress mode follows a first boot that may download packages
-				// for a long time; the caller's idle timeout detects a stall.
-				timeoutCtx, cancel := context.WithTimeout(ctx, 2*time.Hour)
-				defer cancel()
-
+				defer cancelCloudInit()
+				defer close(cloudInitDone)
 				a.watchCloudInitProgress(timeoutCtx)
-				close(cloudInitDone)
-			}()
-
-			go func() {
-				<-cloudInitDone
-				logrus.Debug("Cloud-init monitoring completed, VM is fully ready")
 			}()
 		}
 	}
@@ -699,7 +794,7 @@ ln -sf "${SSH_AUTH_SOCK}" /run/host-services/ssh-auth.sock`
 		optionalRequirements = a.optionalWinRequirements()
 	}
 
-	if err := a.waitForRequirements("optional", optionalRequirements); err != nil {
+	if err := a.waitForRequirements(ctx, "optional", optionalRequirements); err != nil {
 		errs = append(errs, err)
 	}
 	if hasGuestAgentDaemon {
@@ -707,6 +802,8 @@ ln -sf "${SSH_AUTH_SOCK}" /run/host-services/ssh-auth.sock`
 		select {
 		case <-a.guestAgentAliveCh:
 			// NOP
+		case <-ctx.Done():
+			errs = append(errs, ctx.Err())
 		case <-time.After(time.Minute):
 			errs = append(errs, errors.New("guest agent does not seem to be running; port forwards will not work"))
 		}
@@ -717,7 +814,7 @@ ln -sf "${SSH_AUTH_SOCK}" /run/host-services/ssh-auth.sock`
 		finalRequirements = a.finalWinRequirements()
 	}
 
-	if err := a.waitForRequirements("final", finalRequirements); err != nil {
+	if err := a.waitForRequirements(ctx, "final", finalRequirements); err != nil {
 		errs = append(errs, err)
 	}
 	// Copy all config files _after_ the requirements are done
@@ -726,6 +823,9 @@ ln -sf "${SSH_AUTH_SOCK}" /run/host-services/ssh-auth.sock`
 		if err := copyToHost(ctx, a.sshConfig, sshAddress, sshPort, rule.HostFile, rule.GuestFile, rule.SkipIfMissing); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if cloudInitDone != nil {
+		a.finishCloudInitWatcher(ctx, cloudInitDone, cancelCloudInit, len(errs) == 0)
 	}
 	a.cleanUp(func() error {
 		var rmErrs []error
@@ -1157,17 +1257,142 @@ var forwardSSH = func(ctx context.Context, sshConfig *ssh.SSHConfig, sshAddress 
 	return nil
 }
 
+// cloudInitProgressStreamScript follows the current boot's cloud-init log in
+// the guest. Prefer /var/log/cloud-init-output.log when present and non-empty
+// because Debian 13 (and other distros) write APT and boot-script output plus
+// the "Cloud-init ... finished" marker there rather than to the systemd unit
+// journal. When falling back to journalctl, run with sudo so non-root SSH users
+// outside systemd-journal do not read 0 lines and hang indefinitely.
+const cloudInitProgressStreamScript = `set -u
+LOG=/var/log/cloud-init-output.log
+SUDO=""
+if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+	SUDO="sudo -n"
+fi
+if $SUDO test -s "$LOG"; then
+	start_line=$($SUDO awk '
+		BEGIN{b=1; e=0}
+		/^Cloud-init.* finished/{e=NR}
+		{if(e>0 && NR>e){b=e+1}}
+		END{print b}
+	' "$LOG" </dev/null)
+	exec $SUDO tail -n +"${start_line:-1}" -f "$LOG" </dev/null
+elif command -v systemctl >/dev/null 2>&1 && systemctl is-enabled -q cloud-init-main.service; then
+	exec $SUDO journalctl -u cloud-init-main.service -b -S @0 -o cat -f </dev/null
+else
+	exec $SUDO tail -n +1 -F "$LOG" </dev/null
+fi
+`
+
+const cloudInitProgressTailScript = `set -u
+LOG=/var/log/cloud-init-output.log
+SUDO=""
+if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+	SUDO="sudo -n"
+fi
+if $SUDO test -s "$LOG"; then
+	start_line=$($SUDO awk '
+		BEGIN{b=1; e=0}
+		/^Cloud-init.* finished/{e=NR}
+		{if(e>0 && NR>e){b=e+1}}
+		END{print b}
+	' "$LOG" </dev/null)
+	$SUDO tail -n +"${start_line:-1}" "$LOG" </dev/null | tail -n 20
+elif command -v systemctl >/dev/null 2>&1 && systemctl is-enabled -q cloud-init-main.service; then
+	$SUDO journalctl -u cloud-init-main.service -b -S @0 -o cat -n 20 </dev/null
+fi
+`
+
+func (a *HostAgent) cloudInitSSHCommand(ctx context.Context, script string) *exec.Cmd {
+	if a.cloudInitCommandFn != nil {
+		return a.cloudInitCommandFn(ctx, script)
+	}
+	sshAddress, sshPort := a.sshAddressPort()
+	args := a.sshConfig.Args()
+	if runtime.GOOS == "windows" {
+		args = sshutil.DisableControlMasterOptsFromSSHArgs(args)
+	}
+	args = append(args,
+		"-T",
+		"-p", strconv.Itoa(sshPort),
+		sshAddress,
+		"--",
+		"/bin/sh", "-s",
+	)
+	cmd := exec.CommandContext(ctx, a.sshConfig.Binary(), args...)
+	cmd.Stdin = strings.NewReader(script)
+	hideResourceProbe(cmd)
+	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+func (a *HostAgent) finishCloudInitWatcher(ctx context.Context, cloudInitDone <-chan struct{}, cancelCloudInit context.CancelFunc, bootSucceeded bool) {
+	if !bootSucceeded {
+		cancelCloudInit()
+		<-cloudInitDone
+		return
+	}
+	// Boot scripts (/run/lima-boot-done) have finished. Give the cloud-init log
+	// follower a brief grace window to drain the final completion line before
+	// stopping it so it cannot outlive startup or hang the caller.
+	timer := time.NewTimer(a.cloudInitFinishGrace())
+	defer timer.Stop()
+	select {
+	case <-cloudInitDone:
+		logrus.Debug("Cloud-init monitoring completed, VM is fully ready")
+	case <-ctx.Done():
+		cancelCloudInit()
+		<-cloudInitDone
+	case <-timer.C:
+		logrus.Debug("Stopping cloud-init progress monitoring after boot scripts finished")
+		cancelCloudInit()
+		<-cloudInitDone
+	}
+}
+
+func updateCloudInitLineState(line string, mainServiceStarted, finished *bool) {
+	if !*mainServiceStarted && isStartedCloudInitMainService(line) {
+		logrus.Debug("cloud-init-main.service started detected via log pattern")
+		*mainServiceStarted = true
+	}
+	if !*finished {
+		if isCloudInitFinished(line) {
+			logrus.Debug("Cloud-init completion detected via log pattern")
+			*finished = true
+		} else if *mainServiceStarted && isDeactivatedCloudInitMainService(line) {
+			logrus.Debug("cloud-init-main.service deactivated detected via log pattern")
+			*finished = true
+		}
+	}
+}
+
 func (a *HostAgent) watchCloudInitProgress(ctx context.Context) {
-	exitReason := "Cloud-init monitoring completed successfully"
-	var cmd *exec.Cmd
+	exitReason := ""
+	cloudInitFinished := false
+	cloudInitMainServiceStarted := false
 
 	defer func() {
+		if cloudInitFinished {
+			if exitReason == "" {
+				exitReason = "Cloud-init monitoring completed successfully"
+			}
+			a.emitCloudInitProgressEvent(context.Background(), &events.CloudInitProgress{
+				Active:    false,
+				Completed: true,
+				LogLine:   exitReason,
+			})
+			logrus.Debug("Cloud-init progress monitoring completed")
+			return
+		}
+		if exitReason == "" {
+			exitReason = "Cloud-init monitoring ended before completion"
+		}
 		a.emitCloudInitProgressEvent(context.Background(), &events.CloudInitProgress{
 			Active:    false,
-			Completed: true,
+			Completed: false,
 			LogLine:   exitReason,
 		})
-		logrus.Debug("Cloud-init progress monitoring completed")
+		logrus.Debugf("Cloud-init progress monitoring ended without completion: %s", exitReason)
 	}()
 
 	logrus.Debug("Starting cloud-init progress monitoring")
@@ -1176,25 +1401,9 @@ func (a *HostAgent) watchCloudInitProgress(ctx context.Context) {
 		Active: true,
 	})
 
-	sshAddress, sshPort := a.sshAddressPort()
-	args := a.sshConfig.Args()
-	args = append(args,
-		"-p", strconv.Itoa(sshPort),
-		sshAddress,
-		"sh", "-c",
-		`"if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled -q cloud-init-main.service; then
-			journalctl -u cloud-init-main.service -b -S @0 -o cat -f
-		else
-			sudo tail -n +$(sudo awk '
-				BEGIN{b=1; e=1}
-				/^Cloud-init.* finished/{e=NR}
-				/.*/{if(NR>e){b=e+1}}
-				END{print b}
-			' /var/log/cloud-init-output.log) -f /var/log/cloud-init-output.log
-		fi"`,
-	)
-
-	cmd = exec.CommandContext(ctx, a.sshConfig.Binary(), args...)
+	cmd := a.cloudInitSSHCommand(ctx, cloudInitProgressStreamScript)
+	var stderr resourceProbeStderr
+	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		logrus.WithError(err).Warn("Failed to create stdout pipe for cloud-init monitoring")
@@ -1209,8 +1418,7 @@ func (a *HostAgent) watchCloudInitProgress(ctx context.Context) {
 	}
 
 	scanner := bufio.NewScanner(stdout)
-	cloudInitMainServiceStarted := false
-	cloudInitFinished := false
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -1218,20 +1426,8 @@ func (a *HostAgent) watchCloudInitProgress(ctx context.Context) {
 			continue
 		}
 
-		if !cloudInitMainServiceStarted {
-			if isStartedCloudInitMainService(line) {
-				logrus.Debug("cloud-init-main.service started detected via log pattern")
-				cloudInitMainServiceStarted = true
-			} else if !cloudInitFinished {
-				if isCloudInitFinished(line) {
-					logrus.Debug("Cloud-init completion detected via log pattern")
-					cloudInitFinished = true
-				}
-			}
-		} else if !cloudInitFinished && isDeactivatedCloudInitMainService(line) {
-			logrus.Debug("cloud-init-main.service deactivated detected via log pattern")
-			cloudInitFinished = true
-		}
+		a.recordCloudInitActivity()
+		updateCloudInitLineState(line, &cloudInitMainServiceStarted, &cloudInitFinished)
 
 		a.emitCloudInitProgressEvent(ctx, &events.CloudInitProgress{
 			Active:    !cloudInitFinished,
@@ -1251,40 +1447,61 @@ func (a *HostAgent) watchCloudInitProgress(ctx context.Context) {
 		}
 	}
 
-	if err := cmd.Wait(); err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			logrus.Warn("Cloud-init monitoring timed out after 10 minutes")
-			exitReason = "Cloud-init monitoring timed out after 10 minutes"
+	if scanErr := scanner.Err(); scanErr != nil && !cloudInitFinished {
+		logrus.WithError(scanErr).Debug("Cloud-init monitoring scanner ended with error")
+	}
+
+	if err := cmd.Wait(); err != nil && !cloudInitFinished {
+		switch {
+		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+			logrus.Warn("Cloud-init monitoring timed out")
+			exitReason = "Cloud-init monitoring timed out"
 			return
+		case errors.Is(ctx.Err(), context.Canceled):
+			logrus.Debug("Cloud-init monitoring canceled")
+			exitReason = "Cloud-init monitoring canceled"
+			return
+		default:
+			if len(stderr.data) > 0 {
+				logrus.WithError(err).Warnf("Cloud-init monitoring command exited before completion: %s", strings.TrimSpace(string(stderr.data)))
+			} else {
+				logrus.WithError(err).Debug("Cloud-init monitoring SSH command exited before completion")
+			}
 		}
-		logrus.WithError(err).Debug("SSH command finished (expected when cloud-init completes)")
+	} else if !cloudInitFinished && ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			logrus.Warn("Cloud-init monitoring timed out")
+			exitReason = "Cloud-init monitoring timed out"
+		} else {
+			logrus.Debug("Cloud-init monitoring canceled")
+			exitReason = "Cloud-init monitoring canceled"
+		}
+		return
 	}
 
 	if !cloudInitFinished {
 		logrus.Debug("Connection dropped, checking for any remaining cloud-init logs")
 
-		finalArgs := a.sshConfig.Args()
-		finalArgs = append(finalArgs,
-			"-p", strconv.Itoa(sshPort),
-			sshAddress,
-			"sudo", "tail", "-n", "20", "/var/log/cloud-init-output.log",
-		)
-
-		finalCmd := exec.CommandContext(ctx, a.sshConfig.Binary(), finalArgs...)
+		finalCmd := a.cloudInitSSHCommand(ctx, cloudInitProgressTailScript)
 		if finalOutput, err := finalCmd.Output(); err == nil {
 			for line := range strings.SplitSeq(string(finalOutput), "\n") {
-				if strings.TrimSpace(line) != "" {
-					if !cloudInitFinished {
-						cloudInitFinished = isCloudInitFinished(line)
-					}
+				if strings.TrimSpace(line) == "" {
+					continue
+				}
+				a.recordCloudInitActivity()
+				updateCloudInitLineState(line, &cloudInitMainServiceStarted, &cloudInitFinished)
 
-					a.emitCloudInitProgressEvent(ctx, &events.CloudInitProgress{
-						Active:    !cloudInitFinished,
-						LogLine:   line,
-						Completed: cloudInitFinished,
-					})
+				a.emitCloudInitProgressEvent(ctx, &events.CloudInitProgress{
+					Active:    !cloudInitFinished,
+					LogLine:   line,
+					Completed: cloudInitFinished,
+				})
+				if cloudInitFinished {
+					break
 				}
 			}
+		} else {
+			logrus.WithError(err).Debug("Failed to read remaining cloud-init logs after disconnect")
 		}
 	}
 }

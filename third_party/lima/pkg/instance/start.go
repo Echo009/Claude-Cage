@@ -369,24 +369,46 @@ func waitHostAgentStart(_ context.Context, haPIDPath, haStderrPath string) error
 	}
 }
 
+func isBootProgressEvent(ev hostagentevents.Event, showProgress, printedSSHLocalPort bool) bool {
+	if ev.Status.Running || ev.Status.Exiting {
+		return true
+	}
+	if !printedSSHLocalPort && ev.Status.SSHLocalPort != 0 {
+		return true
+	}
+	if showProgress && ev.Status.CloudInitProgress != nil {
+		p := ev.Status.CloudInitProgress
+		if p.Completed || p.Active {
+			return true
+		}
+	}
+	return false
+}
+
 func watchHostAgentEvents(ctx context.Context, inst *limatype.Instance, haStdoutPath, haStderrPath string, begin time.Time, showProgress bool) error {
 	ctx, cancel := context.WithTimeout(ctx, watchHostAgentTimeout(ctx))
 	defer cancel()
-	// With an idle timeout, any hostagent event (including each cloud-init
-	// output line in progress mode) postpones the deadline: a boot that keeps
-	// making progress is not cut off, a stalled one still fails.
+	// With an idle timeout, boot-progress events (SSH port availability,
+	// active cloud-init output lines, and running/exiting transitions)
+	// postpone the deadline. Unrelated events such as port-forward updates do
+	// not keep a stalled boot alive indefinitely.
 	ctx, touch, idleExpired := withIdleDeadline(ctx, watchHostAgentIdleTimeout(ctx))
 	defer touch(false)
 
 	var (
 		printedSSHLocalPort  bool
 		receivedRunningEvent bool
+		ansibleProvisioned   bool
+		cloudInitActive      bool
 		cloudInitCompleted   bool
+		ready                bool
 		err                  error
 	)
 
 	onEvent := func(ev hostagentevents.Event) bool {
-		touch(true)
+		if isBootProgressEvent(ev, showProgress, printedSSHLocalPort) {
+			touch(true)
+		}
 		if !printedSSHLocalPort && ev.Status.SSHLocalPort != 0 {
 			logrus.Infof("SSH Local Port: %d", ev.Status.SSHLocalPort)
 			printedSSHLocalPort = true
@@ -406,8 +428,13 @@ func watchHostAgentEvents(ctx context.Context, inst *limatype.Instance, haStdout
 			}
 
 			if progress.Completed {
-				cloudInitCompleted = true
-				logrus.Infof("Cloud-init progress monitoring done.")
+				if !cloudInitCompleted {
+					cloudInitCompleted = true
+					logrus.Infof("Cloud-init progress monitoring done.")
+				}
+				cloudInitActive = false
+			} else if !cloudInitCompleted {
+				cloudInitActive = progress.Active
 			}
 		}
 		if len(ev.Status.Errors) > 0 {
@@ -416,7 +443,8 @@ func watchHostAgentEvents(ctx context.Context, inst *limatype.Instance, haStdout
 		if ev.Status.Exiting {
 			err = fmt.Errorf("exiting, status=%+v (hint: see %#q)", ev.Status, haStderrPath)
 			return true
-		} else if ev.Status.Running {
+		}
+		if ev.Status.Running {
 			receivedRunningEvent = true
 			if ev.Status.Degraded {
 				logrus.Warnf("DEGRADED. The VM seems running, but file sharing and port forwarding may not work. (hint: see %#q)", haStderrPath)
@@ -424,23 +452,28 @@ func watchHostAgentEvents(ctx context.Context, inst *limatype.Instance, haStdout
 				return true
 			}
 
-			if xerr := runAnsibleProvision(ctx, inst); xerr != nil {
-				err = xerr
-				return true
+			if !ansibleProvisioned {
+				if xerr := runAnsibleProvision(ctx, inst); xerr != nil {
+					err = xerr
+					return true
+				}
+				ansibleProvisioned = true
 			}
-
-			if showProgress && !cloudInitCompleted {
+		}
+		if receivedRunningEvent {
+			if showProgress && cloudInitActive && !cloudInitCompleted {
 				return false
 			}
 
 			if !isLaunchingShell(ctx) {
-				if *inst.Config.Plain {
+				if inst.Config != nil && inst.Config.Plain != nil && *inst.Config.Plain {
 					logrus.Infof("READY. Run `ssh -F %#q %s` to open the shell.", inst.SSHConfigFile, inst.Hostname)
 				} else {
 					logrus.Infof("READY. Run `%s` to open the shell.", LimactlShellCmd(inst.Name))
 				}
 			}
 			_ = ShowMessage(inst)
+			ready = true
 			err = nil
 			return true
 		}
@@ -460,6 +493,15 @@ func watchHostAgentEvents(ctx context.Context, inst *limatype.Instance, haStdout
 			return fmt.Errorf("did not receive an event with the `running` status: no boot progress for %v", watchHostAgentIdleTimeout(ctx))
 		}
 		return errors.New("did not receive an event with the `running` status")
+	}
+
+	if !ready {
+		if idleExpired() {
+			return fmt.Errorf("cloud-init progress monitoring did not finish: no boot progress for %v", watchHostAgentIdleTimeout(ctx))
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("cloud-init progress monitoring did not finish: %w", ctxErr)
+		}
 	}
 
 	return nil
