@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/sylvinus/agent-vm/internal/bashref"
-	"github.com/sylvinus/agent-vm/internal/vm"
+	"github.com/sylvinus/agent-vm/internal/mounts/spec"
 )
 
 func TestBuildBash(t *testing.T) {
@@ -40,12 +40,12 @@ func TestBuildBash(t *testing.T) {
 			r := bashref.Script(t, "", []string{"HOME=" + bs.home, "AGENT_VM_STATE_DIR=" + bs.state, "AGENT_VM_SSHFS_CACHE=" + cache},
 				`_agent_vm_build_mounts_json t-00000000 "$1" "$2" '[".git", ".hg"]'; echo; cat "$AGENT_VM_STATE_DIR/.agent-vm-file-mounts-t-00000000"`, bs.proj, w)
 			jsonPart, cached, _ := strings.Cut(r.Stdout, "\n")
-			var want []vm.Mount
+			var want []spec.Mount
 			if err := json.Unmarshal([]byte(jsonPart), &want); err != nil {
 				t.Fatalf("bash JSON %q: %v", jsonPart, err)
 			}
-			norm := func(ms []vm.Mount, root string) []vm.Mount {
-				var out []vm.Mount
+			norm := func(ms []spec.Mount, root string) []spec.Mount {
+				var out []spec.Mount
 				for _, m := range ms {
 					m.Location = strings.ReplaceAll(m.Location, root, "ROOT")
 					m.MountPoint = strings.ReplaceAll(m.MountPoint, root, "ROOT")
