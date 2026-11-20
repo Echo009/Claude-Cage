@@ -22,10 +22,122 @@ import (
 	"github.com/lima-vm/lima/v2/pkg/sshutil"
 )
 
-func (a *HostAgent) waitForRequirements(label string, requirements []requirement) error {
-	const sleepDuration = 3 * time.Second
-	retries := 200
-	if *a.instConfig.OS == limatype.DARWIN && *a.instConfig.VMType == limatype.QEMU {
+func (a *HostAgent) useProgressFinalWait(label string) bool {
+	if label != "final" || !a.showProgress || a.instConfig == nil {
+		return false
+	}
+	if a.instConfig.OS == nil || *a.instConfig.OS != limatype.LINUX {
+		return false
+	}
+	if a.instConfig.Plain != nil && *a.instConfig.Plain {
+		return false
+	}
+	return true
+}
+
+func formatRequirementError(label string, index, total int, req requirement, err error) error {
+	return fmt.Errorf("failed to satisfy the %s requirement %d of %d %#q: %s: %w", label, index, total, req.description, req.debugHint, err)
+}
+
+func (a *HostAgent) nextFinalWaitDeadline(start, overallDeadline time.Time, maxWait, idleWait time.Duration) (time.Time, error) {
+	lastActivity := a.lastCloudInitActivity()
+	if lastActivity.Before(start) {
+		lastActivity = start
+	}
+	idleDeadline := lastActivity.Add(idleWait)
+	if !overallDeadline.After(idleDeadline) {
+		return overallDeadline, fmt.Errorf("hostagent readiness check timed out: exceeded overall wait limit of %v", maxWait)
+	}
+	return idleDeadline, fmt.Errorf("hostagent readiness check timed out: no cloud-init progress for %v", idleWait)
+}
+
+func (a *HostAgent) waitForRequirementWithProgress(
+	ctx context.Context,
+	label string,
+	index, total int,
+	req requirement,
+	fn func(context.Context, requirement) error,
+) error {
+	maxWait := a.finalWaitMax()
+	idleWait := a.finalWaitIdle()
+	sleepDuration := a.requirementSleepDuration()
+	start := a.now()
+	overallDeadline := start.Add(maxWait)
+
+	var lastErr error
+	for {
+		if err := ctx.Err(); err != nil {
+			return formatRequirementError(label, index, total, req, err)
+		}
+
+		probeCtx, cancelProbe := context.WithCancel(ctx)
+		resCh := make(chan error, 1)
+		go func() {
+			resCh <- fn(probeCtx, req)
+		}()
+
+		var err error
+	probeWait:
+		for {
+			now := a.now()
+			deadline, timeoutErr := a.nextFinalWaitDeadline(start, overallDeadline, maxWait, idleWait)
+			remaining := deadline.Sub(now)
+			if remaining <= 0 {
+				cancelProbe()
+				if lastErr != nil {
+					return formatRequirementError(label, index, total, req, fmt.Errorf("%w (last probe error: %w)", timeoutErr, lastErr))
+				}
+				return formatRequirementError(label, index, total, req, timeoutErr)
+			}
+
+			timer := time.NewTimer(remaining)
+			select {
+			case err = <-resCh:
+				timer.Stop()
+				cancelProbe()
+				break probeWait
+			case <-ctx.Done():
+				timer.Stop()
+				cancelProbe()
+				return formatRequirementError(label, index, total, req, ctx.Err())
+			case <-timer.C:
+				// Re-check deadline: cloud-init log progress may have extended the idle bound.
+			}
+		}
+
+		if err == nil {
+			logrus.Infof("The %s requirement %d of %d is satisfied", label, index, total)
+			return nil
+		}
+		lastErr = err
+		if req.fatal {
+			logrus.Infof("No further %s requirements will be checked", label)
+			return fmt.Errorf("failed to satisfy the %s requirement %d of %d %#q: %s; skipping further checks: %w", label, index, total, req.description, req.debugHint, err)
+		}
+
+		now := a.now()
+		deadline, timeoutErr := a.nextFinalWaitDeadline(start, overallDeadline, maxWait, idleWait)
+		remaining := deadline.Sub(now)
+		if remaining <= 0 {
+			return formatRequirementError(label, index, total, req, fmt.Errorf("%w (last probe error: %w)", timeoutErr, lastErr))
+		}
+
+		wait := min(sleepDuration, remaining)
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return formatRequirementError(label, index, total, req, ctx.Err())
+		case <-timer.C:
+		}
+	}
+}
+
+func (a *HostAgent) waitForRequirements(ctx context.Context, label string, requirements []requirement) error {
+	sleepDuration := a.requirementSleepDuration()
+	retries := defaultRequirementRetries
+	if a.instConfig != nil && a.instConfig.OS != nil && a.instConfig.VMType != nil &&
+		*a.instConfig.OS == limatype.DARWIN && *a.instConfig.VMType == limatype.QEMU {
 		var opts limatype.QEMUOpts
 		if limayaml.Convert(a.instConfig.VMOpts[limatype.QEMU], &opts, "vmOpts.qemu") == nil && opts.MacOS != nil && opts.MacOS.Installer {
 			// Recovery exposes no SSH server. The complete offline installation
@@ -36,15 +148,33 @@ func (a *HostAgent) waitForRequirements(label string, requirements []requirement
 	var errs []error
 
 	fn := a.waitForRequirement
-	if *a.instConfig.OS == limatype.WINDOWS {
+	if a.instConfig != nil && a.instConfig.OS != nil && *a.instConfig.OS == limatype.WINDOWS {
 		fn = a.waitForWinRequirement
 	}
+	if a.requirementRunner != nil {
+		fn = a.requirementRunner
+	}
+
+	progressFinalWait := a.useProgressFinalWait(label)
 
 	for i, req := range requirements {
 		logrus.Infof("Waiting for the %s requirement %d of %d: %#q", label, i+1, len(requirements), req.description)
+		if progressFinalWait {
+			if err := a.waitForRequirementWithProgress(ctx, label, i+1, len(requirements), req, fn); err != nil {
+				errs = append(errs, err)
+				if req.fatal || ctx.Err() != nil {
+					return errors.Join(errs...)
+				}
+			}
+			continue
+		}
 	retryLoop:
 		for j := range retries {
-			err := fn(req)
+			if err := ctx.Err(); err != nil {
+				errs = append(errs, formatRequirementError(label, i+1, len(requirements), req, err))
+				return errors.Join(errs...)
+			}
+			err := fn(ctx, req)
 			if err == nil {
 				logrus.Infof("The %s requirement %d of %d is satisfied", label, i+1, len(requirements))
 				break retryLoop
@@ -55,10 +185,17 @@ func (a *HostAgent) waitForRequirements(label string, requirements []requirement
 				return errors.Join(errs...)
 			}
 			if j == retries-1 {
-				errs = append(errs, fmt.Errorf("failed to satisfy the %s requirement %d of %d %#q: %s: %w", label, i+1, len(requirements), req.description, req.debugHint, err))
+				errs = append(errs, formatRequirementError(label, i+1, len(requirements), req, err))
 				break retryLoop
 			}
-			time.Sleep(sleepDuration)
+			timer := time.NewTimer(sleepDuration)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				errs = append(errs, formatRequirementError(label, i+1, len(requirements), req, ctx.Err()))
+				return errors.Join(errs...)
+			case <-timer.C:
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -125,7 +262,7 @@ func (a *HostAgent) bashAvailable() bool {
 	return *a.instConfig.OS != limatype.FREEBSD && *a.instConfig.OS != limatype.WINDOWS
 }
 
-func (a *HostAgent) waitForRequirement(r requirement) error {
+func (a *HostAgent) waitForRequirement(_ context.Context, r requirement) error {
 	logrus.Debugf("executing script %#q", r.description)
 	script := r.script
 	if a.bashAvailable() {
@@ -166,7 +303,7 @@ func (a *HostAgent) waitForRequirement(r requirement) error {
 // This function is copied from sshocker's ExecuteScript, because
 // the function doesn't support Windows commands.
 // TODO: Support Windows on sshocker, and replace this function.
-func (a *HostAgent) waitForWinRequirement(r requirement) error {
+func (a *HostAgent) waitForWinRequirement(ctx context.Context, r requirement) error {
 	logrus.Debugf("executing script for windows %q", r.description)
 	script := r.script
 	sshConfig := a.sshConfig
@@ -197,7 +334,7 @@ func (a *HostAgent) waitForWinRequirement(r requirement) error {
 		sshArgs = append(sshArgs, "-p", strconv.Itoa(a.sshLocalPort))
 	}
 	sshArgs = append(sshArgs, a.instSSHAddress, "--", script)
-	sshCmd := exec.CommandContext(context.Background(), sshBinary, sshArgs...)
+	sshCmd := exec.CommandContext(ctx, sshBinary, sshArgs...)
 	sshCmd.Stdin = strings.NewReader(script)
 	var stderr bytes.Buffer
 	sshCmd.Stderr = &stderr

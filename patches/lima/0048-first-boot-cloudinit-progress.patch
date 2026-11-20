@@ -1,0 +1,1754 @@
+diff --git a/pkg/hostagent/cloudinit_test.go b/pkg/hostagent/cloudinit_test.go
+index a012584e..69745fde 100644
+--- a/pkg/hostagent/cloudinit_test.go
++++ b/pkg/hostagent/cloudinit_test.go
+@@ -4,10 +4,20 @@
+ package hostagent
+ 
+ import (
++	"bufio"
+ 	"bytes"
++	"context"
+ 	"encoding/json"
++	"fmt"
++	"io"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"runtime"
+ 	"strings"
++	"sync"
+ 	"testing"
++	"time"
+ 	"unicode"
+ 
+ 	"gotest.tools/v3/assert"
+@@ -34,3 +44,429 @@ func TestEmitCloudInitProgressEventStripsControlChars(t *testing.T) {
+ 	assert.Equal(t, got, "starting[2Kspoofed line")
+ 	assert.Assert(t, !strings.ContainsRune(got, '\x1b'))
+ }
++
++func decodeEvents(t *testing.T, data []byte) []events.Event {
++	t.Helper()
++	var out []events.Event
++	sc := bufio.NewScanner(bytes.NewReader(data))
++	for sc.Scan() {
++		line := strings.TrimSpace(sc.Text())
++		if line == "" {
++			continue
++		}
++		var ev events.Event
++		assert.NilError(t, json.Unmarshal([]byte(line), &ev))
++		out = append(out, ev)
++	}
++	assert.NilError(t, sc.Err())
++	return out
++}
++
++func TestEmitCloudInitProgressMonotonicAndNoPortForwardLeak(t *testing.T) {
++	var buf bytes.Buffer
++	a := &HostAgent{eventEnc: json.NewEncoder(&buf)}
++
++	a.emitEvent(t.Context(), events.Event{Status: events.Status{SSHLocalPort: 50022}})
++	a.emitCloudInitProgressEvent(t.Context(), &events.CloudInitProgress{Active: true, LogLine: "Get:1 http://deb.debian.org/debian trixie InRelease"})
++	a.emitPortForwardEvent(t.Context(), &events.PortForwardEvent{
++		Type:      events.PortForwardEventForwarding,
++		Protocol:  "tcp",
++		GuestAddr: "127.0.0.1:8080",
++		HostAddr:  "127.0.0.1:8080",
++	})
++	a.emitCloudInitProgressEvent(t.Context(), &events.CloudInitProgress{Active: false, Completed: true, LogLine: "Cloud-init v. 25.1.4 finished at Thu, 20 Nov 2026"})
++	// A late/cleanup event must never regress authoritative completion.
++	a.emitCloudInitProgressEvent(t.Context(), &events.CloudInitProgress{Active: true, Completed: false, LogLine: "late line"})
++	a.emitEvent(t.Context(), events.Event{Status: events.Status{SSHLocalPort: 50022, Running: true}})
++
++	evs := decodeEvents(t, buf.Bytes())
++	assert.Equal(t, len(evs), 6)
++
++	// Port-forward event must not replay stale cloud-init lines.
++	assert.Assert(t, evs[2].Status.PortForward != nil)
++	assert.Assert(t, evs[2].Status.CloudInitProgress == nil)
++	assert.Equal(t, evs[2].Status.SSHLocalPort, 50022)
++
++	// Monotonic completion: late event cannot flip Completed back to false or Active to true.
++	assert.Assert(t, evs[3].Status.CloudInitProgress != nil)
++	assert.Equal(t, evs[3].Status.CloudInitProgress.Completed, true)
++	assert.Equal(t, evs[3].Status.CloudInitProgress.Active, false)
++
++	assert.Assert(t, evs[4].Status.CloudInitProgress != nil)
++	assert.Equal(t, evs[4].Status.CloudInitProgress.Completed, true)
++	assert.Equal(t, evs[4].Status.CloudInitProgress.Active, false)
++
++	assert.Equal(t, evs[5].Status.Running, true)
++}
++
++func TestEmitEventsConcurrentSafety(t *testing.T) {
++	var buf bytes.Buffer
++	a := &HostAgent{eventEnc: json.NewEncoder(&buf)}
++
++	var wg sync.WaitGroup
++	wg.Go(func() {
++		for i := range 50 {
++			a.emitCloudInitProgressEvent(t.Context(), &events.CloudInitProgress{
++				Active:  true,
++				LogLine: fmt.Sprintf("line %d", i),
++			})
++		}
++		a.emitCloudInitProgressEvent(t.Context(), &events.CloudInitProgress{
++			Active:    false,
++			Completed: true,
++			LogLine:   "Cloud-init v. 25.1.4 finished",
++		})
++	})
++	wg.Go(func() {
++		for range 50 {
++			a.emitPortForwardEvent(t.Context(), &events.PortForwardEvent{
++				Type:      events.PortForwardEventForwarding,
++				Protocol:  "tcp",
++				GuestAddr: "127.0.0.1:8080",
++				HostAddr:  "127.0.0.1:8080",
++			})
++		}
++	})
++	wg.Go(func() {
++		time.Sleep(time.Millisecond)
++		a.emitEvent(t.Context(), events.Event{Status: events.Status{SSHLocalPort: 50022, Running: true}})
++	})
++	wg.Wait()
++
++	// Final status must preserve Running: true without being clobbered by concurrent progress events.
++	a.statusMu.RLock()
++	running := a.currentStatus.Running
++	completed := a.cloudInitCompleted
++	a.statusMu.RUnlock()
++	assert.Equal(t, running, true)
++	assert.Equal(t, completed, true)
++
++	// Every emitted JSON line must parse cleanly.
++	evs := decodeEvents(t, buf.Bytes())
++	assert.Assert(t, len(evs) > 50)
++}
++
++func TestWatchCloudInitProgressHelperProcess(t *testing.T) {
++	mode := os.Getenv("LIMA_CLOUDINIT_WATCH_TEST")
++	if mode == "" {
++		return
++	}
++	scriptBytes, _ := io.ReadAll(os.Stdin)
++	isTailFallback := strings.Contains(string(scriptBytes), "tail -n 20")
++
++	switch mode {
++	case "complete-output-log":
++		fmt.Println("Get:1 http://deb.debian.org/debian trixie InRelease [140 kB]")
++		fmt.Println("Fetched 140 kB in 1s (140 kB/s)")
++		fmt.Println("Cloud-init v. 25.1.4 finished at Thu, 20 Nov 2026 14:40:00 +0000. Up 12.34 seconds")
++		// Simulate tail -f staying open until hostagent kills it after completion.
++		time.Sleep(30 * time.Second)
++	case "complete-journal-finished":
++		fmt.Println("Started cloud-init-main.service - Cloud-init: Single Process.")
++		fmt.Println("Cloud-init v. 25.1.4 finished at Thu, 20 Nov 2026 14:40:00 +0000.")
++		time.Sleep(30 * time.Second)
++	case "complete-journal-consumed":
++		fmt.Println("Started cloud-init-main.service - Cloud-init: Single Process.")
++		fmt.Println("cloud-init-main.service: Consumed 2.345s CPU time.")
++		time.Sleep(30 * time.Second)
++	case "eof-no-completion":
++		if !isTailFallback {
++			fmt.Println("Get:1 http://deb.debian.org/debian trixie InRelease")
++			fmt.Fprintln(os.Stderr, "journalctl: permission denied")
++			os.Exit(1)
++		}
++		fmt.Println("Get:1 http://deb.debian.org/debian trixie InRelease")
++		os.Exit(0)
++	case "eof-recovered-by-tail":
++		if !isTailFallback {
++			fmt.Println("Get:1 http://deb.debian.org/debian trixie InRelease")
++			os.Exit(255)
++		}
++		fmt.Println("Get:2 http://deb.debian.org/debian trixie/main Packages")
++		fmt.Println("Cloud-init v. 25.1.4 finished at Thu, 20 Nov 2026 14:40:00 +0000.")
++		os.Exit(0)
++	case "hang":
++		fmt.Println("Get:1 http://deb.debian.org/debian trixie InRelease")
++		time.Sleep(30 * time.Second)
++	}
++	os.Exit(0)
++}
++
++func makeCloudInitTestCmd(t *testing.T, mode string) func(context.Context, string) *exec.Cmd {
++	t.Helper()
++	exe, err := os.Executable()
++	assert.NilError(t, err)
++	return func(ctx context.Context, script string) *exec.Cmd {
++		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestWatchCloudInitProgressHelperProcess$")
++		cmd.Env = append(os.Environ(), "LIMA_CLOUDINIT_WATCH_TEST="+mode)
++		cmd.Stdin = strings.NewReader(script)
++		cmd.WaitDelay = time.Second
++		hideResourceProbe(cmd)
++		if mode == "start-error" {
++			cmd.Path = filepath.Join(t.TempDir(), "missing-ssh-binary")
++		}
++		return cmd
++	}
++}
++
++func TestWatchCloudInitProgressCompletesOnOutputLog(t *testing.T) {
++	var buf bytes.Buffer
++	a := &HostAgent{
++		eventEnc:           json.NewEncoder(&buf),
++		cloudInitCommandFn: makeCloudInitTestCmd(t, "complete-output-log"),
++	}
++
++	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++	defer cancel()
++	a.watchCloudInitProgress(ctx)
++
++	assert.Assert(t, !a.lastCloudInitActivity().IsZero(), "real log lines must update cloud-init activity timestamp")
++
++	evs := decodeEvents(t, buf.Bytes())
++	assert.Assert(t, len(evs) >= 4)
++	assert.Equal(t, evs[0].Status.CloudInitProgress.Active, true)
++	assert.Equal(t, evs[0].Status.CloudInitProgress.Completed, false)
++
++	var sawAPT, sawCompleted bool
++	for _, ev := range evs {
++		p := ev.Status.CloudInitProgress
++		assert.Assert(t, p != nil)
++		if strings.Contains(p.LogLine, "deb.debian.org") {
++			sawAPT = true
++		}
++		if p.Completed {
++			sawCompleted = true
++		}
++	}
++	assert.Assert(t, sawAPT, "APT log line missing from cloud-init progress events")
++	assert.Assert(t, sawCompleted, "expected Completed: true after Cloud-init finished line")
++
++	last := evs[len(evs)-1].Status.CloudInitProgress
++	assert.Equal(t, last.Active, false)
++	assert.Equal(t, last.Completed, true)
++}
++
++func TestWatchCloudInitProgressCompletesOnJournalPatterns(t *testing.T) {
++	for _, mode := range []string{"complete-journal-finished", "complete-journal-consumed"} {
++		t.Run(mode, func(t *testing.T) {
++			var buf bytes.Buffer
++			a := &HostAgent{
++				eventEnc:           json.NewEncoder(&buf),
++				cloudInitCommandFn: makeCloudInitTestCmd(t, mode),
++			}
++			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++			defer cancel()
++			a.watchCloudInitProgress(ctx)
++
++			evs := decodeEvents(t, buf.Bytes())
++			assert.Assert(t, len(evs) >= 3)
++			last := evs[len(evs)-1].Status.CloudInitProgress
++			assert.Equal(t, last.Active, false)
++			assert.Equal(t, last.Completed, true)
++		})
++	}
++}
++
++func TestWatchCloudInitProgressDoesNotEmitCompletedOnFailureOrCancel(t *testing.T) {
++	cases := []struct {
++		name    string
++		mode    string
++		timeout time.Duration
++		cancel  bool
++	}{
++		{name: "eof", mode: "eof-no-completion", timeout: 10 * time.Second},
++		{name: "start_error", mode: "start-error", timeout: 10 * time.Second},
++		{name: "timeout", mode: "hang", timeout: 150 * time.Millisecond},
++		{name: "cancel", mode: "hang", timeout: 10 * time.Second, cancel: true},
++	}
++
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			var buf bytes.Buffer
++			a := &HostAgent{
++				eventEnc:           json.NewEncoder(&buf),
++				cloudInitCommandFn: makeCloudInitTestCmd(t, tc.mode),
++			}
++			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
++			defer cancel()
++			if tc.cancel {
++				go func() {
++					time.Sleep(100 * time.Millisecond)
++					cancel()
++				}()
++			}
++
++			a.watchCloudInitProgress(ctx)
++
++			evs := decodeEvents(t, buf.Bytes())
++			assert.Assert(t, len(evs) >= 2)
++			for i, ev := range evs {
++				assert.Assert(t, ev.Status.CloudInitProgress != nil, "event %d missing CloudInitProgress", i)
++				assert.Equal(t, ev.Status.CloudInitProgress.Completed, false, "event %d must not report Completed: true on %s", i, tc.name)
++			}
++			last := evs[len(evs)-1].Status.CloudInitProgress
++			assert.Equal(t, last.Active, false)
++			assert.Equal(t, last.Completed, false)
++		})
++	}
++}
++
++func TestWatchCloudInitProgressRecoversCompletionFromTailFallback(t *testing.T) {
++	var buf bytes.Buffer
++	a := &HostAgent{
++		eventEnc:           json.NewEncoder(&buf),
++		cloudInitCommandFn: makeCloudInitTestCmd(t, "eof-recovered-by-tail"),
++	}
++	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++	defer cancel()
++	a.watchCloudInitProgress(ctx)
++
++	evs := decodeEvents(t, buf.Bytes())
++	assert.Assert(t, len(evs) >= 3)
++	last := evs[len(evs)-1].Status.CloudInitProgress
++	assert.Equal(t, last.Active, false)
++	assert.Equal(t, last.Completed, true)
++}
++
++func TestFinishCloudInitWatcherStopsLingeringWatcher(t *testing.T) {
++	t.Run("boot_succeeded_grace_cancel", func(t *testing.T) {
++		var buf bytes.Buffer
++		a := &HostAgent{
++			eventEnc:               json.NewEncoder(&buf),
++			cloudInitCommandFn:     makeCloudInitTestCmd(t, "hang"),
++			cloudInitGraceDuration: 80 * time.Millisecond,
++		}
++		ctx, cancel := context.WithCancel(t.Context())
++		defer cancel()
++		watchCtx, cancelWatch := context.WithCancel(ctx)
++		done := make(chan struct{})
++		go func() {
++			defer close(done)
++			a.watchCloudInitProgress(watchCtx)
++		}()
++
++		start := time.Now()
++		a.finishCloudInitWatcher(ctx, done, cancelWatch, true)
++		elapsed := time.Since(start)
++		assert.Assert(t, elapsed < 5*time.Second, "finishCloudInitWatcher hung: %v", elapsed)
++
++		evs := decodeEvents(t, buf.Bytes())
++		last := evs[len(evs)-1].Status.CloudInitProgress
++		assert.Equal(t, last.Active, false)
++		assert.Equal(t, last.Completed, false)
++	})
++
++	t.Run("boot_failed_cancels_immediately", func(t *testing.T) {
++		var buf bytes.Buffer
++		a := &HostAgent{
++			eventEnc:               json.NewEncoder(&buf),
++			cloudInitCommandFn:     makeCloudInitTestCmd(t, "hang"),
++			cloudInitGraceDuration: 10 * time.Second,
++		}
++		ctx, cancel := context.WithCancel(t.Context())
++		defer cancel()
++		watchCtx, cancelWatch := context.WithCancel(ctx)
++		done := make(chan struct{})
++		go func() {
++			defer close(done)
++			a.watchCloudInitProgress(watchCtx)
++		}()
++
++		start := time.Now()
++		a.finishCloudInitWatcher(ctx, done, cancelWatch, false)
++		elapsed := time.Since(start)
++		assert.Assert(t, elapsed < 2*time.Second, "failed boot should cancel watcher immediately without waiting for grace: %v", elapsed)
++	})
++}
++
++func TestCloudInitProgressScriptSelection(t *testing.T) {
++	if runtime.GOOS == "windows" {
++		t.Skip("cloud-init script executes in the Linux guest POSIX shell")
++	}
++
++	writeShim := func(t *testing.T, dir, name, body string) {
++		t.Helper()
++		p := filepath.Join(dir, name)
++		assert.NilError(t, os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755))
++	}
++
++	t.Run("debian13_prefers_cloud_init_output_log_from_current_boot", func(t *testing.T) {
++		dir := t.TempDir()
++		binDir := filepath.Join(dir, "bin")
++		assert.NilError(t, os.MkdirAll(binDir, 0o755))
++		logPath := filepath.Join(dir, "cloud-init-output.log")
++		content := strings.Join([]string{
++			"boot 1 line",
++			"Cloud-init v. 25.1.4 finished at Wed, 19 Nov 2026",
++			"boot 2 start",
++			"Get:1 http://deb.debian.org/debian trixie InRelease",
++			"Cloud-init v. 25.1.4 finished at Thu, 20 Nov 2026",
++		}, "\n") + "\n"
++		assert.NilError(t, os.WriteFile(logPath, []byte(content), 0o600))
++
++		// Simulate Debian 13 where cloud-init-main.service IS enabled and journalctl fails without sudo.
++		writeShim(t, binDir, "systemctl", `exit 0`)
++		writeShim(t, binDir, "journalctl", `echo "WRONG_JOURNAL_PATH" >&2; exit 1`)
++		writeShim(t, binDir, "sudo", `if [ "${1:-}" = "-n" ]; then shift; fi; if [ "${1:-}" = "true" ]; then exit 0; fi; exec "$@"`)
++		// Strip -f from tail so the test exits after printing from start_line.
++		writeShim(t, binDir, "tail", `args=""; for a in "$@"; do [ "$a" = "-f" ] && continue; args="$args \"$a\""; done; eval "exec /usr/bin/tail $args"`)
++
++		script := strings.ReplaceAll(cloudInitProgressStreamScript, "/var/log/cloud-init-output.log", logPath)
++		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-s")
++		cmd.Env = []string{"PATH=" + binDir + ":/usr/bin:/bin"}
++		cmd.Stdin = strings.NewReader(script)
++		out, err := cmd.CombinedOutput()
++		assert.NilError(t, err, "output: %s", string(out))
++
++		got := string(out)
++		assert.Assert(t, !strings.Contains(got, "boot 1 line"), "should skip previous boot lines: %q", got)
++		assert.Assert(t, strings.Contains(got, "boot 2 start"), "missing current boot start: %q", got)
++		assert.Assert(t, strings.Contains(got, "Get:1 http://deb.debian.org/debian"), "missing APT progress line: %q", got)
++		assert.Assert(t, strings.Contains(got, "Cloud-init v. 25.1.4 finished at Thu, 20 Nov 2026"), "missing completion line: %q", got)
++	})
++
++	t.Run("first_boot_keeps_line_one", func(t *testing.T) {
++		dir := t.TempDir()
++		binDir := filepath.Join(dir, "bin")
++		assert.NilError(t, os.MkdirAll(binDir, 0o755))
++		logPath := filepath.Join(dir, "cloud-init-output.log")
++		content := "first line of first boot\nGet:1 http://deb.debian.org/debian trixie InRelease\n"
++		assert.NilError(t, os.WriteFile(logPath, []byte(content), 0o600))
++
++		writeShim(t, binDir, "sudo", `if [ "${1:-}" = "-n" ]; then shift; fi; if [ "${1:-}" = "true" ]; then exit 0; fi; exec "$@"`)
++		writeShim(t, binDir, "tail", `args=""; for a in "$@"; do [ "$a" = "-f" ] && continue; args="$args \"$a\""; done; eval "exec /usr/bin/tail $args"`)
++
++		script := strings.ReplaceAll(cloudInitProgressStreamScript, "/var/log/cloud-init-output.log", logPath)
++		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-s")
++		cmd.Env = []string{"PATH=" + binDir + ":/usr/bin:/bin"}
++		cmd.Stdin = strings.NewReader(script)
++		out, err := cmd.CombinedOutput()
++		assert.NilError(t, err, "output: %s", string(out))
++		assert.Assert(t, strings.Contains(string(out), "first line of first boot"), "line 1 was dropped: %q", string(out))
++	})
++
++	t.Run("journald_only_fallback_uses_sudo_journalctl", func(t *testing.T) {
++		dir := t.TempDir()
++		binDir := filepath.Join(dir, "bin")
++		assert.NilError(t, os.MkdirAll(binDir, 0o755))
++		missingLogPath := filepath.Join(dir, "does-not-exist.log")
++		sudoMarker := filepath.Join(dir, "sudo-used")
++
++		writeShim(t, binDir, "id", `echo 1000`)
++		writeShim(t, binDir, "systemctl", `exit 0`)
++		writeShim(t, binDir, "sudo", fmt.Sprintf(`if [ "${1:-}" = "-n" ]; then shift; fi; if [ "${1:-}" = "true" ]; then exit 0; fi; echo "$*" >> %q; exec "$@"`, sudoMarker))
++		writeShim(t, binDir, "journalctl", `echo "journalctl-args:$*"`)
++
++		script := strings.ReplaceAll(cloudInitProgressStreamScript, "/var/log/cloud-init-output.log", missingLogPath)
++		cmd := exec.CommandContext(t.Context(), "/bin/sh", "-s")
++		cmd.Env = []string{"PATH=" + binDir + ":/usr/bin:/bin"}
++		cmd.Stdin = strings.NewReader(script)
++		out, err := cmd.CombinedOutput()
++		assert.NilError(t, err, "output: %s", string(out))
++		assert.Assert(t, strings.Contains(string(out), "journalctl-args:-u cloud-init-main.service -b -S @0 -o cat -f"), "unexpected output: %q", string(out))
++
++		sudoCalls, err := os.ReadFile(sudoMarker)
++		assert.NilError(t, err)
++		assert.Assert(t, strings.Contains(string(sudoCalls), "journalctl -u cloud-init-main.service"), "journalctl must be invoked via sudo: %q", string(sudoCalls))
++	})
++}
+diff --git a/pkg/hostagent/hostagent.go b/pkg/hostagent/hostagent.go
+index c3b7de41..56a251f8 100644
+--- a/pkg/hostagent/hostagent.go
++++ b/pkg/hostagent/hostagent.go
+@@ -95,8 +95,76 @@ type HostAgent struct {
+ 
+ 	showProgress bool // whether to show cloud-init progress
+ 
+-	statusMu      sync.RWMutex
+-	currentStatus events.Status
++	statusMu           sync.RWMutex
++	currentStatus      events.Status
++	cloudInitCompleted bool
++
++	cloudInitProgressMu   sync.Mutex
++	cloudInitLastActivity time.Time
++
++	// Test hooks; zero values use production defaults.
++	cloudInitCommandFn     func(context.Context, string) *exec.Cmd
++	requirementRunner      func(context.Context, requirement) error
++	requirementSleep       time.Duration
++	finalWaitMaxDuration   time.Duration
++	finalWaitIdleDuration  time.Duration
++	cloudInitGraceDuration time.Duration
++	nowFn                  func() time.Time
++}
++
++const (
++	firstBootProgressMaxWait    = 2 * time.Hour
++	firstBootProgressIdleWait   = 10 * time.Minute
++	defaultCloudInitFinishGrace = 5 * time.Second
++	requirementRetryInterval    = 3 * time.Second
++	defaultRequirementRetries   = 200
++)
++
++func (a *HostAgent) now() time.Time {
++	if a.nowFn != nil {
++		return a.nowFn()
++	}
++	return time.Now()
++}
++
++func (a *HostAgent) recordCloudInitActivity() {
++	a.cloudInitProgressMu.Lock()
++	a.cloudInitLastActivity = a.now()
++	a.cloudInitProgressMu.Unlock()
++}
++
++func (a *HostAgent) lastCloudInitActivity() time.Time {
++	a.cloudInitProgressMu.Lock()
++	defer a.cloudInitProgressMu.Unlock()
++	return a.cloudInitLastActivity
++}
++
++func (a *HostAgent) finalWaitMax() time.Duration {
++	if a.finalWaitMaxDuration > 0 {
++		return a.finalWaitMaxDuration
++	}
++	return firstBootProgressMaxWait
++}
++
++func (a *HostAgent) finalWaitIdle() time.Duration {
++	if a.finalWaitIdleDuration > 0 {
++		return a.finalWaitIdleDuration
++	}
++	return firstBootProgressIdleWait
++}
++
++func (a *HostAgent) requirementSleepDuration() time.Duration {
++	if a.requirementSleep > 0 {
++		return a.requirementSleep
++	}
++	return requirementRetryInterval
++}
++
++func (a *HostAgent) cloudInitFinishGrace() time.Duration {
++	if a.cloudInitGraceDuration > 0 {
++		return a.cloudInitGraceDuration
++	}
++	return defaultCloudInitFinishGrace
+ }
+ 
+ type options struct {
+@@ -340,59 +408,87 @@ func determineSSHLocalPort(confLocalPort int, instName, limaVersion string) (int
+ 	return sshLocalPort, nil
+ }
+ 
++func (a *HostAgent) encodeEventLocked(ev events.Event) {
++	if a.eventEnc == nil {
++		return
++	}
++	if ev.Time.IsZero() {
++		ev.Time = a.now()
++	}
++	if err := a.eventEnc.Encode(ev); err != nil {
++		logrus.WithField("event", ev).WithError(err).Error("failed to emit an event")
++	}
++}
++
+ func (a *HostAgent) emitEvent(_ context.Context, ev events.Event) {
+ 	a.eventEncMu.Lock()
+ 	defer a.eventEncMu.Unlock()
+ 
++	saved := ev.Status
++	saved.CloudInitProgress = nil
++	saved.PortForward = nil
++	saved.Vsock = nil
++
+ 	a.statusMu.Lock()
+-	a.currentStatus = ev.Status
++	a.currentStatus = saved
+ 	a.statusMu.Unlock()
+ 
+-	if ev.Time.IsZero() {
+-		ev.Time = time.Now()
+-	}
+-	if err := a.eventEnc.Encode(ev); err != nil {
+-		logrus.WithField("event", ev).WithError(err).Error("failed to emit an event")
+-	}
++	a.encodeEventLocked(ev)
+ }
+ 
+-func (a *HostAgent) emitCloudInitProgressEvent(ctx context.Context, progress *events.CloudInitProgress) {
++func (a *HostAgent) emitCloudInitProgressEvent(_ context.Context, progress *events.CloudInitProgress) {
++	if progress == nil {
++		return
++	}
+ 	// LogLine is read verbatim from the guest's cloud-init output over SSH, so an
+ 	// untrusted guest controls its bytes. limactl start/watch print it to the
+ 	// operator's terminal, so strip control characters here to keep the guest
+ 	// from injecting ANSI/OSC escape sequences.
+-	progress.LogLine = strutil.RemoveControlChars(progress.LogLine)
++	p := *progress
++	p.LogLine = strutil.RemoveControlChars(p.LogLine)
+ 
+-	a.statusMu.RLock()
+-	currentStatus := a.currentStatus
+-	a.statusMu.RUnlock()
++	a.eventEncMu.Lock()
++	defer a.eventEncMu.Unlock()
+ 
+-	currentStatus.CloudInitProgress = progress
++	a.statusMu.Lock()
++	// Authoritative completion is monotonic: once cloud-init completion is
++	// observed, late or cleanup progress events must not regress it.
++	if a.cloudInitCompleted {
++		p.Completed = true
++		p.Active = false
++	} else if p.Completed {
++		a.cloudInitCompleted = true
++		p.Active = false
++	}
++	currentStatus := a.currentStatus
++	a.statusMu.Unlock()
+ 
+-	ev := events.Event{Status: currentStatus}
+-	a.emitEvent(ctx, ev)
++	currentStatus.CloudInitProgress = &p
++	a.encodeEventLocked(events.Event{Status: currentStatus})
+ }
+ 
+-func (a *HostAgent) emitPortForwardEvent(ctx context.Context, pfEvent *events.PortForwardEvent) {
++func (a *HostAgent) emitPortForwardEvent(_ context.Context, pfEvent *events.PortForwardEvent) {
++	a.eventEncMu.Lock()
++	defer a.eventEncMu.Unlock()
++
+ 	a.statusMu.RLock()
+ 	currentStatus := a.currentStatus
+ 	a.statusMu.RUnlock()
+ 
+ 	currentStatus.PortForward = pfEvent
+-
+-	ev := events.Event{Status: currentStatus}
+-	a.emitEvent(ctx, ev)
++	a.encodeEventLocked(events.Event{Status: currentStatus})
+ }
+ 
+-func (a *HostAgent) emitVsockEvent(ctx context.Context, vsockEvent *events.VsockEvent) {
++func (a *HostAgent) emitVsockEvent(_ context.Context, vsockEvent *events.VsockEvent) {
++	a.eventEncMu.Lock()
++	defer a.eventEncMu.Unlock()
++
+ 	a.statusMu.RLock()
+ 	currentStatus := a.currentStatus
+ 	a.statusMu.RUnlock()
+ 
+ 	currentStatus.Vsock = vsockEvent
+-
+-	ev := events.Event{Status: currentStatus}
+-	a.emitEvent(ctx, ev)
++	a.encodeEventLocked(events.Event{Status: currentStatus})
+ }
+ 
+ func generatePassword(length int) (string, error) {
+@@ -607,7 +703,7 @@ func (a *HostAgent) startHostAgentRoutines(ctx context.Context) error {
+ 		essentialRequirements = a.essentialWinRequirements()
+ 	}
+ 
+-	if err := a.waitForRequirements("essential", essentialRequirements); err != nil {
++	if err := a.waitForRequirements(ctx, "essential", essentialRequirements); err != nil {
+ 		errs = append(errs, err)
+ 	}
+ 
+@@ -671,25 +767,24 @@ ln -sf "${SSH_AUTH_SOCK}" /run/host-services/ssh-auth.sock`
+ 	staticPortForwards := a.separateStaticPortForwards()
+ 	a.addStaticPortForwardsFromList(ctx, staticPortForwards)
+ 
++	var (
++		cloudInitDone   chan struct{}
++		cancelCloudInit context.CancelFunc
++	)
+ 	hasGuestAgentDaemon := !*a.instConfig.Plain && *a.instConfig.OS == limatype.LINUX
+ 	if hasGuestAgentDaemon {
+ 		go a.watchGuestAgentEvents(ctx)
+ 		go a.startTimeSync(ctx)
+ 		if a.showProgress {
+-			cloudInitDone := make(chan struct{})
++			cloudInitDone = make(chan struct{})
++			var timeoutCtx context.Context
++			// Progress mode follows a first boot that may download packages
++			// for a long time; the caller's and final-wait idle timeouts detect a stall.
++			timeoutCtx, cancelCloudInit = context.WithTimeout(ctx, a.finalWaitMax())
+ 			go func() {
+-				// Progress mode follows a first boot that may download packages
+-				// for a long time; the caller's idle timeout detects a stall.
+-				timeoutCtx, cancel := context.WithTimeout(ctx, 2*time.Hour)
+-				defer cancel()
+-
++				defer cancelCloudInit()
++				defer close(cloudInitDone)
+ 				a.watchCloudInitProgress(timeoutCtx)
+-				close(cloudInitDone)
+-			}()
+-
+-			go func() {
+-				<-cloudInitDone
+-				logrus.Debug("Cloud-init monitoring completed, VM is fully ready")
+ 			}()
+ 		}
+ 	}
+@@ -699,7 +794,7 @@ ln -sf "${SSH_AUTH_SOCK}" /run/host-services/ssh-auth.sock`
+ 		optionalRequirements = a.optionalWinRequirements()
+ 	}
+ 
+-	if err := a.waitForRequirements("optional", optionalRequirements); err != nil {
++	if err := a.waitForRequirements(ctx, "optional", optionalRequirements); err != nil {
+ 		errs = append(errs, err)
+ 	}
+ 	if hasGuestAgentDaemon {
+@@ -707,6 +802,8 @@ ln -sf "${SSH_AUTH_SOCK}" /run/host-services/ssh-auth.sock`
+ 		select {
+ 		case <-a.guestAgentAliveCh:
+ 			// NOP
++		case <-ctx.Done():
++			errs = append(errs, ctx.Err())
+ 		case <-time.After(time.Minute):
+ 			errs = append(errs, errors.New("guest agent does not seem to be running; port forwards will not work"))
+ 		}
+@@ -717,7 +814,7 @@ ln -sf "${SSH_AUTH_SOCK}" /run/host-services/ssh-auth.sock`
+ 		finalRequirements = a.finalWinRequirements()
+ 	}
+ 
+-	if err := a.waitForRequirements("final", finalRequirements); err != nil {
++	if err := a.waitForRequirements(ctx, "final", finalRequirements); err != nil {
+ 		errs = append(errs, err)
+ 	}
+ 	// Copy all config files _after_ the requirements are done
+@@ -727,6 +824,9 @@ ln -sf "${SSH_AUTH_SOCK}" /run/host-services/ssh-auth.sock`
+ 			errs = append(errs, err)
+ 		}
+ 	}
++	if cloudInitDone != nil {
++		a.finishCloudInitWatcher(ctx, cloudInitDone, cancelCloudInit, len(errs) == 0)
++	}
+ 	a.cleanUp(func() error {
+ 		var rmErrs []error
+ 		for _, rule := range a.instConfig.CopyToHost {
+@@ -1157,17 +1257,142 @@ var forwardSSH = func(ctx context.Context, sshConfig *ssh.SSHConfig, sshAddress
+ 	return nil
+ }
+ 
++// cloudInitProgressStreamScript follows the current boot's cloud-init log in
++// the guest. Prefer /var/log/cloud-init-output.log when present and non-empty
++// because Debian 13 (and other distros) write APT and boot-script output plus
++// the "Cloud-init ... finished" marker there rather than to the systemd unit
++// journal. When falling back to journalctl, run with sudo so non-root SSH users
++// outside systemd-journal do not read 0 lines and hang indefinitely.
++const cloudInitProgressStreamScript = `set -u
++LOG=/var/log/cloud-init-output.log
++SUDO=""
++if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
++	SUDO="sudo -n"
++fi
++if $SUDO test -s "$LOG"; then
++	start_line=$($SUDO awk '
++		BEGIN{b=1; e=0}
++		/^Cloud-init.* finished/{e=NR}
++		{if(e>0 && NR>e){b=e+1}}
++		END{print b}
++	' "$LOG" </dev/null)
++	exec $SUDO tail -n +"${start_line:-1}" -f "$LOG" </dev/null
++elif command -v systemctl >/dev/null 2>&1 && systemctl is-enabled -q cloud-init-main.service; then
++	exec $SUDO journalctl -u cloud-init-main.service -b -S @0 -o cat -f </dev/null
++else
++	exec $SUDO tail -n +1 -F "$LOG" </dev/null
++fi
++`
++
++const cloudInitProgressTailScript = `set -u
++LOG=/var/log/cloud-init-output.log
++SUDO=""
++if [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
++	SUDO="sudo -n"
++fi
++if $SUDO test -s "$LOG"; then
++	start_line=$($SUDO awk '
++		BEGIN{b=1; e=0}
++		/^Cloud-init.* finished/{e=NR}
++		{if(e>0 && NR>e){b=e+1}}
++		END{print b}
++	' "$LOG" </dev/null)
++	$SUDO tail -n +"${start_line:-1}" "$LOG" </dev/null | tail -n 20
++elif command -v systemctl >/dev/null 2>&1 && systemctl is-enabled -q cloud-init-main.service; then
++	$SUDO journalctl -u cloud-init-main.service -b -S @0 -o cat -n 20 </dev/null
++fi
++`
++
++func (a *HostAgent) cloudInitSSHCommand(ctx context.Context, script string) *exec.Cmd {
++	if a.cloudInitCommandFn != nil {
++		return a.cloudInitCommandFn(ctx, script)
++	}
++	sshAddress, sshPort := a.sshAddressPort()
++	args := a.sshConfig.Args()
++	if runtime.GOOS == "windows" {
++		args = sshutil.DisableControlMasterOptsFromSSHArgs(args)
++	}
++	args = append(args,
++		"-T",
++		"-p", strconv.Itoa(sshPort),
++		sshAddress,
++		"--",
++		"/bin/sh", "-s",
++	)
++	cmd := exec.CommandContext(ctx, a.sshConfig.Binary(), args...)
++	cmd.Stdin = strings.NewReader(script)
++	hideResourceProbe(cmd)
++	cmd.WaitDelay = time.Second
++	return cmd
++}
++
++func (a *HostAgent) finishCloudInitWatcher(ctx context.Context, cloudInitDone <-chan struct{}, cancelCloudInit context.CancelFunc, bootSucceeded bool) {
++	if !bootSucceeded {
++		cancelCloudInit()
++		<-cloudInitDone
++		return
++	}
++	// Boot scripts (/run/lima-boot-done) have finished. Give the cloud-init log
++	// follower a brief grace window to drain the final completion line before
++	// stopping it so it cannot outlive startup or hang the caller.
++	timer := time.NewTimer(a.cloudInitFinishGrace())
++	defer timer.Stop()
++	select {
++	case <-cloudInitDone:
++		logrus.Debug("Cloud-init monitoring completed, VM is fully ready")
++	case <-ctx.Done():
++		cancelCloudInit()
++		<-cloudInitDone
++	case <-timer.C:
++		logrus.Debug("Stopping cloud-init progress monitoring after boot scripts finished")
++		cancelCloudInit()
++		<-cloudInitDone
++	}
++}
++
++func updateCloudInitLineState(line string, mainServiceStarted, finished *bool) {
++	if !*mainServiceStarted && isStartedCloudInitMainService(line) {
++		logrus.Debug("cloud-init-main.service started detected via log pattern")
++		*mainServiceStarted = true
++	}
++	if !*finished {
++		if isCloudInitFinished(line) {
++			logrus.Debug("Cloud-init completion detected via log pattern")
++			*finished = true
++		} else if *mainServiceStarted && isDeactivatedCloudInitMainService(line) {
++			logrus.Debug("cloud-init-main.service deactivated detected via log pattern")
++			*finished = true
++		}
++	}
++}
++
+ func (a *HostAgent) watchCloudInitProgress(ctx context.Context) {
+-	exitReason := "Cloud-init monitoring completed successfully"
+-	var cmd *exec.Cmd
++	exitReason := ""
++	cloudInitFinished := false
++	cloudInitMainServiceStarted := false
+ 
+ 	defer func() {
++		if cloudInitFinished {
++			if exitReason == "" {
++				exitReason = "Cloud-init monitoring completed successfully"
++			}
++			a.emitCloudInitProgressEvent(context.Background(), &events.CloudInitProgress{
++				Active:    false,
++				Completed: true,
++				LogLine:   exitReason,
++			})
++			logrus.Debug("Cloud-init progress monitoring completed")
++			return
++		}
++		if exitReason == "" {
++			exitReason = "Cloud-init monitoring ended before completion"
++		}
+ 		a.emitCloudInitProgressEvent(context.Background(), &events.CloudInitProgress{
+ 			Active:    false,
+-			Completed: true,
++			Completed: false,
+ 			LogLine:   exitReason,
+ 		})
+-		logrus.Debug("Cloud-init progress monitoring completed")
++		logrus.Debugf("Cloud-init progress monitoring ended without completion: %s", exitReason)
+ 	}()
+ 
+ 	logrus.Debug("Starting cloud-init progress monitoring")
+@@ -1176,25 +1401,9 @@ func (a *HostAgent) watchCloudInitProgress(ctx context.Context) {
+ 		Active: true,
+ 	})
+ 
+-	sshAddress, sshPort := a.sshAddressPort()
+-	args := a.sshConfig.Args()
+-	args = append(args,
+-		"-p", strconv.Itoa(sshPort),
+-		sshAddress,
+-		"sh", "-c",
+-		`"if command -v systemctl >/dev/null 2>&1 && systemctl is-enabled -q cloud-init-main.service; then
+-			journalctl -u cloud-init-main.service -b -S @0 -o cat -f
+-		else
+-			sudo tail -n +$(sudo awk '
+-				BEGIN{b=1; e=1}
+-				/^Cloud-init.* finished/{e=NR}
+-				/.*/{if(NR>e){b=e+1}}
+-				END{print b}
+-			' /var/log/cloud-init-output.log) -f /var/log/cloud-init-output.log
+-		fi"`,
+-	)
+-
+-	cmd = exec.CommandContext(ctx, a.sshConfig.Binary(), args...)
++	cmd := a.cloudInitSSHCommand(ctx, cloudInitProgressStreamScript)
++	var stderr resourceProbeStderr
++	cmd.Stderr = &stderr
+ 	stdout, err := cmd.StdoutPipe()
+ 	if err != nil {
+ 		logrus.WithError(err).Warn("Failed to create stdout pipe for cloud-init monitoring")
+@@ -1209,8 +1418,7 @@ func (a *HostAgent) watchCloudInitProgress(ctx context.Context) {
+ 	}
+ 
+ 	scanner := bufio.NewScanner(stdout)
+-	cloudInitMainServiceStarted := false
+-	cloudInitFinished := false
++	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+ 
+ 	for scanner.Scan() {
+ 		line := scanner.Text()
+@@ -1218,20 +1426,8 @@ func (a *HostAgent) watchCloudInitProgress(ctx context.Context) {
+ 			continue
+ 		}
+ 
+-		if !cloudInitMainServiceStarted {
+-			if isStartedCloudInitMainService(line) {
+-				logrus.Debug("cloud-init-main.service started detected via log pattern")
+-				cloudInitMainServiceStarted = true
+-			} else if !cloudInitFinished {
+-				if isCloudInitFinished(line) {
+-					logrus.Debug("Cloud-init completion detected via log pattern")
+-					cloudInitFinished = true
+-				}
+-			}
+-		} else if !cloudInitFinished && isDeactivatedCloudInitMainService(line) {
+-			logrus.Debug("cloud-init-main.service deactivated detected via log pattern")
+-			cloudInitFinished = true
+-		}
++		a.recordCloudInitActivity()
++		updateCloudInitLineState(line, &cloudInitMainServiceStarted, &cloudInitFinished)
+ 
+ 		a.emitCloudInitProgressEvent(ctx, &events.CloudInitProgress{
+ 			Active:    !cloudInitFinished,
+@@ -1251,40 +1447,61 @@ func (a *HostAgent) watchCloudInitProgress(ctx context.Context) {
+ 		}
+ 	}
+ 
+-	if err := cmd.Wait(); err != nil {
+-		if ctx.Err() == context.DeadlineExceeded {
+-			logrus.Warn("Cloud-init monitoring timed out after 10 minutes")
+-			exitReason = "Cloud-init monitoring timed out after 10 minutes"
++	if scanErr := scanner.Err(); scanErr != nil && !cloudInitFinished {
++		logrus.WithError(scanErr).Debug("Cloud-init monitoring scanner ended with error")
++	}
++
++	if err := cmd.Wait(); err != nil && !cloudInitFinished {
++		switch {
++		case errors.Is(ctx.Err(), context.DeadlineExceeded):
++			logrus.Warn("Cloud-init monitoring timed out")
++			exitReason = "Cloud-init monitoring timed out"
++			return
++		case errors.Is(ctx.Err(), context.Canceled):
++			logrus.Debug("Cloud-init monitoring canceled")
++			exitReason = "Cloud-init monitoring canceled"
+ 			return
++		default:
++			if len(stderr.data) > 0 {
++				logrus.WithError(err).Warnf("Cloud-init monitoring command exited before completion: %s", strings.TrimSpace(string(stderr.data)))
++			} else {
++				logrus.WithError(err).Debug("Cloud-init monitoring SSH command exited before completion")
++			}
++		}
++	} else if !cloudInitFinished && ctx.Err() != nil {
++		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
++			logrus.Warn("Cloud-init monitoring timed out")
++			exitReason = "Cloud-init monitoring timed out"
++		} else {
++			logrus.Debug("Cloud-init monitoring canceled")
++			exitReason = "Cloud-init monitoring canceled"
+ 		}
+-		logrus.WithError(err).Debug("SSH command finished (expected when cloud-init completes)")
++		return
+ 	}
+ 
+ 	if !cloudInitFinished {
+ 		logrus.Debug("Connection dropped, checking for any remaining cloud-init logs")
+ 
+-		finalArgs := a.sshConfig.Args()
+-		finalArgs = append(finalArgs,
+-			"-p", strconv.Itoa(sshPort),
+-			sshAddress,
+-			"sudo", "tail", "-n", "20", "/var/log/cloud-init-output.log",
+-		)
+-
+-		finalCmd := exec.CommandContext(ctx, a.sshConfig.Binary(), finalArgs...)
++		finalCmd := a.cloudInitSSHCommand(ctx, cloudInitProgressTailScript)
+ 		if finalOutput, err := finalCmd.Output(); err == nil {
+ 			for line := range strings.SplitSeq(string(finalOutput), "\n") {
+-				if strings.TrimSpace(line) != "" {
+-					if !cloudInitFinished {
+-						cloudInitFinished = isCloudInitFinished(line)
+-					}
+-
+-					a.emitCloudInitProgressEvent(ctx, &events.CloudInitProgress{
+-						Active:    !cloudInitFinished,
+-						LogLine:   line,
+-						Completed: cloudInitFinished,
+-					})
++				if strings.TrimSpace(line) == "" {
++					continue
++				}
++				a.recordCloudInitActivity()
++				updateCloudInitLineState(line, &cloudInitMainServiceStarted, &cloudInitFinished)
++
++				a.emitCloudInitProgressEvent(ctx, &events.CloudInitProgress{
++					Active:    !cloudInitFinished,
++					LogLine:   line,
++					Completed: cloudInitFinished,
++				})
++				if cloudInitFinished {
++					break
+ 				}
+ 			}
++		} else {
++			logrus.WithError(err).Debug("Failed to read remaining cloud-init logs after disconnect")
+ 		}
+ 	}
+ }
+diff --git a/pkg/hostagent/requirements.go b/pkg/hostagent/requirements.go
+index 0a565e8f..9c538cf3 100644
+--- a/pkg/hostagent/requirements.go
++++ b/pkg/hostagent/requirements.go
+@@ -22,10 +22,122 @@ import (
+ 	"github.com/lima-vm/lima/v2/pkg/sshutil"
+ )
+ 
+-func (a *HostAgent) waitForRequirements(label string, requirements []requirement) error {
+-	const sleepDuration = 3 * time.Second
+-	retries := 200
+-	if *a.instConfig.OS == limatype.DARWIN && *a.instConfig.VMType == limatype.QEMU {
++func (a *HostAgent) useProgressFinalWait(label string) bool {
++	if label != "final" || !a.showProgress || a.instConfig == nil {
++		return false
++	}
++	if a.instConfig.OS == nil || *a.instConfig.OS != limatype.LINUX {
++		return false
++	}
++	if a.instConfig.Plain != nil && *a.instConfig.Plain {
++		return false
++	}
++	return true
++}
++
++func formatRequirementError(label string, index, total int, req requirement, err error) error {
++	return fmt.Errorf("failed to satisfy the %s requirement %d of %d %#q: %s: %w", label, index, total, req.description, req.debugHint, err)
++}
++
++func (a *HostAgent) nextFinalWaitDeadline(start, overallDeadline time.Time, maxWait, idleWait time.Duration) (time.Time, error) {
++	lastActivity := a.lastCloudInitActivity()
++	if lastActivity.Before(start) {
++		lastActivity = start
++	}
++	idleDeadline := lastActivity.Add(idleWait)
++	if !overallDeadline.After(idleDeadline) {
++		return overallDeadline, fmt.Errorf("hostagent readiness check timed out: exceeded overall wait limit of %v", maxWait)
++	}
++	return idleDeadline, fmt.Errorf("hostagent readiness check timed out: no cloud-init progress for %v", idleWait)
++}
++
++func (a *HostAgent) waitForRequirementWithProgress(
++	ctx context.Context,
++	label string,
++	index, total int,
++	req requirement,
++	fn func(context.Context, requirement) error,
++) error {
++	maxWait := a.finalWaitMax()
++	idleWait := a.finalWaitIdle()
++	sleepDuration := a.requirementSleepDuration()
++	start := a.now()
++	overallDeadline := start.Add(maxWait)
++
++	var lastErr error
++	for {
++		if err := ctx.Err(); err != nil {
++			return formatRequirementError(label, index, total, req, err)
++		}
++
++		probeCtx, cancelProbe := context.WithCancel(ctx)
++		resCh := make(chan error, 1)
++		go func() {
++			resCh <- fn(probeCtx, req)
++		}()
++
++		var err error
++	probeWait:
++		for {
++			now := a.now()
++			deadline, timeoutErr := a.nextFinalWaitDeadline(start, overallDeadline, maxWait, idleWait)
++			remaining := deadline.Sub(now)
++			if remaining <= 0 {
++				cancelProbe()
++				if lastErr != nil {
++					return formatRequirementError(label, index, total, req, fmt.Errorf("%w (last probe error: %w)", timeoutErr, lastErr))
++				}
++				return formatRequirementError(label, index, total, req, timeoutErr)
++			}
++
++			timer := time.NewTimer(remaining)
++			select {
++			case err = <-resCh:
++				timer.Stop()
++				cancelProbe()
++				break probeWait
++			case <-ctx.Done():
++				timer.Stop()
++				cancelProbe()
++				return formatRequirementError(label, index, total, req, ctx.Err())
++			case <-timer.C:
++				// Re-check deadline: cloud-init log progress may have extended the idle bound.
++			}
++		}
++
++		if err == nil {
++			logrus.Infof("The %s requirement %d of %d is satisfied", label, index, total)
++			return nil
++		}
++		lastErr = err
++		if req.fatal {
++			logrus.Infof("No further %s requirements will be checked", label)
++			return fmt.Errorf("failed to satisfy the %s requirement %d of %d %#q: %s; skipping further checks: %w", label, index, total, req.description, req.debugHint, err)
++		}
++
++		now := a.now()
++		deadline, timeoutErr := a.nextFinalWaitDeadline(start, overallDeadline, maxWait, idleWait)
++		remaining := deadline.Sub(now)
++		if remaining <= 0 {
++			return formatRequirementError(label, index, total, req, fmt.Errorf("%w (last probe error: %w)", timeoutErr, lastErr))
++		}
++
++		wait := min(sleepDuration, remaining)
++		timer := time.NewTimer(wait)
++		select {
++		case <-ctx.Done():
++			timer.Stop()
++			return formatRequirementError(label, index, total, req, ctx.Err())
++		case <-timer.C:
++		}
++	}
++}
++
++func (a *HostAgent) waitForRequirements(ctx context.Context, label string, requirements []requirement) error {
++	sleepDuration := a.requirementSleepDuration()
++	retries := defaultRequirementRetries
++	if a.instConfig != nil && a.instConfig.OS != nil && a.instConfig.VMType != nil &&
++		*a.instConfig.OS == limatype.DARWIN && *a.instConfig.VMType == limatype.QEMU {
+ 		var opts limatype.QEMUOpts
+ 		if limayaml.Convert(a.instConfig.VMOpts[limatype.QEMU], &opts, "vmOpts.qemu") == nil && opts.MacOS != nil && opts.MacOS.Installer {
+ 			// Recovery exposes no SSH server. The complete offline installation
+@@ -36,15 +148,33 @@ func (a *HostAgent) waitForRequirements(label string, requirements []requirement
+ 	var errs []error
+ 
+ 	fn := a.waitForRequirement
+-	if *a.instConfig.OS == limatype.WINDOWS {
++	if a.instConfig != nil && a.instConfig.OS != nil && *a.instConfig.OS == limatype.WINDOWS {
+ 		fn = a.waitForWinRequirement
+ 	}
++	if a.requirementRunner != nil {
++		fn = a.requirementRunner
++	}
++
++	progressFinalWait := a.useProgressFinalWait(label)
+ 
+ 	for i, req := range requirements {
+ 		logrus.Infof("Waiting for the %s requirement %d of %d: %#q", label, i+1, len(requirements), req.description)
++		if progressFinalWait {
++			if err := a.waitForRequirementWithProgress(ctx, label, i+1, len(requirements), req, fn); err != nil {
++				errs = append(errs, err)
++				if req.fatal || ctx.Err() != nil {
++					return errors.Join(errs...)
++				}
++			}
++			continue
++		}
+ 	retryLoop:
+ 		for j := range retries {
+-			err := fn(req)
++			if err := ctx.Err(); err != nil {
++				errs = append(errs, formatRequirementError(label, i+1, len(requirements), req, err))
++				return errors.Join(errs...)
++			}
++			err := fn(ctx, req)
+ 			if err == nil {
+ 				logrus.Infof("The %s requirement %d of %d is satisfied", label, i+1, len(requirements))
+ 				break retryLoop
+@@ -55,10 +185,17 @@ func (a *HostAgent) waitForRequirements(label string, requirements []requirement
+ 				return errors.Join(errs...)
+ 			}
+ 			if j == retries-1 {
+-				errs = append(errs, fmt.Errorf("failed to satisfy the %s requirement %d of %d %#q: %s: %w", label, i+1, len(requirements), req.description, req.debugHint, err))
++				errs = append(errs, formatRequirementError(label, i+1, len(requirements), req, err))
+ 				break retryLoop
+ 			}
+-			time.Sleep(sleepDuration)
++			timer := time.NewTimer(sleepDuration)
++			select {
++			case <-ctx.Done():
++				timer.Stop()
++				errs = append(errs, formatRequirementError(label, i+1, len(requirements), req, ctx.Err()))
++				return errors.Join(errs...)
++			case <-timer.C:
++			}
+ 		}
+ 	}
+ 	return errors.Join(errs...)
+@@ -125,7 +262,7 @@ func (a *HostAgent) bashAvailable() bool {
+ 	return *a.instConfig.OS != limatype.FREEBSD && *a.instConfig.OS != limatype.WINDOWS
+ }
+ 
+-func (a *HostAgent) waitForRequirement(r requirement) error {
++func (a *HostAgent) waitForRequirement(_ context.Context, r requirement) error {
+ 	logrus.Debugf("executing script %#q", r.description)
+ 	script := r.script
+ 	if a.bashAvailable() {
+@@ -166,7 +303,7 @@ func (a *HostAgent) waitForRequirement(r requirement) error {
+ // This function is copied from sshocker's ExecuteScript, because
+ // the function doesn't support Windows commands.
+ // TODO: Support Windows on sshocker, and replace this function.
+-func (a *HostAgent) waitForWinRequirement(r requirement) error {
++func (a *HostAgent) waitForWinRequirement(ctx context.Context, r requirement) error {
+ 	logrus.Debugf("executing script for windows %q", r.description)
+ 	script := r.script
+ 	sshConfig := a.sshConfig
+@@ -197,7 +334,7 @@ func (a *HostAgent) waitForWinRequirement(r requirement) error {
+ 		sshArgs = append(sshArgs, "-p", strconv.Itoa(a.sshLocalPort))
+ 	}
+ 	sshArgs = append(sshArgs, a.instSSHAddress, "--", script)
+-	sshCmd := exec.CommandContext(context.Background(), sshBinary, sshArgs...)
++	sshCmd := exec.CommandContext(ctx, sshBinary, sshArgs...)
+ 	sshCmd.Stdin = strings.NewReader(script)
+ 	var stderr bytes.Buffer
+ 	sshCmd.Stderr = &stderr
+diff --git a/pkg/hostagent/requirements_test.go b/pkg/hostagent/requirements_test.go
+new file mode 100644
+index 00000000..4591751b
+--- /dev/null
++++ b/pkg/hostagent/requirements_test.go
+@@ -0,0 +1,205 @@
++// SPDX-FileCopyrightText: Copyright The Lima Authors
++// SPDX-License-Identifier: Apache-2.0
++
++package hostagent
++
++import (
++	"context"
++	"errors"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"gotest.tools/v3/assert"
++
++	"github.com/lima-vm/lima/v2/pkg/limatype"
++)
++
++func linuxGuestConfig(plain bool) *limatype.LimaYAML {
++	osLinux := limatype.LINUX
++	vmQEMU := limatype.QEMU
++	return &limatype.LimaYAML{
++		OS:     &osLinux,
++		VMType: &vmQEMU,
++		Plain:  &plain,
++	}
++}
++
++func TestWaitForRequirementsNormalBootKeepsFixedRetries(t *testing.T) {
++	cases := []struct {
++		name         string
++		cfg          *limatype.LimaYAML
++		showProgress bool
++		label        string
++	}{
++		{name: "show_progress_false", cfg: linuxGuestConfig(false), showProgress: false, label: "final"},
++		{name: "essential_requirement", cfg: linuxGuestConfig(false), showProgress: true, label: "essential"},
++		{name: "plain_mode", cfg: linuxGuestConfig(true), showProgress: true, label: "final"},
++	}
++
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			var attempts atomic.Int32
++			a := &HostAgent{
++				instConfig:       tc.cfg,
++				showProgress:     tc.showProgress,
++				requirementSleep: time.Microsecond,
++				requirementRunner: func(_ context.Context, _ requirement) error {
++					attempts.Add(1)
++					return errors.New("not ready")
++				},
++			}
++			err := a.waitForRequirements(t.Context(), tc.label, []requirement{{
++				description: "boot scripts must have finished",
++				debugHint:   "check log",
++			}})
++			assert.Assert(t, err != nil)
++			assert.Equal(t, int(attempts.Load()), defaultRequirementRetries)
++		})
++	}
++}
++
++func TestWaitForRequirementsFirstBootProgressExtendsPastDefaultRetries(t *testing.T) {
++	var attempts atomic.Int32
++	var a *HostAgent
++	a = &HostAgent{
++		instConfig:            linuxGuestConfig(false),
++		showProgress:          true,
++		requirementSleep:      time.Millisecond,
++		finalWaitIdleDuration: 150 * time.Millisecond,
++		finalWaitMaxDuration:  5 * time.Second,
++		requirementRunner: func(_ context.Context, _ requirement) error {
++			n := attempts.Add(1)
++			// Simulate ongoing APT output in cloud-init-output.log while crossing
++			// well past the legacy 200-retry limit.
++			a.recordCloudInitActivity()
++			if n <= defaultRequirementRetries+40 {
++				return errors.New("boot scripts still running")
++			}
++			return nil
++		},
++	}
++
++	err := a.waitForRequirements(t.Context(), "final", []requirement{{
++		description: "boot scripts must have finished",
++		debugHint:   "check log",
++	}})
++	assert.NilError(t, err)
++	assert.Equal(t, int(attempts.Load()), defaultRequirementRetries+41)
++}
++
++func TestWaitForRequirementsFirstBootIdleTimeoutWithoutProgress(t *testing.T) {
++	a := &HostAgent{
++		instConfig:            linuxGuestConfig(false),
++		showProgress:          true,
++		requirementSleep:      5 * time.Millisecond,
++		finalWaitIdleDuration: 80 * time.Millisecond,
++		finalWaitMaxDuration:  5 * time.Second,
++		requirementRunner: func(_ context.Context, _ requirement) error {
++			return errors.New("boot-done missing")
++		},
++	}
++
++	start := time.Now()
++	err := a.waitForRequirements(t.Context(), "final", []requirement{{
++		description: "boot scripts must have finished",
++		debugHint:   "check log",
++	}})
++	elapsed := time.Since(start)
++	assert.Assert(t, err != nil)
++	assert.Assert(t, strings.Contains(err.Error(), "no cloud-init progress"), "unexpected error: %v", err)
++	assert.Assert(t, strings.Contains(err.Error(), "boot-done missing"), "last probe error lost: %v", err)
++	assert.Assert(t, elapsed < time.Second, "idle timeout took too long: %v", elapsed)
++}
++
++func TestWaitForRequirementsFirstBootIdleTimeoutWithBlockedProbe(t *testing.T) {
++	probeCanceled := make(chan struct{})
++	a := &HostAgent{
++		instConfig:            linuxGuestConfig(false),
++		showProgress:          true,
++		requirementSleep:      5 * time.Millisecond,
++		finalWaitIdleDuration: 80 * time.Millisecond,
++		finalWaitMaxDuration:  5 * time.Second,
++		requirementRunner: func(ctx context.Context, _ requirement) error {
++			<-ctx.Done()
++			close(probeCanceled)
++			return ctx.Err()
++		},
++	}
++
++	start := time.Now()
++	err := a.waitForRequirements(t.Context(), "final", []requirement{{
++		description: "boot scripts must have finished",
++		debugHint:   "check log",
++	}})
++	elapsed := time.Since(start)
++	assert.Assert(t, err != nil)
++	assert.Assert(t, strings.Contains(err.Error(), "no cloud-init progress"), "unexpected error: %v", err)
++	assert.Assert(t, elapsed < time.Second, "blocked probe exceeded idle timeout: %v", elapsed)
++
++	select {
++	case <-probeCanceled:
++	case <-time.After(time.Second):
++		t.Fatal("blocked probe context was not canceled on idle timeout")
++	}
++}
++
++func TestWaitForRequirementsFirstBootOverallTimeoutEvenWithProgress(t *testing.T) {
++	var a *HostAgent
++	a = &HostAgent{
++		instConfig:            linuxGuestConfig(false),
++		showProgress:          true,
++		requirementSleep:      5 * time.Millisecond,
++		finalWaitIdleDuration: 500 * time.Millisecond,
++		finalWaitMaxDuration:  120 * time.Millisecond,
++		requirementRunner: func(_ context.Context, _ requirement) error {
++			a.recordCloudInitActivity()
++			return errors.New("still installing")
++		},
++	}
++
++	start := time.Now()
++	err := a.waitForRequirements(t.Context(), "final", []requirement{{
++		description: "boot scripts must have finished",
++		debugHint:   "check log",
++	}})
++	elapsed := time.Since(start)
++	assert.Assert(t, err != nil)
++	assert.Assert(t, strings.Contains(err.Error(), "exceeded overall wait limit"), "unexpected error: %v", err)
++	assert.Assert(t, elapsed < time.Second, "overall timeout took too long: %v", elapsed)
++}
++
++func TestWaitForRequirementsRespectsParentContextCancel(t *testing.T) {
++	for _, showProgress := range []bool{false, true} {
++		name := "normal"
++		if showProgress {
++			name = "first_boot_progress"
++		}
++		t.Run(name, func(t *testing.T) {
++			ctx, cancel := context.WithCancel(t.Context())
++			a := &HostAgent{
++				instConfig:            linuxGuestConfig(false),
++				showProgress:          showProgress,
++				requirementSleep:      5 * time.Second,
++				finalWaitIdleDuration: 5 * time.Second,
++				finalWaitMaxDuration:  10 * time.Second,
++				requirementRunner: func(_ context.Context, _ requirement) error {
++					return errors.New("not ready")
++				},
++			}
++			go func() {
++				time.Sleep(40 * time.Millisecond)
++				cancel()
++			}()
++
++			start := time.Now()
++			err := a.waitForRequirements(ctx, "final", []requirement{{
++				description: "boot scripts must have finished",
++				debugHint:   "check log",
++			}})
++			assert.Assert(t, errors.Is(err, context.Canceled), "expected context.Canceled, got: %v", err)
++			assert.Assert(t, time.Since(start) < time.Second, "cancellation did not interrupt wait")
++		})
++	}
++}
+diff --git a/pkg/instance/start.go b/pkg/instance/start.go
+index 5a5c0b29..6f79b6ba 100644
+--- a/pkg/instance/start.go
++++ b/pkg/instance/start.go
+@@ -369,24 +369,46 @@ func waitHostAgentStart(_ context.Context, haPIDPath, haStderrPath string) error
+ 	}
+ }
+ 
++func isBootProgressEvent(ev hostagentevents.Event, showProgress, printedSSHLocalPort bool) bool {
++	if ev.Status.Running || ev.Status.Exiting {
++		return true
++	}
++	if !printedSSHLocalPort && ev.Status.SSHLocalPort != 0 {
++		return true
++	}
++	if showProgress && ev.Status.CloudInitProgress != nil {
++		p := ev.Status.CloudInitProgress
++		if p.Completed || p.Active {
++			return true
++		}
++	}
++	return false
++}
++
+ func watchHostAgentEvents(ctx context.Context, inst *limatype.Instance, haStdoutPath, haStderrPath string, begin time.Time, showProgress bool) error {
+ 	ctx, cancel := context.WithTimeout(ctx, watchHostAgentTimeout(ctx))
+ 	defer cancel()
+-	// With an idle timeout, any hostagent event (including each cloud-init
+-	// output line in progress mode) postpones the deadline: a boot that keeps
+-	// making progress is not cut off, a stalled one still fails.
++	// With an idle timeout, boot-progress events (SSH port availability,
++	// active cloud-init output lines, and running/exiting transitions)
++	// postpone the deadline. Unrelated events such as port-forward updates do
++	// not keep a stalled boot alive indefinitely.
+ 	ctx, touch, idleExpired := withIdleDeadline(ctx, watchHostAgentIdleTimeout(ctx))
+ 	defer touch(false)
+ 
+ 	var (
+ 		printedSSHLocalPort  bool
+ 		receivedRunningEvent bool
++		ansibleProvisioned   bool
++		cloudInitActive      bool
+ 		cloudInitCompleted   bool
++		ready                bool
+ 		err                  error
+ 	)
+ 
+ 	onEvent := func(ev hostagentevents.Event) bool {
+-		touch(true)
++		if isBootProgressEvent(ev, showProgress, printedSSHLocalPort) {
++			touch(true)
++		}
+ 		if !printedSSHLocalPort && ev.Status.SSHLocalPort != 0 {
+ 			logrus.Infof("SSH Local Port: %d", ev.Status.SSHLocalPort)
+ 			printedSSHLocalPort = true
+@@ -406,8 +428,13 @@ func watchHostAgentEvents(ctx context.Context, inst *limatype.Instance, haStdout
+ 			}
+ 
+ 			if progress.Completed {
+-				cloudInitCompleted = true
+-				logrus.Infof("Cloud-init progress monitoring done.")
++				if !cloudInitCompleted {
++					cloudInitCompleted = true
++					logrus.Infof("Cloud-init progress monitoring done.")
++				}
++				cloudInitActive = false
++			} else if !cloudInitCompleted {
++				cloudInitActive = progress.Active
+ 			}
+ 		}
+ 		if len(ev.Status.Errors) > 0 {
+@@ -416,7 +443,8 @@ func watchHostAgentEvents(ctx context.Context, inst *limatype.Instance, haStdout
+ 		if ev.Status.Exiting {
+ 			err = fmt.Errorf("exiting, status=%+v (hint: see %#q)", ev.Status, haStderrPath)
+ 			return true
+-		} else if ev.Status.Running {
++		}
++		if ev.Status.Running {
+ 			receivedRunningEvent = true
+ 			if ev.Status.Degraded {
+ 				logrus.Warnf("DEGRADED. The VM seems running, but file sharing and port forwarding may not work. (hint: see %#q)", haStderrPath)
+@@ -424,23 +452,28 @@ func watchHostAgentEvents(ctx context.Context, inst *limatype.Instance, haStdout
+ 				return true
+ 			}
+ 
+-			if xerr := runAnsibleProvision(ctx, inst); xerr != nil {
+-				err = xerr
+-				return true
++			if !ansibleProvisioned {
++				if xerr := runAnsibleProvision(ctx, inst); xerr != nil {
++					err = xerr
++					return true
++				}
++				ansibleProvisioned = true
+ 			}
+-
+-			if showProgress && !cloudInitCompleted {
++		}
++		if receivedRunningEvent {
++			if showProgress && cloudInitActive && !cloudInitCompleted {
+ 				return false
+ 			}
+ 
+ 			if !isLaunchingShell(ctx) {
+-				if *inst.Config.Plain {
++				if inst.Config != nil && inst.Config.Plain != nil && *inst.Config.Plain {
+ 					logrus.Infof("READY. Run `ssh -F %#q %s` to open the shell.", inst.SSHConfigFile, inst.Hostname)
+ 				} else {
+ 					logrus.Infof("READY. Run `%s` to open the shell.", LimactlShellCmd(inst.Name))
+ 				}
+ 			}
+ 			_ = ShowMessage(inst)
++			ready = true
+ 			err = nil
+ 			return true
+ 		}
+@@ -462,6 +495,15 @@ func watchHostAgentEvents(ctx context.Context, inst *limatype.Instance, haStdout
+ 		return errors.New("did not receive an event with the `running` status")
+ 	}
+ 
++	if !ready {
++		if idleExpired() {
++			return fmt.Errorf("cloud-init progress monitoring did not finish: no boot progress for %v", watchHostAgentIdleTimeout(ctx))
++		}
++		if ctxErr := ctx.Err(); ctxErr != nil {
++			return fmt.Errorf("cloud-init progress monitoring did not finish: %w", ctxErr)
++		}
++	}
++
+ 	return nil
+ }
+ 
+diff --git a/pkg/instance/start_idle_test.go b/pkg/instance/start_idle_test.go
+index 9d40f972..2cc9f568 100644
+--- a/pkg/instance/start_idle_test.go
++++ b/pkg/instance/start_idle_test.go
+@@ -2,8 +2,15 @@ package instance
+ 
+ import (
+ 	"context"
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"strings"
+ 	"testing"
+ 	"time"
++
++	hostagentevents "github.com/lima-vm/lima/v2/pkg/hostagent/events"
++	"github.com/lima-vm/lima/v2/pkg/limatype"
+ )
+ 
+ func TestWithIdleDeadlineExtendsOnProgress(t *testing.T) {
+@@ -57,3 +64,150 @@ func TestWatchHostAgentTimeoutsUseSeparateKeys(t *testing.T) {
+ 		t.Fatal("setting the overall timeout after the idle one lost a value")
+ 	}
+ }
++
++func appendHostAgentEvent(t *testing.T, path string, status hostagentevents.Status) {
++	t.Helper()
++	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer f.Close()
++	b, err := json.Marshal(hostagentevents.Event{
++		Time:   time.Now(),
++		Status: status,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err := f.Write(append(b, '\n')); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func testWatchInstance(t *testing.T) (*limatype.Instance, string, string) {
++	t.Helper()
++	dir := t.TempDir()
++	plain := false
++	inst := &limatype.Instance{
++		Name:   "base-building",
++		Dir:    dir,
++		Config: &limatype.LimaYAML{Plain: &plain},
++	}
++	return inst, filepath.Join(dir, "ha.stdout.log"), filepath.Join(dir, "ha.stderr.log")
++}
++
++func TestWatchHostAgentEventsPortForwardDoesNotResetIdleTimeout(t *testing.T) {
++	inst, stdoutPath, stderrPath := testWatchInstance(t)
++	begin := time.Now().Add(-time.Second)
++
++	appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{SSHLocalPort: 50022})
++	appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{
++		SSHLocalPort:      50022,
++		CloudInitProgress: &hostagentevents.CloudInitProgress{Active: true},
++	})
++
++	stopPF := make(chan struct{})
++	defer close(stopPF)
++	go func() {
++		ticker := time.NewTicker(25 * time.Millisecond)
++		defer ticker.Stop()
++		for {
++			select {
++			case <-stopPF:
++				return
++			case <-ticker.C:
++				appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{
++					SSHLocalPort: 50022,
++					PortForward: &hostagentevents.PortForwardEvent{
++						Type:      hostagentevents.PortForwardEventForwarding,
++						Protocol:  "tcp",
++						GuestAddr: "127.0.0.1:8080",
++						HostAddr:  "127.0.0.1:8080",
++					},
++				})
++			}
++		}
++	}()
++
++	ctx := WithWatchHostAgentTimeout(t.Context(), 5*time.Second)
++	ctx = WithWatchHostAgentIdleTimeout(ctx, 120*time.Millisecond)
++	err := watchHostAgentEvents(ctx, inst, stdoutPath, stderrPath, begin, true)
++	if err == nil || !strings.Contains(err.Error(), "no boot progress") {
++		t.Fatalf("expected idle timeout despite port-forward events, got: %v", err)
++	}
++}
++
++func TestWatchHostAgentEventsCompletesWhenWatcherStoppedBeforeRunning(t *testing.T) {
++	inst, stdoutPath, stderrPath := testWatchInstance(t)
++	begin := time.Now().Add(-time.Second)
++
++	appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{SSHLocalPort: 50022})
++	appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{
++		SSHLocalPort:      50022,
++		CloudInitProgress: &hostagentevents.CloudInitProgress{Active: true},
++	})
++	// Watcher stopped cleanly (or exited early) without Completed: true.
++	appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{
++		SSHLocalPort:      50022,
++		CloudInitProgress: &hostagentevents.CloudInitProgress{Active: false, Completed: false, LogLine: "Cloud-init monitoring ended before completion"},
++	})
++	// Authoritative Running: true arrives once /run/lima-boot-done succeeds.
++	appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{
++		SSHLocalPort: 50022,
++		Running:      true,
++	})
++
++	ctx := WithWatchHostAgentTimeout(t.Context(), 2*time.Second)
++	ctx = WithWatchHostAgentIdleTimeout(ctx, 500*time.Millisecond)
++	if err := watchHostAgentEvents(ctx, inst, stdoutPath, stderrPath, begin, true); err != nil {
++		t.Fatalf("watchHostAgentEvents should not hang once watcher is inactive and Running=true arrives: %v", err)
++	}
++}
++
++func TestWatchHostAgentEventsDoesNotCompleteWithoutRunningWhenWatcherEndsEarly(t *testing.T) {
++	inst, stdoutPath, stderrPath := testWatchInstance(t)
++	begin := time.Now().Add(-time.Second)
++
++	appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{SSHLocalPort: 50022})
++	appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{
++		SSHLocalPort:      50022,
++		CloudInitProgress: &hostagentevents.CloudInitProgress{Active: true},
++	})
++	appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{
++		SSHLocalPort:      50022,
++		CloudInitProgress: &hostagentevents.CloudInitProgress{Active: false, Completed: false, LogLine: "Cloud-init monitoring ended before completion"},
++	})
++
++	ctx := WithWatchHostAgentTimeout(t.Context(), 5*time.Second)
++	ctx = WithWatchHostAgentIdleTimeout(ctx, 120*time.Millisecond)
++	err := watchHostAgentEvents(ctx, inst, stdoutPath, stderrPath, begin, true)
++	if err == nil || !strings.Contains(err.Error(), "no boot progress") {
++		t.Fatalf("expected idle timeout when Running never arrives, got: %v", err)
++	}
++}
++
++func TestWatchHostAgentEventsHandlesRunningBeforeCloudInitCompletion(t *testing.T) {
++	inst, stdoutPath, stderrPath := testWatchInstance(t)
++	begin := time.Now().Add(-time.Second)
++
++	appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{SSHLocalPort: 50022})
++	appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{
++		SSHLocalPort:      50022,
++		CloudInitProgress: &hostagentevents.CloudInitProgress{Active: true},
++	})
++	appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{
++		SSHLocalPort: 50022,
++		Running:      true,
++	})
++	// Completion arrives in a subsequent event without Running repeated.
++	appendHostAgentEvent(t, stdoutPath, hostagentevents.Status{
++		SSHLocalPort:      50022,
++		CloudInitProgress: &hostagentevents.CloudInitProgress{Active: false, Completed: true, LogLine: "Cloud-init v. 25.1.4 finished"},
++	})
++
++	ctx := WithWatchHostAgentTimeout(t.Context(), 2*time.Second)
++	ctx = WithWatchHostAgentIdleTimeout(ctx, 500*time.Millisecond)
++	if err := watchHostAgentEvents(ctx, inst, stdoutPath, stderrPath, begin, true); err != nil {
++		t.Fatalf("watchHostAgentEvents hung when Running preceded CloudInitProgress completion: %v", err)
++	}
++}
