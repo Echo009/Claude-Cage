@@ -9,6 +9,7 @@ namespace Cage.Windows;
 internal sealed class NativeInput : TextBox
 {
     private readonly Action<Dictionary<string, object?>> publish;
+    private readonly Dictionary<string, string> heldKeys = new(StringComparer.Ordinal);
     private string owner = "";
     private bool composing, resetting;
     private Keys lastKey;
@@ -23,7 +24,7 @@ internal sealed class NativeInput : TextBox
         BorderStyle = BorderStyle.None; Multiline = true; TabStop = false;
         ImeMode = ImeMode.On; Visible = false; Size = new Size(1, 24);
         LostFocus += (_, _) => {
-            Cancel(); Emit("deactivated"); owner = ""; Visible = false;
+            ReleaseHeldKeys(); Cancel(); Emit("deactivated"); owner = ""; Visible = false;
         };
     }
 
@@ -42,7 +43,7 @@ internal sealed class NativeInput : TextBox
         var operation = value.Text("operation");
         if (operation == "activate")
         {
-            if (owner != requestedOwner) { Cancel(); owner = requestedOwner; }
+            if (owner != requestedOwner) { ReleaseHeldKeys(); Cancel(); owner = requestedOwner; }
             Visible = true; BringToFront();
         }
         else if (owner != requestedOwner) return false;
@@ -63,7 +64,7 @@ internal sealed class NativeInput : TextBox
         else if (operation == "deactivate")
         {
             bool hadFocus = Focused && FindForm() == Form.ActiveForm;
-            Cancel(); owner = ""; Visible = false;
+            ReleaseHeldKeys(); Cancel(); owner = ""; Visible = false;
             if (hadFocus && FindForm() == Form.ActiveForm)
             {
                 web.Focus();
@@ -74,16 +75,43 @@ internal sealed class NativeInput : TextBox
         return true;
     }
 
+    private void ClearBuffer()
+    {
+        resetting = true;
+        try { Clear(); }
+        finally { resetting = false; }
+    }
+
+    private void ReleaseHeldKeys()
+    {
+        if (heldKeys.Count == 0) return;
+        var released = new List<KeyValuePair<string, string>>(heldKeys);
+        heldKeys.Clear();
+        if (owner.Length == 0) return;
+        foreach (var entry in released)
+        {
+            publish(new() { ["owner"] = owner, ["kind"] = "keyup", ["key"] = entry.Value,
+                ["code"] = entry.Key, ["textKey"] = false, ["repeat"] = false,
+                ["ctrlKey"] = false, ["altKey"] = false,
+                ["shiftKey"] = false, ["metaKey"] = false,
+                ["modifierCapsLock"] = IsKeyLocked(Keys.CapsLock) });
+        }
+    }
+
     private void Cancel()
     {
         if (composing) Emit("compositionend", "");
         composing = false; resetting = true;
-        if (IsHandleCreated)
+        try
         {
-            var context = ImmGetContext(Handle);
-            if (context != IntPtr.Zero) { ImmNotifyIME(context, 0x15, 4, 0); ImmReleaseContext(Handle, context); }
+            if (IsHandleCreated)
+            {
+                var context = ImmGetContext(Handle);
+                if (context != IntPtr.Zero) { ImmNotifyIME(context, 0x15, 4, 0); ImmReleaseContext(Handle, context); }
+            }
+            Clear(); highSurrogate = null;
         }
-        Clear(); highSurrogate = null; resetting = false;
+        finally { resetting = false; }
     }
 
     protected override bool IsInputKey(Keys keyData) => true;
@@ -122,7 +150,12 @@ internal sealed class NativeInput : TextBox
     protected override void OnTextChanged(EventArgs e)
     {
         base.OnTextChanged(e);
-        if (!composing && !resetting && Text.Length > 0) Clear();
+        if (composing || resetting || Text.Length == 0) return;
+        // Direct TSF/voice text insertions bypass WM_IME_COMPOSITION and WM_CHAR.
+        var text = Text;
+        highSurrogate = null;
+        ClearBuffer();
+        Emit("input", text);
     }
     private static bool IsCommand(Keys key) => key is Keys.Enter or Keys.Tab or Keys.Back or Keys.Delete or Keys.Escape or
         Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.PageUp or Keys.PageDown or
@@ -170,6 +203,14 @@ internal sealed class NativeInput : TextBox
                 0x53 => "NumpadDecimal", _ => code,
             };
         }
+        if (down)
+        {
+            if (code != "Unidentified") heldKeys[code] = pair.Item1;
+        }
+        else
+        {
+            heldKeys.Remove(code);
+        }
         publish(new() { ["owner"] = owner, ["kind"] = down ? "keydown" : "keyup", ["key"] = text ?? pair.Item1,
             ["code"] = code, ["textKey"] = text != null, ["repeat"] = repeating,
             ["ctrlKey"] = (ModifierKeys & Keys.Control) != 0, ["altKey"] = (ModifierKeys & Keys.Alt) != 0,
@@ -187,7 +228,7 @@ internal sealed class NativeInput : TextBox
     protected override void WndProc(ref Message message)
     {
         const int Start = 0x10d, End = 0x10e, Composition = 0x10f;
-        bool committed = false;
+        bool committed = false, ended = false;
         if (message.Msg is 0x100 or 0x101 or 0x104 or 0x105) ReadKeyMessage(message);
         if (!resetting && owner.Length > 0)
         {
@@ -202,7 +243,7 @@ internal sealed class NativeInput : TextBox
                     {
                         Emit("compositionend", CompositionText(context, 0x800)); composing = false;
                         committed = true;
-                        BeginInvoke(() => { if (!composing && !IsDisposed) Clear(); });
+                        BeginInvoke(() => { if (!composing && !IsDisposed) ClearBuffer(); });
                     }
                     if ((flags & 8) != 0)
                     {
@@ -215,14 +256,20 @@ internal sealed class NativeInput : TextBox
                 }
                 PositionCandidates();
             }
-            if (message.Msg == End && composing) { composing = false; Emit("compositionend", ""); }
+            if (message.Msg == End && composing) { composing = false; ended = true; Emit("compositionend", ""); }
         }
         // Cage already delivered RESULTSTR. DefWindowProc would turn it into
         // WM_IME_CHAR/WM_CHAR and send a second copy through OnKeyPress.
         if (committed) { message.Result = IntPtr.Zero; return; }
         // The control participates in native text services but paints no text.
         if (message.Msg == 0xf) { ValidateRect(Handle, IntPtr.Zero); message.Result = IntPtr.Zero; return; }
-        base.WndProc(ref message);
+        if (ended)
+        {
+            resetting = true;
+            try { base.WndProc(ref message); Clear(); }
+            finally { resetting = false; }
+        }
+        else base.WndProc(ref message);
         if (owner.Length > 0 && message.Msg is Start or Composition or 0x7 or 0x5 or 0x3)
             PositionCandidates();
         if (IsHandleCreated) HideCaret(Handle);
