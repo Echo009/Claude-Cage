@@ -264,3 +264,100 @@ proxy-providers:
 		t.Fatalf("inline-only config did not import: %v %v", nodes, err)
 	}
 }
+
+func TestSSHHostKeyDerivesAlgorithmsAndPreservesExplicit(t *testing.T) {
+	edKey := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyData000000000000000000000000000000000"
+	ecdsa256Key := "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABB"
+	ecdsa384Key := "ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABh"
+	rsaKey := "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC00000000000000000000000000000000000000000"
+
+	cases := []struct {
+		name     string
+		yaml     string
+		wantAlgs []string
+		wantNil  bool
+	}{
+		{
+			name:     "ed25519-only",
+			yaml:     `proxies: [{name: a, type: ssh, server: 203.0.113.10, port: 22, username: root, password: pw, host-key: ["` + edKey + `"]}]`,
+			wantAlgs: []string{"ssh-ed25519"},
+		},
+		{
+			name:     "ecdsa-nistp256",
+			yaml:     `proxies: [{name: a, type: ssh, server: 203.0.113.10, port: 22, username: root, password: pw, host-key: ["` + ecdsa256Key + `"]}]`,
+			wantAlgs: []string{"ecdsa-sha2-nistp256"},
+		},
+		{
+			name:     "ssh-rsa-expands-rfc8332",
+			yaml:     `proxies: [{name: a, type: ssh, server: 203.0.113.10, port: 22, username: root, password: pw, host-key: ["` + rsaKey + `"]}]`,
+			wantAlgs: []string{"rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"},
+		},
+		{
+			name:     "multiple-keys-deduplicated-in-order",
+			yaml:     `proxies: [{name: a, type: ssh, server: 203.0.113.10, port: 22, username: root, password: pw, host-key: ["` + edKey + `", "` + ecdsa384Key + `", "` + edKey + ` comment", "` + rsaKey + `"]}]`,
+			wantAlgs: []string{"ssh-ed25519", "ecdsa-sha2-nistp384", "rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"},
+		},
+		{
+			name:     "explicit-algorithms-preserved",
+			yaml:     `proxies: [{name: a, type: ssh, server: 203.0.113.10, port: 22, username: root, password: pw, host-key: ["` + edKey + `"], host-key-algorithms: [ecdsa-sha2-nistp256, ssh-ed25519]}]`,
+			wantAlgs: []string{"ecdsa-sha2-nistp256", "ssh-ed25519"},
+		},
+		{
+			name:     "underscore-aliases-normalized",
+			yaml:     `proxies: [{name: a, type: ssh, server: 203.0.113.10, port: 22, username: root, password: pw, host_key: ["` + edKey + `"], host_key_algorithms: [ssh-ed25519]}]`,
+			wantAlgs: []string{"ssh-ed25519"},
+		},
+		{
+			name:     "underscore-host-key-derives-when-algorithms-empty",
+			yaml:     `proxies: [{name: a, type: ssh, server: 203.0.113.10, port: 22, username: root, password: pw, Host_Key: ["` + edKey + `"], host-key-algorithms: []}]`,
+			wantAlgs: []string{"ssh-ed25519"},
+		},
+		{
+			name:    "no-host-key-leaves-algorithms-unset",
+			yaml:    `proxies: [{name: a, type: ssh, server: 203.0.113.10, port: 22, username: root, password: pw}]`,
+			wantNil: true,
+		},
+		{
+			name:    "unknown-key-type-leaves-algorithms-unset",
+			yaml:    `proxies: [{name: a, type: ssh, server: 203.0.113.10, port: 22, username: root, password: pw, host-key: ["` + edKey + `", "ssh-future-alg AAAA"]}]`,
+			wantNil: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes, skipped, err := parseNodes([]byte(tc.yaml), "ssh-test")
+			if err != nil || len(skipped) != 0 || len(nodes) != 1 {
+				t.Fatalf("parseNodes failed: nodes=%d skipped=%+v err=%v", len(nodes), skipped, err)
+			}
+			raw, exists := nodes[0].Config["host-key-algorithms"]
+			if tc.wantNil {
+				if exists {
+					t.Fatalf("expected no host-key-algorithms, got %#v", raw)
+				}
+				return
+			}
+			got, ok := stringList(raw)
+			if !ok || !reflect.DeepEqual(got, tc.wantAlgs) {
+				t.Fatalf("host-key-algorithms = %#v, want %#v", raw, tc.wantAlgs)
+			}
+			if _, hasAlias := nodes[0].Config["host_key"]; hasAlias {
+				t.Fatal("host_key alias was not canonicalized")
+			}
+			if _, hasAlias := nodes[0].Config["host_key_algorithms"]; hasAlias {
+				t.Fatal("host_key_algorithms alias was not canonicalized")
+			}
+		})
+	}
+
+	// Duplicate spellings of host-key or host-key-algorithms must be skipped cleanly.
+	dupYAML := `proxies:
+  - {name: good, type: http, server: 203.0.113.10, port: 8080}
+  - {name: dup-key, type: ssh, server: 203.0.113.10, port: 22, username: root, password: pw, host-key: ["` + edKey + `"], host_key: ["` + edKey + `"]}
+  - {name: dup-alg, type: ssh, server: 203.0.113.10, port: 22, username: root, password: pw, host-key-algorithms: [ssh-ed25519], host_key_algorithms: [ssh-ed25519]}
+`
+	nodes, skipped, err := parseNodes([]byte(dupYAML), "ssh-dup")
+	if err != nil || len(nodes) != 1 || len(skipped) != 2 {
+		t.Fatalf("duplicate SSH host-key spellings were not rejected: nodes=%d skipped=%+v err=%v", len(nodes), skipped, err)
+	}
+}

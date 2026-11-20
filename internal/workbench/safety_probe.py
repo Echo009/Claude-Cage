@@ -89,10 +89,19 @@ def probe(path):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     request = urllib.request.Request("http://198.18.0.254" + path)
     try:
-        with opener.open(request, timeout=16) as response:
+        with opener.open(request, timeout=25) as response:
             return {"status": response.status, **json.loads(response.read(4096))}
     except urllib.error.HTTPError as error:
-        return {"status": error.code}
+        observation = {"status": error.code}
+        try:
+            body = json.loads(error.read(4096))
+            if isinstance(body, dict):
+                reason = body.get("reason")
+                if isinstance(reason, str) and reason in ("timeout", "proxy_connect", "tls", "probe_failed"):
+                    observation["reason"] = reason
+        except (OSError, ValueError):
+            pass
+        return observation
     except (OSError, ValueError):
         return {"status": 0}
 

@@ -3,6 +3,8 @@ package workbench
 import (
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -150,5 +152,76 @@ func TestLinuxProbeObservationDecodes(t *testing.T) {
 	hostIssue, _ := hostReachIssue(v, true)
 	if issue, _ := dnsBypassIssue(v); issue != "" || hostIssue != "" || v.Resolvers.Confined == nil || !*v.Resolvers.Confined || v.IPv6GlobalAddresses == nil || *v.IPv6GlobalAddresses != 0 {
 		t.Fatalf("probe output misread: %+v (%s)", v, issue)
+	}
+}
+
+func TestSafetyProbeNetworkPropagatesBounded503Reasons(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	for _, tc := range []struct {
+		name             string
+		egressBody       string
+		dnsBody          string
+		wantEgressReason string
+		wantDNSReason    string
+	}{
+		{
+			name:             "known-reasons",
+			egressBody:       `{"error":"proxy_unavailable","reason":"timeout"}`,
+			dnsBody:          `{"error":"dns_unavailable","reason":"tls"}`,
+			wantEgressReason: cage.DiagnosticReasonTimeout,
+			wantDNSReason:    cage.DiagnosticReasonTLS,
+		},
+		{
+			name:             "proxy-connect-and-probe-failed",
+			egressBody:       `{"error":"proxy_unavailable","reason":"proxy_connect"}`,
+			dnsBody:          `{"error":"dns_unavailable","reason":"probe_failed"}`,
+			wantEgressReason: cage.DiagnosticReasonProxyConnect,
+			wantDNSReason:    cage.DiagnosticReasonProbeFailed,
+		},
+		{
+			name:             "unknown-reason-and-non-json-dropped",
+			egressBody:       `{"error":"proxy_unavailable","reason":"secret-untrusted-value"}`,
+			dnsBody:          `not-json`,
+			wantEgressReason: "",
+			wantDNSReason:    "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				switch r.URL.Path {
+				case "/egress":
+					_, _ = w.Write([]byte(tc.egressBody))
+				case "/dns":
+					_, _ = w.Write([]byte(tc.dnsBody))
+				}
+			}))
+			defer srv.Close()
+
+			script := strings.ReplaceAll(guestSafetyProbe, "http://198.18.0.254", srv.URL)
+			data, _ := json.Marshal(map[string]any{"stage": "network"})
+			cmd := exec.Command(python, "-I", "-c", script, base64.StdEncoding.EncodeToString(data))
+			output, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("safety_probe.py failed: %v %s", err, output)
+			}
+			if strings.Contains(string(output), "secret-untrusted-value") {
+				t.Fatalf("untrusted reason leaked into probe output: %s", output)
+			}
+			var v guestObservation
+			if err := json.Unmarshal(output, &v); err != nil {
+				t.Fatalf("invalid probe JSON %s: %v", output, err)
+			}
+			if v.Egress.Status != 503 || v.Egress.Reason != tc.wantEgressReason {
+				t.Fatalf("egress=%+v want status=503 reason=%q", v.Egress, tc.wantEgressReason)
+			}
+			if v.DNS.Status != 503 || v.DNS.Reason != tc.wantDNSReason {
+				t.Fatalf("dns=%+v want status=503 reason=%q", v.DNS, tc.wantDNSReason)
+			}
+		})
 	}
 }

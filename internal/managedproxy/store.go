@@ -379,6 +379,10 @@ func (s Store) Runtime(profile string) ([]byte, error) {
 			if err := normalizeWebSocket(config); err != nil {
 				return nil, fmt.Errorf("节点 %q：%w", n.Name, err)
 			}
+			// Older stores may contain pinned SSH host keys without explicit host-key-algorithms.
+			if err := normalizeSSHHostKeys(config); err != nil {
+				return nil, fmt.Errorf("节点 %q：%w", n.Name, err)
+			}
 			originals[n.ID] = config
 			if via, overridden := dialers[n.ID]; overridden {
 				config = maps.Clone(config)

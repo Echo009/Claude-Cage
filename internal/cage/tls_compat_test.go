@@ -1,11 +1,22 @@
 package cage
 
 import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/miekg/dns"
 )
 
 func TestInstallTLS12PreludeOptInAndCleanup(t *testing.T) {
@@ -100,4 +111,156 @@ func curlUnderSudo(script string) []string {
 		}
 	}
 	return offenders
+}
+
+type recordWriteConn struct {
+	net.Conn
+	mu          sync.Mutex
+	writes      [][]byte
+	closeWrote  bool
+}
+
+func (c *recordWriteConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	c.writes = append(c.writes, append([]byte(nil), p...))
+	c.mu.Unlock()
+	return c.Conn.Write(p)
+}
+
+func (c *recordWriteConn) CloseWrite() error {
+	c.mu.Lock()
+	c.closeWrote = true
+	c.mu.Unlock()
+	return nil
+}
+
+func TestClientHelloSplitConnSplitsOnlyLargeInitialClientHello(t *testing.T) {
+	clientSide, serverSide := net.Pipe()
+	defer clientSide.Close()
+	defer serverSide.Close()
+	rec := &recordWriteConn{Conn: clientSide}
+	wrapped := &clientHelloSplitConn{Conn: rec, delay: time.Millisecond}
+
+	// Build a synthetic 1522-byte TLS ClientHello record.
+	hello := make([]byte, 1522)
+	hello[0] = 0x16 // Handshake
+	hello[1] = 0x03 // TLS 1.x legacy
+	hello[2] = 0x01
+	hello[5] = 0x01 // ClientHello
+	for i := 6; i < len(hello); i++ {
+		hello[i] = byte(i)
+	}
+	followUp := []byte("application-data")
+
+	readDone := make(chan []byte, 1)
+	go func() {
+		buf := make([]byte, len(hello)+len(followUp))
+		_, _ = io.ReadFull(serverSide, buf)
+		readDone <- buf
+	}()
+
+	n, err := wrapped.Write(hello)
+	if err != nil || n != len(hello) {
+		t.Fatalf("split write = %d, %v; want %d, nil", n, err, len(hello))
+	}
+	if _, err := wrapped.Write(followUp); err != nil {
+		t.Fatal(err)
+	}
+	if err := wrapped.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+
+	got := <-readDone
+	if !bytes.Equal(got, append(append([]byte(nil), hello...), followUp...)) {
+		t.Fatal("split write corrupted ClientHello bytes")
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if len(rec.writes) != 3 || len(rec.writes[0]) != clientHelloSplitSize || len(rec.writes[1]) != len(hello)-clientHelloSplitSize || len(rec.writes[2]) != len(followUp) {
+		t.Fatalf("unexpected write chunking: lengths=[%d, %d, %d] total=%d", len(rec.writes[0]), len(rec.writes[1]), len(rec.writes[2]), len(rec.writes))
+	}
+	if !rec.closeWrote {
+		t.Fatal("CloseWrite was not forwarded")
+	}
+
+	// Non-TLS or small writes pass through in a single Write call.
+	c2, s2 := net.Pipe()
+	defer c2.Close()
+	defer s2.Close()
+	rec2 := &recordWriteConn{Conn: c2}
+	w2 := &clientHelloSplitConn{Conn: rec2, delay: time.Millisecond}
+	plain := bytes.Repeat([]byte("GET / HTTP/1.1\r\n"), 100)
+	go func() { _, _ = io.CopyN(io.Discard, s2, int64(len(plain))) }()
+	if _, err := w2.Write(plain); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec2.writes) != 1 || len(rec2.writes[0]) != len(plain) {
+		t.Fatalf("non-TLS write was unexpectedly split into %d chunks", len(rec2.writes))
+	}
+}
+
+func TestEgressTLSCompatModesPreserveDefaultTLS13AndSupportOptIn(t *testing.T) {
+	previousDelay := clientHelloSplitDelay
+	clientHelloSplitDelay = time.Millisecond
+	t.Cleanup(func() { clientHelloSplitDelay = previousDelay })
+
+	for _, tc := range []struct {
+		name        string
+		env         string
+		wantVersion uint16
+	}{
+		{"default-tls13", "", tls.VersionTLS13},
+		{"split-preserves-tls13", "split", tls.VersionTLS13},
+		{"tls12-caps-at-1.2", "tls12", tls.VersionTLS12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(TLSCompatEnv, tc.env)
+			var negotiated uint16
+			doh := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.TLS != nil {
+					negotiated = r.TLS.Version
+				}
+				body, _ := io.ReadAll(r.Body)
+				q := new(dns.Msg)
+				if err := q.Unpack(body); err != nil {
+					t.Error(err)
+					return
+				}
+				answer := new(dns.Msg).SetReply(q)
+				body, _ = answer.Pack()
+				w.Write(body)
+			}))
+			defer doh.Close()
+
+			p, _ := testProxy(t)
+			cfg := DefaultConfig()
+			cfg.ProxyURL = p.URL
+			cfg.DNSURL = doh.URL
+			e, err := NewEgress(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer e.client.CloseIdleConnections()
+
+			transport := e.client.Transport.(*http.Transport)
+			roots := doh.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+			if transport.TLSClientConfig == nil {
+				if tc.env == "tls12" {
+					t.Fatal("tls12 mode must configure TLSClientConfig")
+				}
+				transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+			} else {
+				transport.TLSClientConfig = transport.TLSClientConfig.Clone()
+				transport.TLSClientConfig.RootCAs = roots
+			}
+
+			q := new(dns.Msg).SetQuestion("example.com.", dns.TypeA)
+			if _, err := e.ExchangeDNS(context.Background(), q); err != nil {
+				t.Fatalf("ExchangeDNS failed under mode %q: %v", tc.env, err)
+			}
+			if negotiated != tc.wantVersion {
+				t.Fatalf("mode %q negotiated TLS %#x, want %#x", tc.env, negotiated, tc.wantVersion)
+			}
+		})
+	}
 }

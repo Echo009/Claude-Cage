@@ -43,6 +43,7 @@ type safetyState struct {
 type networkObservation struct {
 	Status int    `json:"status"`
 	IP     string `json:"ip"`
+	Reason string `json:"reason,omitempty"`
 }
 type guestObservation struct {
 	TZ                  string             `json:"tz"`
@@ -449,6 +450,65 @@ func dnsBypassIssue(v guestObservation) (issue string, confirmed bool) {
 	return "", false
 }
 
+func proxyTransportFailure(egress networkObservation, networkErr error) (string, string) {
+	remedy := "在网络与代理设置中确认节点已应用并能连接；再重新检测"
+	if networkErr != nil {
+		return usererror.Display("读取代理检测结果", networkErr, "请确认环境仍在运行。").Error(), remedy
+	}
+	if egress.Status == 0 {
+		return "环境没有收到代理出口查询的结果，尚不能确认代理连接可用", remedy
+	}
+	if label := diagnosticReasonLabel(egress.Reason); label != "" {
+		switch egress.Reason {
+		case cage.DiagnosticReasonTLS:
+			remedy = "代理已连通但与出口探测服务的 TLS 握手失败；可切换节点，或在“设置 → 网络与代理”核对兼容设置后重新检测"
+		case cage.DiagnosticReasonTimeout:
+			remedy = "出口探测等待超时；请检查当前节点延迟与稳定性，或切换节点后重新检测"
+		}
+		return fmt.Sprintf("环境未能完成代理出口查询（内部检测通道：%s，HTTP %d），尚不能确认代理连接可用", label, egress.Status), remedy
+	}
+	return fmt.Sprintf("环境未能完成代理出口查询（检测通道 HTTP %d），尚不能确认代理连接可用", egress.Status), remedy
+}
+
+func dnsTransportFailure(cfg cage.Config, boundaryErr error, dnsBypass string, dnsBypassConfirmed, dnsConstrained bool, network guestObservation, networkErr error) (cage.CheckState, string, string) {
+	if boundaryErr == nil && dnsBypass != "" {
+		if dnsBypassConfirmed {
+			return cage.CheckFailed, dnsBypass, "检查 DNS 配置、代理连通性与环境组件"
+		}
+		return cage.CheckUnknown, dnsBypass, "检查 DNS 配置、代理连通性与环境组件"
+	}
+	if networkErr == nil && dnsConstrained && network.DNS.Status != 200 {
+		endpoints := cfg.DNSEndpoints()
+		hosts := make([]string, 0, len(endpoints))
+		for _, endpoint := range endpoints {
+			hosts = append(hosts, cage.DNSHost(endpoint))
+		}
+		hostList := strings.Join(hosts, "、")
+		if hostList == "" {
+			hostList = "DoH"
+		}
+		if network.Egress.Status == 200 {
+			remedy := "请在“设置 → 网络与代理 → 加密 DNS”更换可用的 DoH 端点、添加备用加密 DNS，或开启公共 DNS 备用（8.8.8.8），保存后重新检测"
+			if network.DNS.Status == 0 {
+				return cage.CheckUnknown, fmt.Sprintf("公共解析已被拦截且代理出口探测已通过，但环境未收到加密 DNS（%s）检测通道响应", hostList), remedy
+			}
+			if label := diagnosticDNSReasonLabel(network.DNS.Reason); label != "" {
+				return cage.CheckUnknown, fmt.Sprintf("公共解析已被拦截且代理出口探测已通过，但经所选代理访问加密 DNS（%s）失败（内部检测通道：%s，HTTP %d）", hostList, label, network.DNS.Status), remedy
+			}
+			return cage.CheckUnknown, fmt.Sprintf("公共解析已被拦截且代理出口探测已通过，但经所选代理访问加密 DNS（%s）失败（内部检测通道 HTTP %d）", hostList, network.DNS.Status), remedy
+		}
+		remedy := "请先确认代理节点可用；若出口探测正常，可在“设置 → 网络与代理 → 加密 DNS”更换 DoH 端点、添加备用加密 DNS，或开启公共 DNS 备用"
+		if network.DNS.Status == 0 {
+			return cage.CheckUnknown, fmt.Sprintf("公共解析已被拦截，但环境未收到加密 DNS（%s）检测通道响应", hostList), remedy
+		}
+		if label := diagnosticDNSReasonLabel(network.DNS.Reason); label != "" {
+			return cage.CheckUnknown, fmt.Sprintf("公共解析已被拦截，但经所选代理访问加密 DNS（%s）失败（内部检测通道：%s，HTTP %d）", hostList, label, network.DNS.Status), remedy
+		}
+		return cage.CheckUnknown, fmt.Sprintf("公共解析已被拦截，但经所选代理访问加密 DNS（%s）失败（内部检测通道 HTTP %d）", hostList, network.DNS.Status), remedy
+	}
+	return cage.CheckUnknown, "公共解析拒绝记录或加密 DNS 查询证据不完整", "检查 DNS 配置、代理连通性与环境组件"
+}
+
 func (s *Server) ipv6PolicyVerified(v guestObservation, before, after cage.GateStatus, networkLayout bool) bool {
 	if v.IPv6Connected || !after.PolicyVerified {
 		return false
@@ -832,28 +892,16 @@ func (s *Server) runSafetyCheck() (returned error) {
 	if networkErr == nil && network.Egress.Status == 200 && network.Egress.IP != "" && normalState.Counters.ProbeTCP > after.Counters.ProbeTCP {
 		set("proxy_transport", cage.CheckPassed, "终端请求经过 环境网络层的固定检测通道，并由指定代理完成 HTTPS 出口查询；未放开任意网站", "")
 	} else {
-		evidence := fmt.Sprintf("环境未能完成代理出口查询（检测通道 HTTP %d），尚不能确认代理连接可用", network.Egress.Status)
-		if network.Egress.Status == 0 {
-			evidence = "环境没有收到代理出口查询的结果，尚不能确认代理连接可用"
-		}
-		if networkErr != nil {
-			evidence = usererror.Display("读取代理检测结果", networkErr, "请确认环境仍在运行。").Error()
-		}
-		set("proxy_transport", cage.CheckUnknown, evidence, "在网络与代理设置中确认节点已应用并能连接；再重新检测")
+		evidence, remedy := proxyTransportFailure(network.Egress, networkErr)
+		set("proxy_transport", cage.CheckUnknown, evidence, remedy)
 	}
 	dnsBypass, dnsBypassConfirmed := dnsBypassIssue(boundary)
 	dnsConstrained := boundaryErr == nil && !boundary.PublicDNSAnswered && after.Counters.DNSDenied > state.Counters.DNSDenied && dnsBypass == ""
 	if networkErr == nil && dnsConstrained && network.DNS.Status == 200 && normalState.Counters.ProbeDNS > after.Counters.ProbeDNS {
 		set("dns_transport", cage.CheckPassed, "检查期间公共解析被拒绝；固定 DNS 查询经指定 DoH 与代理完成；客机解析器仅指向环境内地址，到公共 DNS 的 UDP/53、TCP/53 与 DoT/853 直连均未绕过网关", "")
 	} else {
-		result, evidence := cage.CheckUnknown, "公共解析拒绝记录或加密 DNS 查询证据不完整"
-		if boundaryErr == nil && dnsBypass != "" {
-			evidence = dnsBypass
-			if dnsBypassConfirmed {
-				result = cage.CheckFailed
-			}
-		}
-		set("dns_transport", result, evidence, "检查 DNS 配置、代理连通性与环境组件")
+		result, evidence, remedy := dnsTransportFailure(cfg, boundaryErr, dnsBypass, dnsBypassConfirmed, dnsConstrained, network, networkErr)
+		set("dns_transport", result, evidence, remedy)
 	}
 	s.setMessage("正在读取隔离浏览器的实际配置…")
 	browser, browserErr := s.browserExitObservation(ctx, cfg)

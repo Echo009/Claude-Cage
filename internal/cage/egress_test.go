@@ -297,3 +297,91 @@ func TestProxyHostnameCannotUseHostResolver(t *testing.T) {
 		t.Fatal("proxy hostname must not trigger bootstrap DNS")
 	}
 }
+
+func TestDNSExchangeClassifiesProxyTLSAndTimeoutFailures(t *testing.T) {
+	prevExchange, prevAttempt := dnsExchangeTimeout, dnsAttemptTimeout
+	dnsExchangeTimeout = 500 * time.Millisecond
+	dnsAttemptTimeout = 150 * time.Millisecond
+	t.Cleanup(func() {
+		dnsExchangeTimeout = prevExchange
+		dnsAttemptTimeout = prevAttempt
+	})
+
+	q := new(dns.Msg).SetQuestion("example.com.", dns.TypeA)
+
+	t.Run("proxy-connect", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		closedAddr := ln.Addr().String()
+		_ = ln.Close()
+
+		c := DefaultConfig()
+		c.ProxyURL = "http://" + closedAddr
+		c.DNSURL = "https://1.1.1.1/secret-path-token"
+		e, err := NewEgress(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = e.ExchangeDNS(context.Background(), q)
+		if !errors.Is(err, ErrProxyConnectFailed) || strings.Contains(err.Error(), "secret-path-token") {
+			t.Fatalf("expected ErrProxyConnectFailed without path leak, got: %v", err)
+		}
+	})
+
+	t.Run("tls-eof", func(t *testing.T) {
+		// Proxy accepts CONNECT 200 then immediately closes TCP before ServerHello.
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			_, _ = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+			_ = rw.Flush()
+			// Read first bytes of ClientHello then close with EOF.
+			buf := make([]byte, 512)
+			_, _ = conn.Read(buf)
+			_ = conn.Close()
+		}))
+		defer proxy.Close()
+
+		c := DefaultConfig()
+		c.ProxyURL = proxy.URL
+		c.DNSURL = "https://1.1.1.1/secret-path-token"
+		e, err := NewEgress(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = e.ExchangeDNS(context.Background(), q)
+		if !errors.Is(err, ErrExitProbeTLSFailed) || errors.Is(err, ErrProxyConnectFailed) || strings.Contains(err.Error(), "secret-path-token") {
+			t.Fatalf("expected ErrExitProbeTLSFailed without path leak, got: %v", err)
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			_, _ = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+			_ = rw.Flush()
+			_, _ = io.Copy(io.Discard, conn)
+		}))
+		defer proxy.Close()
+
+		c := DefaultConfig()
+		c.ProxyURL = proxy.URL
+		c.DNSURL = "https://1.1.1.1/secret-path-token"
+		e, err := NewEgress(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = e.ExchangeDNS(context.Background(), q)
+		if !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "secret-path-token") {
+			t.Fatalf("expected context.DeadlineExceeded without path leak, got: %v", err)
+		}
+	})
+}

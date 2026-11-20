@@ -47,10 +47,10 @@ func TestExitProbeClassifiesProxyTimeout(t *testing.T) {
 	}()
 	cfg := DefaultConfig()
 	cfg.ProxyURL = "http://" + listener.Addr().String()
-	ctx, cancel := context.WithTimeout(context.Background(), 14*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
 	defer cancel()
 	ip, err := ProbeExitIP(ctx, cfg)
-	if ip != "" || !errors.Is(err, context.DeadlineExceeded) || connections.Load() != 3 {
+	if ip != "" || !errors.Is(err, ErrExitProbeTimeout) || !errors.Is(err, context.DeadlineExceeded) || connections.Load() != 3 {
 		t.Fatalf("three timed-out proxy probes = %q, %v, connections=%d", ip, err, connections.Load())
 	}
 }
@@ -107,7 +107,7 @@ func TestExitProbeChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	var result struct{ IP, Error string }
+	var result struct{ IP, Error, Reason string }
 	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestExitProbeChild(t *testing.T) {
 		if response.StatusCode != 200 || result.IP != want {
 			t.Fatalf("guest diagnostic lost IPv4 JSON contract: %d %+v", response.StatusCode, result)
 		}
-	} else if response.StatusCode != 503 || result.IP != "" || result.Error != "proxy_unavailable" {
+	} else if response.StatusCode != 503 || result.IP != "" || result.Error != "proxy_unavailable" || result.Reason != DiagnosticReasonProbeFailed {
 		t.Fatalf("failed guest diagnostic did not retain its fixed error contract: %d %+v", response.StatusCode, result)
 	}
 }
@@ -524,5 +524,141 @@ func TestExitProbeDistinguishesProxyConnectFailureFromTimeout(t *testing.T) {
 	ip, err = probeExitIPServices(context.Background(), &http.Client{Timeout: 80 * time.Millisecond}, services, time.Minute)
 	if ip != "" || !errors.Is(err, ErrExitProbeTimeout) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrProxyConnectFailed) || !strings.Contains(err.Error(), "实时出口采样超时") {
 		t.Fatalf("stalled service expected ErrExitProbeTimeout, got ip=%q err=%v", ip, err)
+	}
+}
+
+func TestExitProbeAndDiagnosticClassifyTLSHandshakeEOF(t *testing.T) {
+	// Proxy accepts CONNECT 200, reads ClientHello bytes, and closes immediately with EOF (#304).
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+		_ = rw.Flush()
+		buf := make([]byte, 512)
+		_, _ = conn.Read(buf)
+		_ = conn.Close()
+	}))
+	defer proxy.Close()
+
+	cfg := DefaultConfig()
+	cfg.ProxyURL = proxy.URL
+	ip, err := ProbeExitIP(context.Background(), cfg)
+	if ip != "" || !errors.Is(err, ErrExitProbeTLSFailed) || errors.Is(err, ErrProxyConnectFailed) || errors.Is(err, ErrExitProbeTimeout) || !strings.Contains(err.Error(), "TLS 握手失败") {
+		t.Fatalf("TLS handshake EOF expected ErrExitProbeTLSFailed, got ip=%q err=%v", ip, err)
+	}
+
+	gate, err := NewEgressGate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close("test complete")
+	if err := gate.BeginCheck(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		path      string
+		wantError string
+	}{
+		{"/egress", "proxy_unavailable"},
+		{"/dns", "dns_unavailable"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			conn, err := gate.DialContext(context.Background(), "tcp", DiagnosticAddress)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			_, _ = fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", tc.path, DiagnosticHost)
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			var body struct{ Error, Reason string }
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != 503 || body.Error != tc.wantError || body.Reason != DiagnosticReasonTLS {
+				t.Fatalf("%s returned status=%d body=%+v; want 503 %s/%s", tc.path, resp.StatusCode, body, tc.wantError, DiagnosticReasonTLS)
+			}
+		})
+	}
+}
+
+// Regression for #542 & #25: when /dns or /egress hits its timeout budget,
+// serveDiagnostic must still write a structured 503 with reason="timeout"
+// instead of closing the socket mid-retry (which caused DNS.Status=0).
+func TestDiagnosticTimeoutWritesStructured503ReasonInsteadOfClosingConn(t *testing.T) {
+	prevExit, prevEgressDiag, prevDNSDiag, prevDNSExchange, prevDNSAttempt :=
+		exitProbeTimeout, diagnosticEgressTimeout, diagnosticDNSTimeout, dnsExchangeTimeout, dnsAttemptTimeout
+	exitProbeTimeout = 120 * time.Millisecond
+	diagnosticEgressTimeout = 250 * time.Millisecond
+	diagnosticDNSTimeout = 300 * time.Millisecond
+	dnsExchangeTimeout = 500 * time.Millisecond
+	dnsAttemptTimeout = 150 * time.Millisecond
+	t.Cleanup(func() {
+		exitProbeTimeout = prevExit
+		diagnosticEgressTimeout = prevEgressDiag
+		diagnosticDNSTimeout = prevDNSDiag
+		dnsExchangeTimeout = prevDNSExchange
+		dnsAttemptTimeout = prevDNSAttempt
+	})
+
+	// Proxy accepts CONNECT and stalls forever without replying.
+	stalledProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = rw.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n")
+		_ = rw.Flush()
+		_, _ = io.Copy(io.Discard, conn)
+	}))
+	defer stalledProxy.Close()
+
+	cfg := DefaultConfig()
+	cfg.ProxyURL = stalledProxy.URL
+	gate, err := NewEgressGate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close("test complete")
+	if err := gate.BeginCheck(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		path      string
+		wantError string
+	}{
+		{"/dns", "dns_unavailable"},
+		{"/egress", "proxy_unavailable"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			conn, err := gate.DialContext(context.Background(), "tcp", DiagnosticAddress)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			_, _ = fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", tc.path, DiagnosticHost)
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatalf("%s closed conn instead of returning 503: %v", tc.path, err)
+			}
+			defer resp.Body.Close()
+			var body struct{ Error, Reason string }
+			if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != 503 || body.Error != tc.wantError || body.Reason != DiagnosticReasonTimeout {
+				t.Fatalf("%s returned status=%d body=%+v; want 503 %s/%s", tc.path, resp.StatusCode, body, tc.wantError, DiagnosticReasonTimeout)
+			}
+		})
 	}
 }

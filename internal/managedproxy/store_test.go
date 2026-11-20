@@ -422,3 +422,80 @@ func TestRuntimeIPv6FollowsSelectedRouteOnly(t *testing.T) {
 		t.Fatal("explicit chain without IPv6 literals must keep ipv6 off")
 	}
 }
+
+func TestRuntimeDerivesSSHHostKeyAlgorithmsForLegacyStore(t *testing.T) {
+	profile := t.TempDir()
+	s, err := Load(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an already-saved store created before #589 normalization.
+	edKey := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyData000000000000000000000000000000000"
+	s.Sources = []Source{{
+		ID:   "legacy",
+		Name: "legacy",
+		Nodes: []Node{
+			{
+				ID:   "ssh-legacy-1",
+				Name: "vps-ed25519",
+				Type: "ssh",
+				Config: map[string]any{
+					"name":     "ssh-legacy-1",
+					"type":     "ssh",
+					"server":   "203.0.113.10",
+					"port":     22,
+					"username": "root",
+					"password": "pw",
+					"udp":      false,
+					"host-key": []any{edKey},
+				},
+			},
+			{
+				ID:   "ssh-legacy-2",
+				Name: "vps-explicit",
+				Type: "ssh",
+				Config: map[string]any{
+					"name":                "ssh-legacy-2",
+					"type":                "ssh",
+					"server":              "203.0.113.11",
+					"port":                22,
+					"username":            "root",
+					"password":            "pw",
+					"udp":                 false,
+					"host-key":            []any{edKey},
+					"host-key-algorithms": []any{"ecdsa-sha2-nistp256", "ssh-ed25519"},
+				},
+			},
+		},
+	}}
+	s.Selected = "ssh-legacy-1"
+	if err := s.Save(profile); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := loaded.Runtime(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]map[string]any{}
+	for _, p := range cfg.Proxies {
+		if name, ok := p["name"].(string); ok {
+			byName[name] = p
+		}
+	}
+	if got := fmt.Sprint(byName["ssh-legacy-1"]["host-key-algorithms"]); got != "[ssh-ed25519]" {
+		t.Fatalf("legacy SSH node did not derive host-key-algorithms: %v", byName["ssh-legacy-1"])
+	}
+	if got := fmt.Sprint(byName["ssh-legacy-2"]["host-key-algorithms"]); got != "[ecdsa-sha2-nistp256 ssh-ed25519]" {
+		t.Fatalf("explicit host-key-algorithms was overwritten: %v", byName["ssh-legacy-2"])
+	}
+}

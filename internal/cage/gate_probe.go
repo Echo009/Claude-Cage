@@ -59,10 +59,36 @@ var exitProbeServices = []exitProbeService{
 // every earlier one has failed or after this delay, whichever comes first.
 const exitProbeStagger = 1500 * time.Millisecond
 
+const (
+	// Bounded diagnostic 503 reason codes returned by serveDiagnostic. They
+	// never carry URLs, IPs, credentials, or raw upstream error text.
+	DiagnosticReasonTimeout      = "timeout"
+	DiagnosticReasonProxyConnect = "proxy_connect"
+	DiagnosticReasonTLS          = "tls"
+	DiagnosticReasonProbeFailed  = "probe_failed"
+)
+
+var (
+	// exitProbeTimeout allows high-RTT residential proxy chains (3.8-5.2s) to
+	// complete a probe while keeping all 3 staggered probes (3s + 8s = 11s)
+	// within diagnosticEgressTimeout and browser-check.html's 14s timeout.
+	exitProbeTimeout        = 8 * time.Second
+	diagnosticEgressTimeout = 12 * time.Second
+	// diagnosticDNSTimeout aligns with ExchangeDNS's 20s retry budget so /dns
+	// returns a structured 503 instead of closing the socket mid-retry (#542).
+	diagnosticDNSTimeout = 20 * time.Second
+	diagnosticWriteGrace = 2 * time.Second
+)
+
 func probeExitIP(ctx context.Context, e *Egress) (string, error) {
-	transport := &http.Transport{Proxy: nil, DialContext: e.DialContext, DisableKeepAlives: true}
+	transport := &http.Transport{
+		Proxy:             nil,
+		DialContext:       e.DialContext,
+		DisableKeepAlives: true,
+		TLSClientConfig:   e.tlsClientConfig(),
+	}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("probe redirect refused") }}
+	client := &http.Client{Transport: transport, Timeout: exitProbeTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("probe redirect refused") }}
 	return probeExitIPServices(ctx, client, exitProbeServices, exitProbeStagger)
 }
 
@@ -73,6 +99,9 @@ var (
 	// ErrExitProbeTimeout reports that every exit probe timed out waiting for a
 	// live exit IP measurement.
 	ErrExitProbeTimeout = errors.New("exit probe timed out")
+	// ErrExitProbeTLSFailed reports that every exit probe connected through the
+	// proxy but failed during the TLS handshake (e.g. EOF/reset on ClientHello).
+	ErrExitProbeTLSFailed = errors.New("exit probe TLS handshake failed")
 )
 
 type exitProbeStageTiming struct {
@@ -81,6 +110,7 @@ type exitProbeStageTiming struct {
 	tlsMS      int64
 	ttfbMS     int64
 	proxyError bool
+	tlsError   bool
 }
 
 type exitProbeResult struct {
@@ -108,6 +138,7 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 	failures := make([]string, len(services))
 	allTimedOut := true
 	allProxyConnectFailed := true
+	allTLSFailed := true
 	started, pending := 1, 1
 	start(0)
 	timer := time.NewTimer(stagger)
@@ -144,6 +175,9 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		if !result.timing.proxyError {
 			allProxyConnectFailed = false
 		}
+		if !result.timing.tlsError {
+			allTLSFailed = false
+		}
 		if pending == 0 && started < len(services) && ctx.Err() == nil {
 			start(started)
 			started, pending = started+1, pending+1
@@ -159,11 +193,14 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 	if errors.Is(ctx.Err(), context.Canceled) {
 		return "", usererror.Wrap("通过所选代理查询出口 IP", ctx.Err(), "外网保持关闭。")
 	}
-	if allTimedOut {
+	if allTimedOut || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return "", usererror.New("实时出口采样超时", strings.Join(reported, "；"), "实时出口采样超时，请稍后重试或切换更稳定的代理节点；外网保持关闭。", errors.Join(ErrExitProbeTimeout, context.DeadlineExceeded))
 	}
 	if allProxyConnectFailed {
 		return "", usererror.New("代理连接失败", strings.Join(reported, "；"), "未能通过所选代理建立连接，请检查代理核心与节点状态；外网保持关闭。", ErrProxyConnectFailed)
+	}
+	if allTLSFailed {
+		return "", usererror.New("TLS 握手", strings.Join(reported, "；"), "代理连接已建立，但与出口检测服务的 TLS 握手中断，可能是代理链路不兼容大型 TLS ClientHello 或拦截了探测域名，请尝试切换节点或检查兼容设置；外网保持关闭。", ErrExitProbeTLSFailed)
 	}
 	return "", errors.New("通过所选代理查询出口 IP 失败：" + strings.Join(reported, "；") + "。未能确认出口时，外网保持关闭。")
 }
@@ -184,10 +221,10 @@ func queryExitIPServiceTimed(ctx context.Context, client *http.Client, service e
 	// callbacks then run on that goroutine. Every field the callbacks touch is
 	// guarded, and the result is read as a snapshot under the same lock.
 	var (
-		mu                                                   sync.Mutex
-		timing                                               exitProbeStageTiming
-		connectStart, tlsStart, wroteRequest                 time.Time
-		connected, tlsDone, gotFirstByte, connectFailedEarly bool
+		mu                                                                       sync.Mutex
+		timing                                                                   exitProbeStageTiming
+		connectStart, tlsStart, wroteRequest                                     time.Time
+		connected, reused, tlsStarted, tlsDone, gotFirstByte, connectFailedEarly bool
 	)
 	timing.stage = "proxy_connect"
 	snapshot := func() exitProbeStageTiming {
@@ -212,12 +249,25 @@ func queryExitIPServiceTimed(ctx context.Context, client *http.Client, service e
 				return
 			}
 			connected = true
-			timing.stage = "tls"
+			if !strings.HasPrefix(service.endpoint, "https://") {
+				timing.stage = "response"
+			}
+		},
+		GotConn: func(info httptrace.GotConnInfo) {
+			mu.Lock()
+			defer mu.Unlock()
+			if info.Reused {
+				reused = true
+				connected = true
+				tlsDone = true
+				timing.stage = "response"
+			}
 		},
 		TLSHandshakeStart: func() {
 			mu.Lock()
 			defer mu.Unlock()
 			tlsStart = time.Now()
+			tlsStarted = true
 			timing.stage = "tls"
 		},
 		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
@@ -262,17 +312,23 @@ func queryExitIPServiceTimed(ctx context.Context, client *http.Client, service e
 		timedOut := errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout())
 		mu.Lock()
 		result := timing
-		if !connected || connectFailedEarly {
+		if !reused && (!connected || connectFailedEarly || (!tlsStarted && !gotFirstByte && strings.HasPrefix(service.endpoint, "https://") && !isTLSProtocolError(err))) {
 			result.stage = "proxy_connect"
 			if !timedOut {
 				result.proxyError = true
 			}
-		} else if !tlsDone && !gotFirstByte {
+		} else if (tlsStarted || isTLSProtocolError(err)) && !tlsDone && !gotFirstByte {
 			result.stage = "tls"
+			if !timedOut {
+				result.tlsError = true
+			}
 		} else {
 			result.stage = "response"
 		}
 		mu.Unlock()
+		if result.tlsError {
+			return "", result, usererror.Display("通过所选代理建立 TLS 握手", err, "请检查代理链路或尝试切换节点。")
+		}
 		return "", result, usererror.Display("通过所选代理查询出口 IP", err, "请检查网络与代理，再重新检测。")
 	}
 	defer resp.Body.Close()
@@ -356,15 +412,32 @@ func (g *EgressGate) dialDiagnostic(ctx context.Context) (net.Conn, error) {
 	return tracked, nil
 }
 
+func diagnosticProbeReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	var netErr net.Error
+	if errors.Is(err, ErrExitProbeTimeout) || errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+		return DiagnosticReasonTimeout
+	}
+	if errors.Is(err, ErrProxyConnectFailed) {
+		return DiagnosticReasonProxyConnect
+	}
+	if errors.Is(err, ErrExitProbeTLSFailed) {
+		return DiagnosticReasonTLS
+	}
+	return DiagnosticReasonProbeFailed
+}
+
 // This synthetic HTTP service terminates guest input locally. It constructs
 // fixed upstream probes instead of forwarding a CONNECT target, URL, query,
 // body or headers. It is not a proxy to allowlisted shared CDN addresses.
 func (g *EgressGate) serveDiagnostic(parent context.Context, conn net.Conn, fault bool) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
-	ctx, cancel := context.WithTimeout(parent, 14*time.Second)
-	defer cancel()
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	// Close conn immediately only when the gate epoch itself ends. Probe
+	// timeouts must leave conn open long enough to write the structured 503.
+	stop := context.AfterFunc(parent, func() { _ = conn.Close() })
 	defer stop()
 	req, err := http.ReadRequest(bufio.NewReader(io.LimitReader(conn, 8192)))
 	if err != nil {
@@ -398,7 +471,10 @@ func (g *EgressGate) serveDiagnostic(parent context.Context, conn net.Conn, faul
 		e = g.failedDiagnostic
 	}
 	if req.URL.Path == "/dns" {
-		err = probeDNS(ctx, e)
+		probeCtx, cancel := context.WithTimeout(parent, diagnosticDNSTimeout)
+		defer cancel()
+		_ = conn.SetDeadline(time.Now().Add(diagnosticDNSTimeout + diagnosticWriteGrace))
+		err = probeDNS(probeCtx, e)
 		g.mu.Lock()
 		g.state.Counters.ProbeDNS++
 		if fault && err != nil {
@@ -406,13 +482,16 @@ func (g *EgressGate) serveDiagnostic(parent context.Context, conn net.Conn, faul
 		}
 		g.mu.Unlock()
 		if err != nil {
-			writeDiagnostic(conn, 503, map[string]string{"error": "dns_unavailable"})
+			writeDiagnostic(conn, 503, map[string]string{"error": "dns_unavailable", "reason": diagnosticProbeReason(err)})
 			return
 		}
 		writeDiagnostic(conn, 200, map[string]bool{"ok": true})
 		return
 	}
-	ip, err := probeExitIP(ctx, e)
+	probeCtx, cancel := context.WithTimeout(parent, diagnosticEgressTimeout)
+	defer cancel()
+	_ = conn.SetDeadline(time.Now().Add(diagnosticEgressTimeout + diagnosticWriteGrace))
+	ip, err := probeExitIP(probeCtx, e)
 	g.mu.Lock()
 	g.state.Counters.ProbeTCP++
 	if fault && err != nil {
@@ -420,7 +499,7 @@ func (g *EgressGate) serveDiagnostic(parent context.Context, conn net.Conn, faul
 	}
 	g.mu.Unlock()
 	if err != nil {
-		writeDiagnostic(conn, 503, map[string]string{"error": "proxy_unavailable"})
+		writeDiagnostic(conn, 503, map[string]string{"error": "proxy_unavailable", "reason": diagnosticProbeReason(err)})
 		return
 	}
 	writeDiagnostic(conn, 200, map[string]string{"ip": ip})
