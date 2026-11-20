@@ -42,13 +42,30 @@ const desktopOnboardingLease = 15 * time.Second
 
 func (s *Server) touchDesktopOnboarding() {
 	s.mu.Lock()
+	if !s.desktopOnboardingReleased {
+		s.desktopOnboardingUntil = time.Now().Add(desktopOnboardingLease)
+	}
+	s.mu.Unlock()
+}
+
+func (s *Server) claimDesktopOnboarding() {
+	s.mu.Lock()
+	s.desktopOnboardingReleased = false
 	s.desktopOnboardingUntil = time.Now().Add(desktopOnboardingLease)
+	s.mu.Unlock()
+}
+
+func (s *Server) releaseDesktopOnboarding() {
+	s.mu.Lock()
+	s.desktopOnboardingUntil = time.Time{}
+	s.desktopOnboardingReleased = true
 	s.mu.Unlock()
 }
 
 func (s *Server) clearDesktopOnboarding() {
 	s.mu.Lock()
 	s.desktopOnboardingUntil = time.Time{}
+	s.desktopOnboardingReleased = false
 	s.mu.Unlock()
 }
 
@@ -191,16 +208,20 @@ func (s *Server) initialization(w http.ResponseWriter, r *http.Request) {
 		if state.Required {
 			err = s.writeInitialization(r, initializationRecord{Version: 1, Started: state.Started})
 			if err == nil && requestInitiator(r) != jobInitiatorAgent {
-				s.touchDesktopOnboarding()
+				s.claimDesktopOnboarding()
 			}
 		}
 	case "install":
 		if state.Required {
 			err = s.writeInitialization(r, initializationRecord{Version: 1, Started: true})
 			if err == nil && requestInitiator(r) != jobInitiatorAgent {
-				s.touchDesktopOnboarding()
+				s.claimDesktopOnboarding()
 			}
 		}
+	case "release":
+		s.releaseDesktopOnboarding()
+		jsonReply(w, map[string]bool{"completed": !state.Required, "desktop_active": false})
+		return
 	case "complete":
 		err = s.finishInitialization(r)
 		if err == nil {

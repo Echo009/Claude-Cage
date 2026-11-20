@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/sylvinus/agent-vm/internal/cage"
 	"github.com/sylvinus/agent-vm/internal/guestos"
 	"github.com/sylvinus/agent-vm/internal/hostimage"
 )
@@ -284,5 +286,191 @@ func TestNewEnvironmentAcceptsOnlyDebian13(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(s.profile, "guest-install.json")); !os.IsNotExist(err) {
 		t.Fatal("a refused choice left an installation record", err)
+	}
+}
+
+func TestArchiveAbandonedUbuntuPreservesAllDataAndAllowsDebian13(t *testing.T) {
+	for _, system := range []string{"ubuntu-22.04", "ubuntu-24.04"} {
+		t.Run(system, func(t *testing.T) {
+			s := testServer(t)
+			stateDir := filepath.Join(s.profile, "state")
+			media := filepath.Join(stateDir, "guest-media")
+			plan := ubuntuPlanForTest(s.profile, system)
+			if err := hostimage.Save(media, plan); err != nil {
+				t.Fatal(err)
+			}
+			const hostYAML = `{"images":[{"location":"ubuntu"}]}`
+			if err := os.WriteFile(filepath.Join(media, "host-system.yaml"), []byte(hostYAML), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(media, system), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(media, system, "image.qcow2"), []byte("ubuntu-image-bytes"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			instName := cage.InstanceName(s.profile, s.environmentDir())
+			for path, data := range map[string]string{
+				filepath.Join(stateDir, "lima", "base", "diffdisk"):       "ubuntu-base-disk",
+				filepath.Join(stateDir, "lima", instName, "diffdisk"):     "ubuntu-instance-data",
+				filepath.Join(stateDir, "lima", "_config", "user"):        "lima-shared-config",
+				filepath.Join(stateDir, "lima", "mac", "disk"):            "macos-abandoned-disk",
+				filepath.Join(stateDir, ".agent-vm-base-version"):         "v1-ubuntu",
+				filepath.Join(stateDir, ".agent-vm-base-built-by"):        "0.1.8",
+				filepath.Join(s.profile, "favorites.json"):                `{"version":1,"items":[]}`,
+			} {
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sourceBytes, err := os.ReadFile(filepath.Join(media, "host-system-source.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Status surfaces abandoned_linux_system before archiving.
+			statusResp := desktopRequestForTest(s, http.MethodGet, "/api/status", nil)
+			var statusView struct {
+				Abandoned      []string `json:"abandoned_guests"`
+				AbandonedLinux string   `json:"abandoned_linux_system"`
+				GuestError     string   `json:"guest_system_error"`
+			}
+			if statusResp.Code != http.StatusOK || json.Unmarshal(statusResp.Body.Bytes(), &statusView) != nil ||
+				statusView.AbandonedLinux != system || !slices.Contains(statusView.Abandoned, "ubuntu") || statusView.GuestError == "" {
+				t.Fatalf("unexpected pre-archive status: %d %s", statusResp.Code, statusResp.Body.String())
+			}
+
+			// Untrusted view must be refused with 403.
+			if untrusted := request(s, http.MethodPost, "/api/environment/abandoned-guests/archive", s.origin, `{}`, true); untrusted.Code != http.StatusForbidden {
+				t.Fatalf("untrusted archive accepted: %d %s", untrusted.Code, untrusted.Body.String())
+			}
+
+			// Running VM must be refused with 409 without touching files.
+			runningMarker := filepath.Join(stateDir, "lima", instName, "cage-running.json")
+			if err := writePrivate(runningMarker, map[string]int{"pid": os.Getpid()}); err != nil {
+				t.Fatal(err)
+			}
+			if busyResp := desktopRequestForTest(s, http.MethodPost, "/api/environment/abandoned-guests/archive", []byte(`{}`)); busyResp.Code != http.StatusConflict {
+				t.Fatalf("archive succeeded while VM running: %d %s", busyResp.Code, busyResp.Body.String())
+			}
+			if err := os.Remove(runningMarker); err != nil {
+				t.Fatal(err)
+			}
+
+			// Explicit archival succeeds and preserves every Ubuntu file byte-for-byte.
+			archiveResp := desktopRequestForTest(s, http.MethodPost, "/api/environment/abandoned-guests/archive", []byte(`{}`))
+			if archiveResp.Code != http.StatusOK {
+				t.Fatalf("archive failed: %d %s", archiveResp.Code, archiveResp.Body.String())
+			}
+			var result abandonedLinuxArchiveResult
+			if err := json.Unmarshal(archiveResp.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if !result.Archived || result.System != system || !strings.HasPrefix(result.ArchiveDir, filepath.Join(stateDir, "abandoned-archives")) {
+				t.Fatalf("unexpected archive result: %+v", result)
+			}
+			for rel, want := range map[string]string{
+				"guest-media/host-system.yaml":           hostYAML,
+				"guest-media/host-system-source.json":    string(sourceBytes),
+				"guest-media/" + system + "/image.qcow2": "ubuntu-image-bytes",
+				"lima/base/diffdisk":                     "ubuntu-base-disk",
+				"lima/" + instName + "/diffdisk":         "ubuntu-instance-data",
+				".agent-vm-base-version":                 "v1-ubuntu",
+				".agent-vm-base-built-by":                "0.1.8",
+			} {
+				got, err := os.ReadFile(filepath.Join(result.ArchiveDir, filepath.FromSlash(rel)))
+				if err != nil || string(got) != want {
+					t.Fatalf("archived file %s mismatch: got=%q err=%v", rel, string(got), err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(result.ArchiveDir, "manifest.json")); err != nil {
+				t.Fatalf("missing archive manifest: %v", err)
+			}
+
+			// Non-Ubuntu state and user profile files remain completely untouched.
+			for path, want := range map[string]string{
+				filepath.Join(stateDir, "lima", "_config", "user"): "lima-shared-config",
+				filepath.Join(stateDir, "lima", "mac", "disk"):     "macos-abandoned-disk",
+				filepath.Join(s.profile, "favorites.json"):         `{"version":1,"items":[]}`,
+			} {
+				got, err := os.ReadFile(path)
+				if err != nil || string(got) != want {
+					t.Fatalf("unrelated file %s changed: got=%q err=%v", path, string(got), err)
+				}
+			}
+
+			// Active slots are now ready for a fresh Debian 13 environment.
+			if gotSystem, err := s.installedLinuxSystem(); err != nil || gotSystem != guestos.Debian13 {
+				t.Fatalf("installedLinuxSystem after archive = %q, %v; want debian-13", gotSystem, err)
+			}
+			statusResp = desktopRequestForTest(s, http.MethodGet, "/api/status", nil)
+			statusView = struct {
+				Abandoned      []string `json:"abandoned_guests"`
+				AbandonedLinux string   `json:"abandoned_linux_system"`
+				GuestError     string   `json:"guest_system_error"`
+			}{}
+			if statusResp.Code != http.StatusOK || json.Unmarshal(statusResp.Body.Bytes(), &statusView) != nil ||
+				statusView.AbandonedLinux != "" || statusView.GuestError != "" || slices.Contains(statusView.Abandoned, "ubuntu") || !slices.Contains(statusView.Abandoned, "macos") {
+				t.Fatalf("unexpected post-archive status: %d %s", statusResp.Code, statusResp.Body.String())
+			}
+
+			// Repeat archival must be refused with 409 because no abandoned Ubuntu remains.
+			if second := desktopRequestForTest(s, http.MethodPost, "/api/environment/abandoned-guests/archive", []byte(`{}`)); second.Code != http.StatusConflict {
+				t.Fatalf("second archive accepted: %d %s", second.Code, second.Body.String())
+			}
+		})
+	}
+}
+
+func TestArchivePendingUbuntuInstallationWithDiskViaAgent(t *testing.T) {
+	s := agentTestController(t)
+	install := guestos.Installation{
+		Version:    1,
+		ID:         uuid.New(),
+		System:     guestos.Ubuntu2204,
+		Source:     ubuntuPlanForTest(s.profile, guestos.Ubuntu2204),
+		SourceKind: guestos.LinuxImageSource,
+	}
+	if err := guestos.SaveInstallation(s.profile, install); err != nil {
+		t.Fatal(err)
+	}
+	recordBytes, err := os.ReadFile(filepath.Join(s.profile, "guest-install.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	buildingDisk := filepath.Join(s.profile, "state", "lima", "base-building", "diffdisk")
+	if err := os.MkdirAll(filepath.Dir(buildingDisk), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(buildingDisk, []byte("partial-ubuntu-disk"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := AgentCall(context.Background(), s.configPath, "environment.archive-abandoned", nil)
+	if err != nil {
+		t.Fatalf("AgentCall environment.archive-abandoned: %v", err)
+	}
+	var result abandonedLinuxArchiveResult
+	if err := json.Unmarshal(raw, &result); err != nil || !result.Archived || result.System != guestos.Ubuntu2204 {
+		t.Fatalf("unexpected agent archive result: %s %v", raw, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(result.ArchiveDir, "guest-install.json")); err != nil || string(got) != string(recordBytes) {
+		t.Fatalf("guest-install.json not preserved intact: err=%v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(result.ArchiveDir, "lima", "base-building", "diffdisk")); err != nil || string(got) != "partial-ubuntu-disk" {
+		t.Fatalf("base-building disk not preserved intact: got=%q err=%v", string(got), err)
+	}
+	if pending, err := guestos.LoadInstallation(s.profile); err != nil || pending != nil {
+		t.Fatalf("pending Ubuntu installation still present after archive: %+v %v", pending, err)
+	}
+	if gotSystem, err := s.installedLinuxSystem(); err != nil || gotSystem != guestos.Debian13 {
+		t.Fatalf("installedLinuxSystem = %q, %v; want debian-13", gotSystem, err)
+	}
+	view, err := s.guestInstallView()
+	if err != nil || !view.Fresh || view.Pending != nil {
+		t.Fatalf("guestInstallView not fresh after archive: %+v %v", view, err)
 	}
 }

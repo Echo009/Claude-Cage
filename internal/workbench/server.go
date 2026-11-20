@@ -88,6 +88,7 @@ type Server struct {
 	preferences                                      Preferences
 	jobs                                             jobManager
 	desktopOnboardingUntil                           time.Time
+	desktopOnboardingReleased                        bool
 	ready                                            bool
 	location                                         *Location
 	exitProbeError                                   string
@@ -418,6 +419,7 @@ func (s *Server) handler() http.Handler {
 	s.registerDeviceReset(mux)
 	mux.HandleFunc("GET /api/environment/guest-systems", s.guestInstallation)
 	mux.HandleFunc("DELETE /api/environment/guest-systems", s.guestInstallation)
+	mux.HandleFunc("POST /api/environment/abandoned-guests/archive", s.archiveAbandonedLinux)
 	mux.HandleFunc("GET /api/environment/storage", s.environmentStorage)
 	mux.HandleFunc("POST /api/environment/storage", s.environmentStorage)
 	mux.HandleFunc("POST /api/environment/storage/recover", s.recoverEnvironmentStorage)
@@ -599,6 +601,11 @@ func (s *Server) handler() http.Handler {
 					http.Error(w, s.account.desktopOnlyMobileMessage(), http.StatusLocked)
 					return
 				}
+				if s.account == nil || !s.account.view().Exists {
+					w.Header().Set("X-Cage-Recovery", "account-missing")
+					http.Error(w, "尚未创建本地账户，请先创建账户", http.StatusLocked)
+					return
+				}
 				http.Error(w, "Cage 已锁定，请先登录", http.StatusLocked)
 				return
 			}
@@ -713,6 +720,9 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		view["guest_system_error"] = err.Error()
 	} else if system != guestos.Debian13 {
 		view["guest_system"] = system
+	}
+	if abandonedLinux := s.archivableAbandonedLinuxSystem(); abandonedLinux != "" {
+		view["abandoned_linux_system"] = abandonedLinux
 	}
 	jsonReply(w, view)
 }
@@ -834,7 +844,7 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	if requestInitiator(r) == jobInitiatorAgent && s.desktopOnboardingActive() {
-		http.Error(w, "桌面端正在进行首次引导，请先在 Cage 窗口完成或关闭引导后再启动环境", http.StatusConflict)
+		http.Error(w, "桌面端正在进行首次引导，请先在 Cage 窗口完成引导，或调用 initialization.set（action: release）释放空闲的桌面引导租约后再启动环境", http.StatusConflict)
 		return
 	}
 	var input guestInstallRequest
@@ -857,6 +867,10 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pending != nil && !hostimage.IsLinux(pending.System) {
+		if hostimage.AbandonedLinux(pending.System) {
+			http.Error(w, abandonedLinuxArchiveMessage(pending.System), http.StatusConflict)
+			return
+		}
 		http.Error(w, abandonedGuestMessage(pending.System), http.StatusConflict)
 		return
 	}
@@ -871,7 +885,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 	}
 	boundSystem, err := s.installedLinuxSystem()
 	if abandoned := new(hostimage.AbandonedSystemError); errors.As(err, &abandoned) {
-		http.Error(w, abandonedGuestMessage(abandoned.System), http.StatusConflict)
+		http.Error(w, abandonedLinuxArchiveMessage(abandoned.System), http.StatusConflict)
 		return
 	}
 	if err != nil {

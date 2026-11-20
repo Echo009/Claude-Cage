@@ -69,8 +69,9 @@ func AgentOperations() []AgentOperation {
 	}
 	get("guest.options", "Whether the environment is new, and any installation an earlier version left unfinished", "/api/environment/guest-systems")
 	get("initialization.status", "Read initial setup state; desktop_active indicates desktop first-run onboarding is active", "/api/environment/initialization")
-	post("initialization.set", "action: begin, install or complete; complete requires verified readiness", "/api/environment/initialization", object(map[string]string{"action": "string"}))
-	post("environment.start", "Start or resume installation. Omit guest_system for an existing environment; returns state_conflict while desktop first-run onboarding is active", "/api/start", from(guestInstallRequest{}))
+	post("initialization.set", "action: begin, install, release or complete; release yields an idle desktop onboarding lease so the agent can start the environment without closing Cage; complete requires verified readiness", "/api/environment/initialization", object(map[string]string{"action": "string"}))
+	post("environment.start", "Start or resume installation. Omit guest_system for an existing environment; returns state_conflict while desktop first-run onboarding is active (call initialization.set with action=release to yield an idle onboarding lease)", "/api/start", from(guestInstallRequest{}))
+	post("environment.archive-abandoned", "Archive an existing unsupported Ubuntu environment into state/abandoned-archives without deleting any data, enabling fresh Debian 13 creation", "/api/environment/abandoned-guests/archive", object(nil))
 	post("environment.stop", "Stop the environment and active terminals; preserves persistent data", "/api/stop", object(nil))
 	get("environment.versions", "Read installed component and tool versions", "/api/environment/versions")
 	post("environment.update", "Update guest components; may restart guest services", "/api/environment/update", object(nil))
@@ -159,12 +160,22 @@ type AgentError struct {
 func (e *AgentError) Error() string { return e.Message }
 
 func agentHTTPError(code int) *AgentError {
+	return agentHTTPResponseError(code, "")
+}
+
+func agentHTTPResponseError(code int, recovery string) *AgentError {
 	e := &AgentError{Code: "request_rejected", Message: "Cage rejected the operation. Check the input and run doctor.", NextAction: "doctor", HTTPStatus: code}
 	switch code {
 	case 401:
 		e.Code = "authentication_failed"
 		e.NextAction = "service.start"
 	case 423:
+		if recovery == "account-missing" {
+			e.Code = "account_missing"
+			e.Message = "Create a local Cage account before configuring the environment."
+			e.NextAction = "account.create"
+			return e
+		}
 		e.Code = "account_locked"
 		e.Message = "Unlock Cage before configuring the environment."
 		e.NextAction = "account.unlock"

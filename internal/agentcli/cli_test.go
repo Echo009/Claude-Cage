@@ -27,7 +27,7 @@ func TestAgentCLIProtocolAndInit(t *testing.T) {
 		t.Fatal(code)
 	} else {
 		raw, _ := json.Marshal(reply.Data)
-		for _, token := range []string{"initiator", "canceled_by", "desktop_active"} {
+		for _, token := range []string{"initiator", "canceled_by", "desktop_active", "environment.archive-abandoned", "release"} {
 			if !strings.Contains(string(raw), token) {
 				t.Fatalf("capabilities missing %q: %s", token, raw)
 			}
@@ -79,5 +79,21 @@ func TestAgentWaitTimeoutKeepsOriginalJobID(t *testing.T) {
 	data, err := agentWait(context.Background(), filepath.Join(t.TempDir(), "config.json"), "012345abcdef", time.Millisecond)
 	if err == nil || data != nil || !strings.Contains(err.Error(), "job may still be running") {
 		t.Fatal(string(data), err)
+	}
+}
+
+func TestAgentCLIExitCodeForAccountMissingMatchesLocked(t *testing.T) {
+	for code, want := range map[string]int{
+		"account_missing":      3,
+		"account_locked":       3,
+		"user_action_required": 3,
+		"invalid_input":        2,
+		"unknown_operation":    2,
+		"wait_timeout":         4,
+		"state_conflict":       1,
+	} {
+		if got := exitCodeForError(code); got != want {
+			t.Fatalf("exitCodeForError(%q) = %d, want %d", code, got, want)
+		}
 	}
 }

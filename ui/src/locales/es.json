@@ -2648,5 +2648,11 @@
   "共享的 MCP 服务器在没有删除记录的情况下消失，已保留此账号中的副本。": "Los servidores MCP compartidos desaparecieron sin registro de eliminación; se conservaron las copias de esta cuenta.",
   "账号配置提示": "Aviso de configuración de la cuenta",
   "此账号：": "Esta cuenta: ",
-  "共享位置：": "Ubicación compartida: "
+  "共享位置：": "Ubicación compartida: ",
+  "保留旧 Ubuntu 数据并创建 Debian 13 环境": "Conservar datos antiguos de Ubuntu y crear entorno Debian 13",
+  "允许 Agent 启动环境": "Permitir que Agent inicie el entorno",
+  "已释放桌面引导占用，现在可由 Agent 启动环境；你也可以随时在此继续安装。": "Se liberó el bloqueo de la configuración inicial; ahora Agent puede iniciar el entorno o puedes continuar la instalación aquí en cualquier momento.",
+  "当前配置仍保留旧 Ubuntu 环境，原有数据未改动。可将其完整归档后创建新的 Debian 13 环境。": "Este perfil aún conserva el entorno antiguo de Ubuntu sin modificar sus datos. Puedes archivarlo por completo y crear un nuevo entorno Debian 13.",
+  "旧 Ubuntu 环境已完整归档至 {0}，正在创建 Debian 13 环境…": "El entorno antiguo de Ubuntu se archivó por completo en {0}; creando entorno Debian 13…",
+  "旧 Ubuntu 环境已完整归档至 {0}。请先配置代理，再创建 Debian 13 环境。": "El entorno antiguo de Ubuntu se archivó por completo en {0}. Configura primero el proxy y luego crea el entorno Debian 13."
 }
