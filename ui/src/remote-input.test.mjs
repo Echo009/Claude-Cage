@@ -82,6 +82,12 @@ function fixture(native = false, browserComposition = false, options = {}) {
     Uint8Array,
     atob,
     ClipboardItem: class { constructor(values) { this.values = values; } },
+    KeyboardEvent: class extends Event {
+      constructor(type, { bubbles, cancelable, ...rest } = {}) {
+        super(type, { bubbles, cancelable });
+        Object.assign(this, rest);
+      }
+    },
     navigator: { clipboard: { write: async values => writes.push(values) } },
     api: options.api || (async () => { throw new Error("unexpected API request"); }),
     native: options.native || (async (operation, value) => {
@@ -1065,5 +1071,111 @@ test('remote hover shape updates even without an editable focus and rejects arbi
       await clock.advance(2500);
       assert.ok(readings > before);
     } finally { f.controller.dispose(); }
+  });
+
+  test("single transient unavailable caret probe does not deactivate native input or cancel composition", async () => {
+    const clock = fakeClock();
+    const calls = [];
+    const responses = [
+      { available: true, context: "a".repeat(32), rect: [240, 120, 0, 24] },
+      { available: true, context: "a".repeat(32), rect: [240, 120, 0, 24] },
+      // One transient hiccup followed immediately by recovery on confirmation re-probe.
+      { available: false },
+      { available: true, context: "a".repeat(32), rect: [240, 120, 0, 24] },
+      // Two consecutive unavailable readings confirm real blur and deactivate cleanly.
+      { available: false },
+      { available: false },
+    ];
+    let index = 0;
+    const f = fixture(true, true, {
+      ...clock,
+      surface: {
+        width: 800,
+        height: 600,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+      },
+      caretRect: async () => responses[Math.min(index++, responses.length - 1)],
+      native: async (name, value) => {
+        if (name === "remoteInput") calls.push(value);
+        return value.operation === "deactivate" ? { returnedFocus: true } : true;
+      },
+    });
+    f.win.chrome = { webview: {} };
+    f.win.cageNativeIMEAvailable = true;
+    try {
+      f.rfb.focus();
+      await clock.advance(0);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].operation, "activate");
+      const { owner } = calls[0];
+
+      // Start an active IME composition.
+      f.win.dispatchEvent(new CustomEvent("cage-native-input", {
+        detail: { kind: "compositionstart", owner },
+      }));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(f.compositions.map(value => value.mode), ["begin"]);
+
+      // Transient probe hiccup at next poll: confirmation re-probe succeeds, so no deactivate/cancel!
+      await clock.advance(caretPollFast);
+      assert.ok(!calls.some(c => c.operation === "deactivate"), "transient hiccup must not deactivate native input");
+      assert.deepEqual(f.compositions.map(value => value.mode), ["begin"]);
+
+      // Sustained unavailable (confirmed blur): cleanly cancels composition and deactivates with returnFocus.
+      f.doc.activeElement = f.local;
+      await clock.advance(caretPollFast);
+      assert.equal(calls.at(-1).operation, "deactivate");
+      assert.equal(calls.at(-1).returnFocus, true);
+      assert.deepEqual(f.compositions.map(value => value.mode), ["begin", "cancel"]);
+      assert.equal(f.doc.activeElement, f.target);
+    } finally {
+      f.controller.dispose();
+    }
+  });
+
+  test("held native input keys release cleanly on deactivation without duplication", async () => {
+    const clock = fakeClock();
+    const calls = [];
+    const targetEvents = [];
+    let available = true;
+    const f = fixture(true, true, {
+      ...clock,
+      surface: {
+        width: 800,
+        height: 600,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+      },
+      caretRect: async () => available
+        ? { available: true, context: "a".repeat(32), rect: [240, 120, 0, 24] }
+        : { available: false },
+      native: async (name, value) => {
+        if (name === "remoteInput") calls.push(value);
+        return true;
+      },
+    });
+    f.target.addEventListener("keydown", e => targetEvents.push(["keydown", e.code]));
+    f.target.addEventListener("keyup", e => targetEvents.push(["keyup", e.code]));
+    f.win.cageNativeIMEAvailable = true;
+    try {
+      f.rfb.focus();
+      await clock.advance(0);
+      const { owner } = calls[0];
+      f.win.dispatchEvent(new CustomEvent("cage-native-input", {
+        detail: { kind: "keydown", owner, key: "k", code: "KeyK", textKey: true },
+      }));
+      assert.deepEqual(targetEvents, [["keydown", "KeyK"]]);
+
+      available = false;
+      await clock.advance(caretPollFast);
+      assert.deepEqual(targetEvents, [["keydown", "KeyK"], ["keyup", "KeyK"]]);
+
+      // A late deactivated notification or stale keyup from the released owner must not duplicate keyup.
+      f.win.dispatchEvent(new CustomEvent("cage-native-input", {
+        detail: { kind: "deactivated", owner },
+      }));
+      assert.deepEqual(targetEvents, [["keydown", "KeyK"], ["keyup", "KeyK"]]);
+    } finally {
+      f.controller.dispose();
+    }
   });
 }

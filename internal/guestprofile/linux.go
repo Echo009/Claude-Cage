@@ -54,9 +54,11 @@ func (p *Profile) Linux(script string) string {
 	// The unpacked extension ID is derived from its path. Give each new
 	// environment a saved path as well as a configurable display name.
 	script = strings.ReplaceAll(script, "/usr/local/lib/cage-split", "/usr/local/lib/browser-panes-"+p.ExtensionSuffix)
-	flags := p.GraphicsFlags()
+	flags := append([]string(nil), p.GraphicsFlags()...)
 	if p.WebGL == "disabled" {
 		flags = append(flags, "--disable-3d-apis", "--disable-webgl")
+	} else if p.GPUBackend != "virgl" && (p.GraphicsBackend == "" || p.GraphicsBackend == "auto" || p.GraphicsBackend == "software") {
+		flags = append(flags, "--enable-unsafe-swiftshader")
 	}
 	if p.Canvas == "blocked" {
 		flags = append(flags, "--disable-reading-from-canvas")

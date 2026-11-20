@@ -19,7 +19,8 @@ export function installRemoteInput(
   const listeners = [],
     handled = new Set(),
     physical = new Set(),
-    remote = new Map();
+    remote = new Map(),
+    nativeHeld = new Map();
   let lastText = "",
     copyRequested = false,
     copyContext = "",
@@ -87,6 +88,22 @@ export function installRemoteInput(
       if (copyContext === context) cancelCopy();
     });
   };
+  const releaseNativeHeld = () => {
+    if (!nativeHeld.size) return;
+    const held = [...nativeHeld.values()];
+    nativeHeld.clear();
+    for (const value of held) {
+      const key = new KeyboardEvent("keyup", {
+        key: value.key,
+        code: value.code,
+        bubbles: true,
+        cancelable: true,
+      });
+      key.cageNativeTextKey = false;
+      key.cageNativeInput = true;
+      target.dispatchEvent(key);
+    }
+  };
   const deactivateNative = (returnFocus = false) => {
     const owner = nativeOwner;
     const handoff = owner && returnFocus && window.chrome?.webview
@@ -96,6 +113,7 @@ export function installRemoteInput(
     nativeOwned = false;
     nativeOwner = "";
     nativeTarget = "";
+    releaseNativeHeld();
     if (!owner) return;
     if (composing) {
       queueComposition({ mode: "cancel" });
@@ -159,8 +177,14 @@ export function installRemoteInput(
     const id = getTargetId();
     if (nativeOwned && nativeTarget !== id) deactivateNative();
     try {
-      const value = await caretRect(compositionSession);
+      let value = await caretRect(compositionSession);
       if (disposed || !isActive() || id !== getTargetId()) return;
+      // Confirm once before tearing down an active native input control so a
+      // single transient probe hiccup does not bounce focus or cancel IME.
+      if (!value?.available && nativeOwned && nativeTarget === id) {
+        value = await caretRect(compositionSession);
+        if (disposed || !isActive() || id !== getTargetId()) return;
+      }
       if (["text", "pointer", "default"].includes(value?.cursor)) {
         const canvas = surface?.() || container.querySelector("canvas");
         canvas?.style?.setProperty("cursor", value.cursor, "important");
@@ -379,6 +403,8 @@ export function installRemoteInput(
     if (value.kind === "deactivated") {
       nativeOwned = false;
       nativeOwner = "";
+      nativeTarget = "";
+      releaseNativeHeld();
       if (composing && compositionSession) queueComposition({ mode: "cancel" });
       resetComposition();
       return;
@@ -392,6 +418,10 @@ export function installRemoteInput(
     } else if (value.kind === "compositionend") endComposition(value.text || "");
     else if (value.kind === "input") { if (!answerSymbol(value.text || "")) commit(value.text); }
     else if (["keydown", "keyup"].includes(value.kind)) {
+      if (value.kind === "keydown" && value.code && value.code !== "Unidentified")
+        nativeHeld.set(value.code, { key: value.key, code: value.code });
+      else if (value.kind === "keyup" && value.code)
+        nativeHeld.delete(value.code);
       const key = new KeyboardEvent(value.kind, { ...value, bubbles: true, cancelable: true });
       key.cageNativeTextKey = value.textKey;
       key.cageNativeInput = true;

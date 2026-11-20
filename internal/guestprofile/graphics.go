@@ -97,7 +97,11 @@ func (p *Profile) GraphicsFlags() []string {
 	case "opengl":
 		return []string{"--use-gl=angle", "--use-angle=gl", "--enable-zero-copy"}
 	case "software":
-		return []string{"--use-gl=angle", "--use-angle=swiftshader"}
+		flags := []string{"--use-gl=angle", "--use-angle=swiftshader"}
+		if p.WebGL != "disabled" {
+			flags = append(flags, "--enable-unsafe-swiftshader")
+		}
+		return flags
 	}
 	return nil
 }

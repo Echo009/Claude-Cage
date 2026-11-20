@@ -30,8 +30,13 @@ func TestAutomaticAndSoftwareGraphicsDoNotForceGPUFlags(t *testing.T) {
 		}
 	}
 	got := (&Profile{Options: Options{GraphicsBackend: "software"}}).GraphicsFlags()
-	want := []string{"--use-gl=angle", "--use-angle=swiftshader"}
+	want := []string{"--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("software flags = %v, want %v", got, want)
+	}
+	disabled := (&Profile{Options: Options{GraphicsBackend: "software", WebGL: "disabled"}}).GraphicsFlags()
+	wantDisabled := []string{"--use-gl=angle", "--use-angle=swiftshader"}
+	if !reflect.DeepEqual(disabled, wantDisabled) {
+		t.Fatalf("software+disabled-webgl flags = %v, want %v", disabled, wantDisabled)
 	}
 }

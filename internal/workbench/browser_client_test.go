@@ -2,12 +2,16 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -156,5 +160,79 @@ func TestBrowserSubscriptionCancellationKeepsClientUsable(t *testing.T) {
 	closeLifetime()
 	if _, err := client.events(context.Background(), "token"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("browser accepted request after service lifetime ended: %v", err)
+	}
+}
+
+func TestBrowserClientMapsAllCookieValidationErrors(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "cage", "browser-cookies.mjs"))
+	if err != nil {
+		t.Fatalf("read browser-cookies.mjs: %v", err)
+	}
+	pattern := regexp.MustCompile(`throw new Error\("([^"]+)"`)
+	matches := pattern.FindAllSubmatch(source, -1)
+	if len(matches) < 20 {
+		t.Fatalf("unexpectedly few cookie errors found in browser-cookies.mjs: %d", len(matches))
+	}
+	seen := make(map[string]bool)
+	var cookieErrors []string
+	for _, match := range matches {
+		msg := string(match[1])
+		if !seen[msg] {
+			seen[msg] = true
+			cookieErrors = append(cookieErrors, msg)
+		}
+	}
+
+	var currentErr string
+	guest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": currentErr})
+	}))
+	defer guest.Close()
+
+	client := localBrowserClient(t, context.Background(), guest)
+
+	// Every error thrown by browser-cookies.mjs must map to a known user-facing message.
+	for _, raw := range cookieErrors {
+		currentErr = raw
+		want, ok := knownBrowserErrors[raw]
+		if !ok || want == "" {
+			t.Errorf("browser-cookies.mjs error not mapped in knownBrowserErrors: %q", raw)
+			continue
+		}
+		_, reqErr := client.request(context.Background(), "token", http.MethodPost, "/cookies", []byte(`{}`))
+		if reqErr == nil {
+			t.Errorf("expected error for %q", raw)
+			continue
+		}
+		if strings.Contains(reqErr.Error(), "尚未取得可识别的具体原因") {
+			t.Errorf("cookie error %q fell through to generic HTTP 400: %v", raw, reqErr)
+		}
+		if !strings.HasSuffix(reqErr.Error(), "失败："+want) {
+			t.Errorf("cookie error %q mapped to %q, want suffix %q", raw, reqErr.Error(), "失败："+want)
+		}
+	}
+
+	// Every entry in knownBrowserErrors must map cleanly.
+	for raw, want := range knownBrowserErrors {
+		currentErr = raw
+		_, reqErr := client.request(context.Background(), "token", http.MethodPost, "/cookies", []byte(`{}`))
+		if reqErr == nil || !strings.HasSuffix(reqErr.Error(), "失败："+want) {
+			t.Errorf("known error %q mapped to %v, want suffix %q", raw, reqErr, "失败："+want)
+		}
+	}
+
+	// Unrecognized guest error strings must still fall back to generic HTTP 400 and never echo raw text.
+	currentErr = "internal-raw-diagnostic-secret"
+	_, reqErr := client.request(context.Background(), "token", http.MethodPost, "/cookies", []byte(`{}`))
+	if reqErr == nil {
+		t.Fatal("expected generic failure for unknown 400 error")
+	}
+	if strings.Contains(reqErr.Error(), currentErr) {
+		t.Fatalf("unknown error leaked raw guest text: %v", reqErr)
+	}
+	if !strings.Contains(reqErr.Error(), "HTTP 400") {
+		t.Fatalf("unknown 400 did not fall back to generic HTTP 400: %v", reqErr)
 	}
 }

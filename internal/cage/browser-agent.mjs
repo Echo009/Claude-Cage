@@ -67,6 +67,17 @@ function isBrowserTab(target) {
     !auditExclusions.has(target.targetId) && !auditExclusions.has(target.url);
 }
 
+function applySoftwareWebGLFlags(list, hasRenderNode = existsSync("/dev/dri/renderD128")) {
+  if (list.includes("--disable-webgl") || list.includes("--disable-3d-apis")) return list;
+  const angleFlag = list.find(flag => flag.startsWith("--use-angle="));
+  const softwareRequested = angleFlag === "--use-angle=swiftshader";
+  const hardwareRequested = Boolean(angleFlag) && !softwareRequested;
+  if ((softwareRequested || (!hardwareRequested && !hasRenderNode)) && !list.includes('--enable-unsafe-swiftshader')) {
+    list.push('--enable-unsafe-swiftshader');
+  }
+  return list;
+}
+
 const flags = [
   `--load-extension=${splitDirectory}`,
   "--user-data-dir=/home/cage-browser/profile",
@@ -88,6 +99,7 @@ const flags = [
   `--lang=${process.env.CAGE_LANGUAGE || "en-US"}`,
   `--accept-lang=${process.env.CAGE_LANGUAGE || "en-US"}`,
 ];
+applySoftwareWebGLFlags(flags);
 const freshProfile = !existsSync("/home/cage-browser/profile/Default/Sessions");
 if (freshProfile) flags.push("about:blank");
 const chrome = spawn(browserBinary, flags, {

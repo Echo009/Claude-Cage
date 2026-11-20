@@ -41,6 +41,72 @@ const directory = "/usr/local/lib/cage-split";
 	if p.Linux(s) != s {
 		t.Fatal("browser flags duplicated")
 	}
+	if strings.Contains(s, "--enable-unsafe-swiftshader") {
+		t.Fatal("disabled WebGL profile unexpectedly enabled SwiftShader")
+	}
+}
+
+func TestLinuxSoftwareWebGLSwiftShaderFlag(t *testing.T) {
+	template := `const flags = ["--no-first-run", "--window-size=1440,900"];`
+
+	// Default non-VirGL Linux guest (macOS/Windows hosts) enables software WebGL via SwiftShader.
+	for _, opts := range []Options{
+		{},
+		{GraphicsBackend: "auto"},
+		{GPUBackend: "default", GraphicsBackend: "auto"},
+		{GraphicsBackend: "software"},
+	} {
+		p, err := New(opts)
+		if err != nil {
+			t.Fatalf("New(%+v): %v", opts, err)
+		}
+		rendered := p.Linux(template)
+		if strings.Count(rendered, `"--enable-unsafe-swiftshader"`) != 1 {
+			t.Fatalf("opts=%+v: expected exactly one --enable-unsafe-swiftshader, got %s", opts, rendered)
+		}
+		if opts.GraphicsBackend == "software" {
+			for _, want := range []string{`"--use-gl=angle"`, `"--use-angle=swiftshader"`} {
+				if !strings.Contains(rendered, want) {
+					t.Fatalf("software backend missing %s in %s", want, rendered)
+				}
+			}
+		}
+		if p.Linux(rendered) != rendered {
+			t.Fatalf("opts=%+v: rendering not idempotent", opts)
+		}
+	}
+
+	// VirGL or explicit hardware backends or disabled WebGL must NOT force SwiftShader.
+	for _, opts := range []Options{
+		{GPUBackend: "virgl"},
+		{GPUBackend: "virgl", GraphicsBackend: "opengl"},
+		{GraphicsBackend: "opengl"},
+		{GraphicsBackend: "vulkan"},
+		{WebGL: "disabled"},
+	} {
+		p, err := New(opts)
+		if err != nil {
+			t.Fatalf("New(%+v): %v", opts, err)
+		}
+		rendered := p.Linux(template)
+		if strings.Contains(rendered, "--enable-unsafe-swiftshader") {
+			t.Fatalf("opts=%+v: unexpectedly included --enable-unsafe-swiftshader in %s", opts, rendered)
+		}
+	}
+
+	// Even a directly constructed/loaded software + disabled WebGL profile must not inject SwiftShader.
+	swDisabled := &Profile{Options: Options{
+		Username: "alex", BrowserUsername: "web",
+		DisplayWidth: 2880, DisplayHeight: 1800, BrowserWidth: 1440, BrowserHeight: 900,
+		GraphicsBackend: "software", WebGL: "disabled",
+	}}
+	rendered := swDisabled.Linux(template)
+	if strings.Contains(rendered, "--enable-unsafe-swiftshader") {
+		t.Fatalf("software+disabled-webgl unexpectedly included --enable-unsafe-swiftshader in %s", rendered)
+	}
+	if !strings.Contains(rendered, `"--disable-webgl"`) || !strings.Contains(rendered, `"--disable-3d-apis"`) {
+		t.Fatalf("software+disabled-webgl missing disable flags in %s", rendered)
+	}
 }
 
 func TestLiteralOptionsDoNotChangeShellGrammar(t *testing.T) {
