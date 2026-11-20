@@ -344,6 +344,129 @@ func TestAgentJobExposesInitiatorAndCanceledByWhenStoppedByDesktop(t *testing.T)
 	}
 }
 
+func TestAgentMissingAccountReturnsAccountMissingAndCreateNextAction(t *testing.T) {
+	s := agentTestController(t)
+	blank, err := loadLocalAccount(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.account = blank
+
+	// On a blank profile without any account, 423 must report account_missing / account.create.
+	for _, op := range []string{"proxy.status", "settings.get"} {
+		_, err := AgentCall(context.Background(), s.configPath, op, nil)
+		var ae *AgentError
+		if !errors.As(err, &ae) || ae.Code != "account_missing" || ae.NextAction != "account.create" || ae.HTTPStatus != http.StatusLocked {
+			t.Fatalf("%s on blank profile: want account_missing/account.create/423, got %+v (%v)", op, ae, err)
+		}
+	}
+	resp, err := AgentRequest(context.Background(), s.configPath, AgentTarget{Scope: "local"}, http.MethodGet, "/api/proxy", nil, "", "")
+	var ae *AgentError
+	if !errors.As(err, &ae) || ae.Code != "account_missing" || resp.Recovery != "account-missing" || resp.HTTPStatus != http.StatusLocked {
+		t.Fatalf("AgentRequest on blank profile: resp=%+v err=%v", resp, err)
+	}
+
+	// After creating an account and locking it, 423 must report account_locked / account.unlock.
+	if _, err := AgentCall(context.Background(), s.configPath, "account.create", json.RawMessage(`{"username":"owner","password":"test-password-123","confirm_password":"test-password-123"}`)); err != nil {
+		t.Fatalf("account.create: %v", err)
+	}
+	if _, err := AgentCall(context.Background(), s.configPath, "proxy.status", nil); err != nil {
+		t.Fatalf("proxy.status after create: %v", err)
+	}
+	s.account.lock()
+	resp, err = AgentRequest(context.Background(), s.configPath, AgentTarget{Scope: "local"}, http.MethodGet, "/api/proxy", nil, "", "")
+	if !errors.As(err, &ae) || ae.Code != "account_locked" || ae.NextAction != "account.unlock" || resp.Recovery != "" || resp.HTTPStatus != http.StatusLocked {
+		t.Fatalf("locked existing account: resp=%+v ae=%+v err=%v", resp, ae, err)
+	}
+}
+
+func TestAgentInitializationReleaseYieldsOnboardingLeaseAcrossSetupPolls(t *testing.T) {
+	s := agentTestController(t)
+	// Desktop onboarding claims the lease via setup poll.
+	if w := requestWithHeader(s, http.MethodGet, "/api/status", "", jobInitiatorHeader, jobInitiatorSetup); w.Code != http.StatusOK {
+		t.Fatalf("setup status: %d %s", w.Code, w.Body.String())
+	}
+	if !s.desktopOnboardingActive() {
+		t.Fatal("setup poll did not activate desktop onboarding lease")
+	}
+
+	// While a desktop job is running, release must be refused so active setup cannot be hijacked.
+	started, finish := make(chan struct{}), make(chan struct{})
+	if _, err := s.submitJobWithInitiator(jobInitiatorSetup, "start", func() error {
+		close(started)
+		<-finish
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	awaitJobSignal(t, started)
+	_, err := AgentCall(context.Background(), s.configPath, "initialization.set", json.RawMessage(`{"action":"release"}`))
+	var ae *AgentError
+	if !errors.As(err, &ae) || ae.Code != "state_conflict" || ae.HTTPStatus != http.StatusConflict {
+		t.Fatalf("release during running setup job: want 409 state_conflict, got %v", err)
+	}
+	close(finish)
+	deadline := time.Now().Add(3 * time.Second)
+	for s.busy() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Once idle, Agent can explicitly release the onboarding lease without locking the account.
+	raw, err := AgentCall(context.Background(), s.configPath, "initialization.set", json.RawMessage(`{"action":"release"}`))
+	if err != nil {
+		t.Fatalf("initialization.set release: %v", err)
+	}
+	var releaseReply map[string]bool
+	if json.Unmarshal(raw, &releaseReply) != nil || releaseReply["desktop_active"] {
+		t.Fatalf("unexpected release reply: %s", raw)
+	}
+	if s.desktopOnboardingActive() {
+		t.Fatal("desktop onboarding lease still active after release")
+	}
+	acctRaw, err := AgentCall(context.Background(), s.configPath, "account.status", nil)
+	if err != nil {
+		t.Fatalf("account.status after release: %v", err)
+	}
+	var acct accountView
+	if json.Unmarshal(acctRaw, &acct) != nil || !acct.Unlocked {
+		t.Fatalf("release locked account: %s", acctRaw)
+	}
+
+	// Subsequent passive setup polls from the still-open onboarding window must not re-claim the lease.
+	if w := requestWithHeader(s, http.MethodGet, "/api/status", "", jobInitiatorHeader, jobInitiatorSetup); w.Code != http.StatusOK {
+		t.Fatalf("setup status after release: %d %s", w.Code, w.Body.String())
+	}
+	if w := requestWithHeader(s, http.MethodGet, "/api/environment/initialization", "", jobInitiatorHeader, jobInitiatorSetup); w.Code != http.StatusOK {
+		t.Fatalf("setup initialization poll after release: %d %s", w.Code, w.Body.String())
+	}
+	statusRaw, err := AgentCall(context.Background(), s.configPath, "initialization.status", nil)
+	if err != nil {
+		t.Fatalf("initialization.status after polls: %v", err)
+	}
+	var initView initializationView
+	if json.Unmarshal(statusRaw, &initView) != nil || initView.DesktopActive {
+		t.Fatalf("passive setup poll re-claimed released onboarding lease: %+v", initView)
+	}
+
+	// Agent environment.start is no longer blocked by desktop onboarding.
+	_, err = AgentCall(context.Background(), s.configPath, "environment.start", json.RawMessage(`{"guest_system":"macos"}`))
+	if !errors.As(err, &ae) || strings.Contains(ae.Message, "首次引导") {
+		t.Fatalf("released onboarding guard still blocked agent start: %v", err)
+	}
+
+	// An explicit desktop onboarding mutation (install) reclaims desktop ownership.
+	if w := requestWithHeader(s, http.MethodPost, "/api/environment/initialization", `{"action":"install"}`, jobInitiatorHeader, jobInitiatorSetup); w.Code != http.StatusOK {
+		t.Fatalf("desktop install reclaim: %d %s", w.Code, w.Body.String())
+	}
+	if !s.desktopOnboardingActive() {
+		t.Fatal("explicit desktop install did not reclaim onboarding lease")
+	}
+	_, err = AgentCall(context.Background(), s.configPath, "environment.start", json.RawMessage(`{}`))
+	if !errors.As(err, &ae) || ae.Code != "state_conflict" || !strings.Contains(ae.Message, "首次引导") {
+		t.Fatalf("reclaimed desktop onboarding did not block agent start: %v", err)
+	}
+}
+
 func requestWithHeader(s *Server, method, path, body, header, value string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, s.origin+path, strings.NewReader(body))
 	r.Header.Set("Origin", s.origin)

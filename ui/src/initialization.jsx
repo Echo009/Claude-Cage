@@ -83,6 +83,8 @@ function Initialization({ initial, onComplete }) {
   const [help, setHelp] = useState(false);
   const [dialog, setDialog] = useState(null);
   const [proxyDirty, setProxyDirty] = useState(false);
+  const [leaseReleased, setLeaseReleased] = useState(Boolean(initial.required && !initial.desktop_active && initial.tracked));
+  const [archivingAbandoned, setArchivingAbandoned] = useState(false);
   const alive = useRef(true);
   const pollNow = useRef(null);
   const actionPending = useRef(false);
@@ -135,7 +137,12 @@ function Initialization({ initial, onComplete }) {
     pollNow.current = poll;
     poll();
     if (nativeAvailable()) native("workbenchReady").catch(() => {});
-    window.cageWorkbenchAction = async action => { if (action === "quit") await native("quitNow"); };
+    window.cageWorkbenchAction = async action => {
+      if (action === "quit") {
+        await setupApi("/environment/initialization", { action: "release" }).catch(() => {});
+        await native("quitNow");
+      }
+    };
     return () => { alive.current = false; clearTimeout(timer); pollNow.current = null; delete window.cageWorkbenchAction; };
   }, [account?.guest_system]);
 
@@ -160,6 +167,7 @@ function Initialization({ initial, onComplete }) {
     // once; the saved choice is reused by later updates and maintenance.
     const checkMirrors = !status?.vm_running && !job.setup_progress;
     await run(async () => {
+      setLeaseReleased(false);
       setMeasuring(checkMirrors && typeof mirrorChoice !== "string");
       let outcome;
       try { outcome = await beginInstall(setupApi, { mirrorChoice: typeof mirrorChoice === "string" ? mirrorChoice : "", checkMirrors, startOptions: startOptions() }); }
@@ -220,6 +228,27 @@ function Initialization({ initial, onComplete }) {
         if (alive.current) setEntering(false);
       }
     });
+  }
+  async function releaseOnboarding() {
+    await run(async () => {
+      await setupApi("/environment/initialization", { action: "release" });
+      if (alive.current) setLeaseReleased(true);
+    });
+  }
+  async function archiveAbandonedLinux() {
+    if (archivingAbandoned || busy) return;
+    setArchivingAbandoned(true);
+    try {
+      await run(async () => {
+        await setupApi("/environment/abandoned-guests/archive", {});
+        if (alive.current) {
+          setPending(null);
+          setCanReselect(false);
+        }
+      });
+    } finally {
+      if (alive.current) setArchivingAbandoned(false);
+    }
   }
   async function checkNetwork() {
     await run(async () => {
@@ -292,6 +321,16 @@ function Initialization({ initial, onComplete }) {
           <label className="mirror-option"><input type="radio" name="debian-mirror" value={mirrors.domestic} checked={mirrorChoice === mirrors.domestic} onChange={() => setMirrorChoice(mirrors.domestic)} />{tr("国内镜像优先（{0}首选，另一镜像其次，都不可达时用官方源）", tr(mirrorNames[mirrors.domestic] ?? mirrors.domestic))}{mirrors.recommended === mirrors.domestic && <em>{tr("推荐")}</em>}</label>
           <p>{tr("选择保存在设置中，之后的安装、更新和维护沿用；也可以在环境的") + " "}<code>/etc/claude-cage/debian-mirror</code>{" " + tr("中修改。")}</p>
           <button className="primary" disabled={busy || !mirrorChoice || Boolean(connectionError)} onClick={() => install(mirrorChoice)}>{tr("使用所选软件源并开始安装")}</button></section>}
+        {status?.abandoned_linux_system && !busy && (
+          <div className="initialization-notice" role="status">
+            <p>{tr("当前配置仍保留旧 Ubuntu 环境，原有数据未改动。可将其完整归档后创建新的 Debian 13 环境。")}</p>
+            <button className="primary" disabled={busy || archivingAbandoned || Boolean(connectionError)} onClick={archiveAbandonedLinux}>
+              {archivingAbandoned && <LoaderCircle size={16} className="spin" />}
+              {tr("保留旧 Ubuntu 数据并创建 Debian 13 环境")}
+            </button>
+          </div>
+        )}
+        {leaseReleased && !busy && !showReady && <p className="field-help" role="status">{tr("已释放桌面引导占用，现在可由 Agent 启动环境；你也可以随时在此继续安装。")}</p>}
         {error && <p className="initialization-notice" role="alert"><SafetyMessage message={error} /></p>}
         <footer className="initialization-actions">
           {step === "system" ? <span /> : <button className="text-button" disabled={busy} onClick={back}><ChevronLeft size={16} />{tr("上一步")}</button>}
@@ -300,7 +339,7 @@ function Initialization({ initial, onComplete }) {
           {step === "install" && showReady && <button className="primary" disabled={busy || Boolean(connectionError)} aria-busy={entering} onClick={enter}>{entering && <LoaderCircle size={16} className="spin" />}{tr(entering ? "正在进入…" : "进入工作台")}</button>}
         </footer>
       </>}
-      <div className="initialization-support"><button className="text-button" aria-expanded={help} onClick={() => setHelp(!help)}>{tr("日志与诊断")}</button>{navigation && !busy && <button className="text-button" onClick={() => navigation.open()}>{tr("只连接 SSH 主机")}</button>}</div>
+      <div className="initialization-support"><button className="text-button" aria-expanded={help} onClick={() => setHelp(!help)}>{tr("日志与诊断")}</button>{!busy && !showReady && !leaseReleased && <button className="text-button" disabled={Boolean(connectionError)} onClick={releaseOnboarding}>{tr("允许 Agent 启动环境")}</button>}{navigation && !busy && <button className="text-button" onClick={() => navigation.open()}>{tr("只连接 SSH 主机")}</button>}</div>
       {help && <DiagnosticSettings />}
     </section>
     {details && <Modal title={tr("初始化操作详情")} onClose={() => setDetails(false)}><InitializationDetails status={status} /></Modal>}

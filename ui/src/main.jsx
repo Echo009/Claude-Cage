@@ -451,6 +451,7 @@ function App() {
     }
   };
   const starting = useRef(false);
+  const [archivingAbandoned, setArchivingAbandoned] = useState(false);
   const startEnvironment = async (options = {}) => {
     if (starting.current) return;
     starting.current = true;
@@ -461,6 +462,23 @@ function App() {
       if (result) refreshStatus.current?.();
     } finally {
       starting.current = false;
+    }
+  };
+  const archiveAbandonedLinux = async () => {
+    if (archivingAbandoned || busy) return;
+    setArchivingAbandoned(true);
+    try {
+      const result = await action("/environment/abandoned-guests/archive", {});
+      if (!result) return;
+      refreshStatus.current?.();
+      if (setupProxy) {
+        notify(tr("旧 Ubuntu 环境已完整归档至 {0}。请先配置代理，再创建 Debian 13 环境。", result.archive_dir));
+      } else {
+        notify(tr("旧 Ubuntu 环境已完整归档至 {0}，正在创建 Debian 13 环境…", result.archive_dir));
+        await startEnvironment({ guest_system: "debian-13" });
+      }
+    } finally {
+      setArchivingAbandoned(false);
     }
   };
   const openBrowserPage = async (
@@ -2002,6 +2020,16 @@ function App() {
                     <div className="start-error" role="status">
                       <strong>{status.abandoned_guests.map(name => ({ macos: "macOS", windows: "Windows", ubuntu: "Ubuntu" })[name] || name).join(" / ")}{" " + tr("客机已不再支持")}</strong>
                       <p>{tr("原有客机数据仍原样保留在磁盘上，未做任何改动；如不再需要，可以手动删除。")}</p>
+                      {status.abandoned_linux_system && !running && status.local_vm_storage && !isRemoteClient() && (
+                        <button
+                          className="primary"
+                          disabled={busy || archivingAbandoned || Boolean(connectionError)}
+                          onClick={archiveAbandonedLinux}
+                        >
+                          {archivingAbandoned && <LoaderCircle size={16} className="spin" />}
+                          {tr("保留旧 Ubuntu 数据并创建 Debian 13 环境")}
+                        </button>
+                      )}
                     </div>
                   )}
                   {!storageRecovery && !setupProgress && status.job?.error && (

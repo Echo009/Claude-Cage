@@ -35,6 +35,19 @@ func Main(args []string, stdin io.Reader, stdout io.Writer) int {
 func ClientMain(args []string, stdin io.Reader, stdout io.Writer) int {
 	return runAgent(args, stdin, stdout, true)
 }
+func exitCodeForError(errCode string) int {
+	switch errCode {
+	case "invalid_input", "unknown_operation":
+		return 2
+	case "account_locked", "account_missing", "user_action_required":
+		return 3
+	case "wait_timeout":
+		return 4
+	default:
+		return 1
+	}
+}
+
 func runAgent(args []string, stdin io.Reader, stdout io.Writer, clientOnly bool) int {
 	reply := agentReply{Protocol: workbench.AgentProtocol, Version: version.Version, Status: "completed"}
 	finish := func(data any, err error) int {
@@ -42,22 +55,13 @@ func runAgent(args []string, stdin io.Reader, stdout io.Writer, clientOnly bool)
 		code := 0
 		if err != nil {
 			reply.Status = "error"
-			code = 1
 			var ae *workbench.AgentError
 			if errors.As(err, &ae) {
 				reply.Error = ae
 			} else {
 				reply.Error = &workbench.AgentError{Code: "operation_failed", Message: "Cage could not complete the operation. Inspect diagnostics.", NextAction: "doctor"}
 			}
-			if reply.Error.Code == "invalid_input" || reply.Error.Code == "unknown_operation" {
-				code = 2
-			}
-			if reply.Error.Code == "account_locked" || reply.Error.Code == "user_action_required" {
-				code = 3
-			}
-			if reply.Error.Code == "wait_timeout" {
-				code = 4
-			}
+			code = exitCodeForError(reply.Error.Code)
 		}
 		if json.NewEncoder(stdout).Encode(reply) != nil {
 			return 1
