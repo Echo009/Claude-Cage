@@ -347,10 +347,35 @@ func RequiredToolVersions() map[string]string {
 
 func ToolsUpdateScript() string { return ToolsUpdateScriptFor(false) }
 
+// dpkgRepairScript finishes any interrupted dpkg configuration non-interactively
+// before apt/dpkg operations run, waiting when another process holds the lock.
+const dpkgRepairScript = `repair_dpkg() {
+  local attempts=0 status=0 err=""
+  while [ "$attempts" -lt 12 ]; do
+    if err=$(sudo env DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a </dev/null 2>&1); then
+      [ -z "$err" ] || printf '%s\n' "$err"
+      return 0
+    else
+      status=$?
+    fi
+    case "$err" in
+      *'lock was locked'*|*'unable to lock'*|*'could not get lock'*|*'is locked by another process'*)
+        attempts=$((attempts + 1))
+        if [ "$attempts" -lt 12 ]; then
+          sleep 5
+          continue
+        fi
+        ;;
+    esac
+    [ -z "$err" ] || printf '%s\n' "$err" >&2
+    return "$status"
+  done
+}
+repair_dpkg
+`
+
 func ToolsUpdateScriptFor(tls12Compat bool) string {
-	return "set -euo pipefail\nexport PATH=\"$HOME/.local/bin:$PATH\"\n" + InstallTLS12Prelude(tls12Compat) + `
-sudo env DEBIAN_FRONTEND=noninteractive dpkg --configure -a </dev/null
-` + APTBootstrapScript + ToolInstallPrelude() + `
+	return "set -euo pipefail\nexport PATH=\"$HOME/.local/bin:$PATH\"\n" + InstallTLS12Prelude(tls12Compat) + dpkgRepairScript + APTBootstrapScript + ToolInstallPrelude() + `
 sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get update </dev/null
 cage_install_chromium
 sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get install -y --no-install-recommends python3-xlib </dev/null || echo 'python3-xlib is unavailable; displays keep their full refresh rate.' >&2
@@ -383,7 +408,7 @@ unset account_name
 `
 
 func componentStartScript() string {
-	return clearAccountComment + APTBootstrapScript + "\n" + claudeAccountScript() + browserServices() + "\nsudo tee /etc/claude-cage/editor-theme.json >/dev/null <<'CAGE_EDITOR_THEME'\n" + editorTheme + "\nCAGE_EDITOR_THEME\nif systemctl is-active --quiet cage-editor.service; then sudo systemctl stop cage-editor.service; fi\n" + guestStart
+	return clearAccountComment + APTBootstrapScript + "\n" + dpkgRepairScript + claudeAccountScript() + browserServices() + "\nsudo tee /etc/claude-cage/editor-theme.json >/dev/null <<'CAGE_EDITOR_THEME'\n" + editorTheme + "\nCAGE_EDITOR_THEME\nif systemctl is-active --quiet cage-editor.service; then sudo systemctl stop cage-editor.service; fi\n" + guestStart
 }
 
 func markGuestStart(body string) string {

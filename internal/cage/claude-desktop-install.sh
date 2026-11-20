@@ -39,7 +39,30 @@ fetch_signing_key() {
   done
   return "$status"
 }
+repair_dpkg() {
+  local attempts=0 status=0 err=""
+  while [ "$attempts" -lt 12 ]; do
+    if err=$(sudo env DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a </dev/null 2>&1); then
+      [ -z "$err" ] || printf '%s\n' "$err"
+      return 0
+    else
+      status=$?
+    fi
+    case "$err" in
+      *'lock was locked'*|*'unable to lock'*|*'could not get lock'*|*'is locked by another process'*)
+        attempts=$((attempts + 1))
+        if [ "$attempts" -lt 12 ]; then
+          sleep 5
+          continue
+        fi
+        ;;
+    esac
+    [ -z "$err" ] || printf '%s\n' "$err" >&2
+    return "$status"
+  done
+}
 printf '正在准备安装依赖…\n'
+repair_dpkg
 apt_get update
 # Satisfy the vendor's kde-cli-tools | ... | libglib2.0-bin dependency before
 # resolving Claude, so apt does not pull in a KDE/Qt desktop toolchain.

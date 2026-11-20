@@ -48,6 +48,29 @@ fi
 sudo install -d -o cage-browser -g cage-browser -m 0700 /home/cage-browser/.vnc
 cat "$HOME/.config/claude-cage/browser-password" | sudo -u cage-browser sh -c 'umask 077; tigervncpasswd -f > "$HOME/.vnc/passwd"'
 sudo systemctl stop cage-browser || true
+repair_dpkg() {
+  local attempts=0 status=0 err=""
+  while [ "$attempts" -lt 12 ]; do
+    if err=$(sudo env DEBIAN_FRONTEND=noninteractive dpkg --force-confdef --force-confold --configure -a </dev/null 2>&1); then
+      [ -z "$err" ] || printf '%s\n' "$err"
+      return 0
+    else
+      status=$?
+    fi
+    case "$err" in
+      *'lock was locked'*|*'unable to lock'*|*'could not get lock'*|*'is locked by another process'*)
+        attempts=$((attempts + 1))
+        if [ "$attempts" -lt 12 ]; then
+          sleep 5
+          continue
+        fi
+        ;;
+    esac
+    [ -z "$err" ] || printf '%s\n' "$err" >&2
+    return "$status"
+  done
+}
+repair_dpkg
 # Existing images may predate the explicit locale dependency. The scoped
 # maintenance channel can install it while business networking stays closed.
 if ! dpkg-query -W -f='${Status}' chromium-l10n 2>/dev/null | grep -qx 'install ok installed'; then
@@ -55,8 +78,16 @@ if ! dpkg-query -W -f='${Status}' chromium-l10n 2>/dev/null | grep -qx 'install 
   # empty package indexes under APT's lists lock so they are fetched again.
   sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get \
     -o 'APT::Update::Pre-Invoke::=find /var/lib/apt/lists -maxdepth 1 -type f -name "*_Packages*" -empty -delete' \
-    -o APT::Update::Error-Mode=any update </dev/null
-  sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get install -y --no-install-recommends --no-remove chromium-l10n </dev/null
+    -o APT::Update::Error-Mode=any update </dev/null || {
+      status=$?
+      printf 'APT_FAILED exit=%s command=apt-get update\n' "$status" >&2
+      exit "$status"
+    }
+  sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get install -y --no-install-recommends --no-remove chromium-l10n </dev/null || {
+      status=$?
+      printf 'APT_FAILED exit=%s command=apt-get install -y --no-install-recommends --no-remove chromium-l10n\n' "$status" >&2
+      exit "$status"
+    }
 fi
 # Publish per-VM control credentials for the browser process and SSH owner only.
 sudo env CAGE_DISPLAY_SCALE="${CAGE_DISPLAY_SCALE:-2}" CAGE_WORKSPACE="$PWD" CAGE_USER_HOME="$HOME" python3 - <<'PYCONTROL'

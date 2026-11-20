@@ -19,6 +19,8 @@ func TestPackageInstallFailureClassification(t *testing.T) {
 		{"tls_eof", "E: Failed to fetch https://deb.debian.org/pkg.deb  OpenSSL error: unexpected eof while reading\n" + cmd, "APT 下载连接提前中断", "git curl ripgrep"},
 		{"missing", "E: Unable to locate package ripgrep-x\n" + cmd, "找不到所需的软件包", "ripgrep-x"},
 		{"candidate", "E: Package 'fd-find' has no installation candidate\nnext line\n" + cmd, "找不到所需的软件包", "fd-find"},
+		{"dpkg-interrupted", "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.\n" + cmd, "软件包安装状态此前被中断", "git curl ripgrep"},
+		{"dpkg-lock", "dpkg: error: dpkg frontend lock was locked by another process with pid 99\n" + cmd, "另一个软件安装或更新进程", "git curl ripgrep"},
 		{"unknown", "something odd happened\n" + cmd, "没有可识别的原因", "git curl ripgrep"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
