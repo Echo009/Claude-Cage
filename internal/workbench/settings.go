@@ -101,7 +101,22 @@ func (s *Server) prepareEnvironment() error {
 	}
 	// Keep the original naming input so an existing virtual disk is reused.
 	// Project files remain at their original path; only transfers use this root.
-	if path != cage.DefaultEnvironmentDir(s.profile) {
+	candidates := cage.EnvironmentDirCandidates(s.profile)
+	inCandidates := func(target string) bool {
+		for _, candidate := range candidates {
+			if paths.Equal(paths.Host(filepath.Clean(target)), paths.Host(filepath.Clean(candidate))) {
+				return true
+			}
+		}
+		return false
+	}
+	keepCurrent := path != "" && inCandidates(path)
+	if keepCurrent {
+		if _, bad := mounts.Unmountable(paths.Host(path)); bad {
+			keepCurrent = false
+		}
+	}
+	if !keepCurrent {
 		if info, e := os.Stat(path); e == nil && !info.IsDir() {
 			return errors.New("环境目录被文件占用，请保留原数据并恢复目录后重试")
 		} else if e != nil && !os.IsNotExist(e) {
@@ -110,14 +125,53 @@ func (s *Server) prepareEnvironment() error {
 		if record.IdentityDirectory == "" {
 			record.IdentityDirectory = path
 		}
-		path = cage.DefaultEnvironmentDir(s.profile)
 	}
-	if err := os.MkdirAll(path, 0700); err != nil {
-		return err
+	primary := filepath.Clean(s.profile) + "-downloads"
+	tryPrepare := func(candidate string) (string, error) {
+		var mkErr error
+		if paths.Equal(paths.Host(filepath.Clean(candidate)), paths.Host(primary)) {
+			mkErr = os.MkdirAll(candidate, 0700)
+		} else {
+			mkErr = host.EnsurePrivateDir(candidate)
+		}
+		if mkErr != nil {
+			return "", mkErr
+		}
+		resolved, valErr := validateWorkspace(candidate, s.profile)
+		if valErr != nil {
+			return "", valErr
+		}
+		if _, bad := mounts.Unmountable(paths.Host(resolved)); bad {
+			return "", errors.New("环境共享或下载暂存目录路径包含空格或不受支持的字符，虚拟机无法挂载。请在设置中将环境存储迁移到不含空格的本地路径后重试")
+		}
+		return resolved, nil
 	}
-	path, err = validateWorkspace(path, s.profile)
-	if err != nil {
-		return err
+	if keepCurrent {
+		if resolved, prepErr := tryPrepare(path); prepErr == nil {
+			path = resolved
+		} else {
+			keepCurrent = false
+			err = prepErr
+		}
+	}
+	if !keepCurrent {
+		var lastErr error
+		selected := ""
+		for _, candidate := range candidates {
+			if resolved, prepErr := tryPrepare(candidate); prepErr == nil {
+				selected = resolved
+				break
+			} else {
+				lastErr = prepErr
+			}
+		}
+		if selected == "" {
+			if lastErr != nil {
+				return lastErr
+			}
+			return err
+		}
+		path = selected
 	}
 	record.Directory = path
 	if err = writePrivate(filepath.Join(s.profile, "environment.json"), record); err != nil {
