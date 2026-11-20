@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
 	"strings"
 	"testing"
 
@@ -106,8 +107,11 @@ func TestStaticIPDraftSaveAndFailClosedSecurity(t *testing.T) {
 			t.Fatalf("unexpected accepted job: %s %v", raw, err)
 		}
 		state := awaitJobIdle(t, &s.jobs)
-		if !state.SettingsSaved || !strings.Contains(state.Error, "已保存待验证的静态 IP 基准（8.8.8.8）") || !strings.Contains(state.Error, "外网保持关闭") {
+		if !state.SettingsSaved || state.Message != "已保存待验证的静态 IP，外网保持关闭" || strings.Contains(state.Message, "环境已启动") || !strings.Contains(state.Error, "已保存待验证的静态 IP 基准（8.8.8.8）") || !strings.Contains(state.Error, "外网保持关闭") {
 			t.Fatalf("unexpected draft save job state: %+v", state)
+		}
+		if s.vmRunning() {
+			t.Fatalf("VM should not be running after offline draft save")
 		}
 		saved, err := loadConfig(s.configPath)
 		if err != nil || saved.ExitPolicy.Mode != "static" || saved.ExitPolicy.IP != "8.8.8.8" {
@@ -126,6 +130,42 @@ func TestStaticIPDraftSaveAndFailClosedSecurity(t *testing.T) {
 		// Subsequent exit check MUST still fail closed without live country verification.
 		if checkState, _ := s.checkExitPolicy(context.Background(), saved, "8.8.8.8"); checkState != cage.CheckUnknown {
 			t.Fatalf("saved static draft bypassed live country verification: state=%v", checkState)
+		}
+	})
+
+	t.Run("wasReady true draft save attempts restart and reports recovery needed when restart fails", func(t *testing.T) {
+		s2 := agentTestController(t)
+		base2, _ := setupUnreachableManagedProxy(t, s2)
+		s2.preferences.Workspace = ""
+		instDir := s2.instanceDir()
+		if err := os.MkdirAll(instDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := base2.RecordRunningAt(instDir); err != nil {
+			t.Fatal(err)
+		}
+		gate, err := cage.NewEgressGate(base2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stopGate, err := cage.StartGateControl(s2.configPath, instDir, gate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stopGate)
+		if !s2.vmRunning() {
+			t.Fatal("expected test fixture to report VM running before draft save")
+		}
+		next := base2
+		next.ExitPolicy = cage.ExitPolicy{Mode: "static", Scope: "country", IP: "1.1.1.1"}
+		if _, err := s2.submitJob("settings", func() error {
+			return s2.applyWithOptions(savedProfile{Config: next, Preferences: s2.preferences}, true, true)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		state := awaitJobIdle(t, &s2.jobs)
+		if !state.SettingsSaved || state.Message != "设置已保存，等待环境恢复" || strings.Contains(state.Message, "环境已启动") || !strings.Contains(state.Error, "设置已保存，环境尚未恢复就绪") {
+			t.Fatalf("unexpected wasReady=true draft save failure state: %+v", state)
 		}
 	})
 }

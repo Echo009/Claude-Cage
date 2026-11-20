@@ -400,3 +400,57 @@ func TestJobManagerRecordsInitiatorAndCancellationSource(t *testing.T) {
 		}
 	})
 }
+
+func TestJobManagerDistinguishesPendingStaticDraftFromNetworkFailure(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		wantMsg  string
+		wantCncl bool
+	}{
+		{
+			name:    "offline static draft saved without starting VM",
+			err:     pendingStaticDraftError{errors.New("已保存待验证的静态 IP 基准（8.8.8.8），外网保持关闭")},
+			wantMsg: "已保存待验证的静态 IP，外网保持关闭",
+		},
+		{
+			name:    "VM started and live network check failed",
+			err:     networkCheckError{errors.New("检测通道 HTTP 503")},
+			wantMsg: "设置已保存，环境已启动，联网检查未通过",
+		},
+		{
+			name:    "wrapped network check error after restart",
+			err:     fmt.Errorf("设置已保存，环境已启动。外网仍关闭：%w", networkCheckError{errors.New("检测通道 HTTP 503")}),
+			wantMsg: "设置已保存，环境已启动，联网检查未通过",
+		},
+		{
+			name:    "VM failed to restart after saving settings",
+			err:     errors.New("设置已保存，环境尚未恢复就绪"),
+			wantMsg: "设置已保存，等待环境恢复",
+		},
+		{
+			name:     "canceled pending static draft",
+			err:      pendingStaticDraftError{context.Canceled},
+			wantMsg:  "设置已保存，后续操作已取消",
+			wantCncl: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var manager jobManager
+			var operation sync.Mutex
+			defer manager.close()
+			_, err := manager.submit(&operation, "settings", 0, nil, nil, func() error {
+				manager.execution().settingsSaved()
+				return tc.err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := awaitJobIdle(t, &manager)
+			if !state.SettingsSaved || state.Message != tc.wantMsg || state.Canceled != tc.wantCncl {
+				t.Fatalf("got state=%+v, want message=%q canceled=%v", state, tc.wantMsg, tc.wantCncl)
+			}
+		})
+	}
+}
