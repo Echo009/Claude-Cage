@@ -64,17 +64,22 @@ func (s *Server) guestProfileOptions(w http.ResponseWriter, r *http.Request) {
 	}{p, p == nil && !exists && !s.busy(), runtime.GOOS, containerenv.Configured(s.profile), guestprofile.AudioModels()})
 }
 
-func (s *Server) hasGuestEnvironment(ctx context.Context) (bool, error) {
+func (s *Server) guestEnvironmentState(ctx context.Context) (exists, missing bool, directory string, err error) {
 	if containerenv.Configured(s.profile) {
 		environment, err := containerenv.Load(s.profile)
 		if err != nil {
-			return false, err
+			return false, false, "", err
 		}
 		state, err := environment.State(ctx)
-		return state.Exists, err
+		return state.Exists, false, "", err
 	}
 	location, err := cage.GetStorageLocation(s.profile)
-	return location.HasEnvironment, err
+	return location.HasEnvironment, location.Missing, location.Directory, err
+}
+
+func (s *Server) hasGuestEnvironment(ctx context.Context) (bool, error) {
+	exists, _, _, err := s.guestEnvironmentState(ctx)
+	return exists, err
 }
 
 // Called inside the installation operation lock, before any disk is created.
@@ -104,9 +109,12 @@ func (s *Server) prepareGuestProfile(options *guestprofile.Options) error {
 		}
 		return nil
 	}
-	exists, err := s.hasGuestEnvironment(s.operationContext())
+	exists, missing, directory, err := s.guestEnvironmentState(s.operationContext())
 	if err != nil {
 		return err
+	}
+	if missing {
+		return fmt.Errorf("环境存储不可用，请重新连接原磁盘或在设置中更换存储目录：%s", directory)
 	}
 	if exists {
 		if options != nil {
