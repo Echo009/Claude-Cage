@@ -29,7 +29,13 @@ check_destination() {
     echo 'Cage is running from this destination. Quit it before replacing the App.' >&2; exit 1
   fi
 }
-check_destination "$app_destination"
+write_app_destination=true
+if [[ "${1:-}" == --install && -z "${CAGE_BUILD_OUTPUT:-}" ]]; then
+  write_app_destination=false
+fi
+if [[ "$write_app_destination" == true ]]; then
+  check_destination "$app_destination"
+fi
 if [[ "${1:-}" == --install ]]; then
   # The App declares LSMinimumSystemVersion 14.0; stop before downloading
   # dependencies when it could not open on this Mac.
@@ -60,7 +66,7 @@ macos_check_toolchain
 bash scripts/fetch-proxy-core.sh
 make cage VERSION="$version"
 _output/bin/cage verify-web-assets
-build_stage="$(mktemp -d "$PWD/_output/app-build.XXXXXX")"
+build_stage="$(macos_make_stage_dir cage-app-build)"
 install_stage=''
 trap 'rm -rf "$build_stage"; if [[ -n "$install_stage" ]]; then rm -rf "$install_stage"; fi' EXIT
 bundle="$build_stage/Cage.app"
@@ -83,8 +89,7 @@ done
 mkdir -p "$bundle/Contents/Resources/licenses/mihomo"
 cp _output/proxy-core/LICENSE _output/proxy-core/NOTICE "$bundle/Contents/Resources/licenses/mihomo/"
 node scripts/collect-app-licenses.mjs "$bundle/Contents/Resources/licenses"
-xcrun swift ${swift_flags[@]+"${swift_flags[@]}"} desktop/Icon.swift logo.png _output/Cage.iconset
-iconutil -c icns _output/Cage.iconset -o "$bundle/Contents/Resources/Cage.icns"
+macos_build_app_icon "$build_stage/Cage.iconset" "$bundle/Contents/Resources/Cage.icns"
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -120,16 +125,18 @@ fi
 "${account_signing[@]}" "$bundle/Contents/MacOS/Cage"
 "${account_signing[@]}" "$bundle"
 codesign --verify --deep --strict --verbose=2 "$bundle"
-# Keep the working App until the replacement has passed signature verification.
-check_destination "$app_destination"
-mkdir -p "$(dirname "$app_destination")"
-if [[ -e "$app_destination" ]]; then mv "$app_destination" "$build_stage/previous.app"; fi
-if ! mv "$bundle" "$app_destination"; then
-  if [[ -d "$build_stage/previous.app" ]]; then mv "$build_stage/previous.app" "$app_destination"; fi
-  exit 1
+if [[ "$write_app_destination" == true ]]; then
+  # Keep the working App until the replacement has passed signature verification.
+  check_destination "$app_destination"
+  mkdir -p "$(dirname "$app_destination")"
+  if [[ -e "$app_destination" ]]; then mv "$app_destination" "$build_stage/previous.app"; fi
+  if ! mv "$bundle" "$app_destination"; then
+    if [[ -d "$build_stage/previous.app" ]]; then mv "$build_stage/previous.app" "$app_destination"; fi
+    exit 1
+  fi
+  bundle="$app_destination"
+  printf 'Built: %s\n' "$bundle"
 fi
-bundle="$app_destination"
-printf 'Built: %s\n' "$bundle"
 if [[ "${1:-}" == --install ]]; then
   mkdir -p "$HOME/Applications"
   install_stage="$(mktemp -d "$HOME/Applications/.Cage-install.XXXXXX")"
@@ -145,9 +152,11 @@ if [[ "${1:-}" == --install ]]; then
   # An installed build has one launchable copy. Remove the staging build too,
   # along with historical validation copies, after the installed App verifies.
   codesign --verify --deep --strict --verbose=2 "$installed_app"
-  node scripts/cleanup-apps.mjs --keep "$installed_app" \
-    --root "$bundle" --root "$PWD/_output" --root "$HOME/Applications" \
-    --root /Applications --root "$HOME/.claude-cage-validation"
+  cleanup_roots=(--root "$PWD/_output" --root "$HOME/Applications" --root /Applications --root "$HOME/.claude-cage-validation")
+  if [[ "$write_app_destination" == true ]]; then
+    cleanup_roots=(--root "$bundle" "${cleanup_roots[@]}")
+  fi
+  node scripts/cleanup-apps.mjs --keep "$installed_app" "${cleanup_roots[@]}"
 else
   if [[ -z "${CAGE_BUILD_OUTPUT:-}" && "${1:-}" != --intel-macos-test ]]; then
     node scripts/cleanup-apps.mjs --keep "$bundle" --root "$PWD/_output"
