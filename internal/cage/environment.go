@@ -1,12 +1,16 @@
 package cage
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
+	"github.com/sylvinus/agent-vm/internal/mounts"
 	"github.com/sylvinus/agent-vm/internal/paths"
 	"github.com/sylvinus/agent-vm/internal/vmname"
 )
@@ -33,8 +37,23 @@ func LoadEnvironmentRecord(profile string) (EnvironmentRecord, error) {
 }
 
 // DefaultEnvironmentDir keeps download transfers outside the default profile,
-// including independent profiles stored below that profile's directory.
+// including independent profiles stored below that profile's directory. When
+// that sibling path cannot be mounted by Lima (for example because the user's
+// home directory contains whitespace), it selects a space-free fallback path.
 func DefaultEnvironmentDir(profile string) string {
+	return EnvironmentDirCandidates(profile)[0]
+}
+
+// EnvironmentDirCandidates returns preferred transfer directory locations for
+// profile in priority order. When the standard sibling "<profile>-downloads"
+// is mountable by Lima, it is the sole candidate; otherwise space-free
+// fallback locations (beside custom storage, then platform persistent roots)
+// are returned.
+func EnvironmentDirCandidates(profile string) []string {
+	return environmentDirCandidates(profile, runtime.GOOS, os.Getenv, os.TempDir())
+}
+
+func primaryEnvironmentDir(profile string) string {
 	path := filepath.Clean(profile) + "-downloads"
 	if home, err := os.UserHomeDir(); err == nil {
 		defaultProfile := filepath.Join(home, ".claude-cage")
@@ -48,6 +67,120 @@ func DefaultEnvironmentDir(profile string) string {
 		return real
 	}
 	return path
+}
+
+func isMountableEnvironmentPath(path string) bool {
+	if path == "" {
+		return false
+	}
+	check := path
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		check = real
+	} else if parent, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		check = filepath.Join(parent, filepath.Base(path))
+	}
+	_, bad := mounts.Unmountable(paths.Host(check))
+	return !bad
+}
+
+func environmentDirCandidates(profile, goos string, getenv func(string) string, tempDir string) []string {
+	primary := primaryEnvironmentDir(profile)
+	if isMountableEnvironmentPath(primary) {
+		return []string{primary}
+	}
+	sum := sha256.Sum256([]byte(paths.Fold(paths.Host(filepath.Clean(profile)))))
+	tag := fmt.Sprintf("claude-cage-downloads-%x", sum[:6])
+	private := []string{profile}
+	storageDir := ""
+	if r, err := readStorageRecord(profile); err == nil {
+		if r.Directory != "" {
+			storageDir = r.Directory
+			private = append(private, r.Directory)
+		}
+		private = append(private, r.Backups...)
+	}
+	home, _ := os.UserHomeDir()
+	refs := mounts.Refs(paths.Host(home), "", paths.Host(profile))
+	var candidates []string
+	add := func(cand string) {
+		if cand == "" {
+			return
+		}
+		if goos == runtime.GOOS {
+			cand = filepath.Clean(cand)
+			if !isMountableEnvironmentPath(cand) {
+				return
+			}
+		} else {
+			if _, bad := mounts.Unmountable(paths.Host(cand)); bad {
+				return
+			}
+		}
+		for _, p := range private {
+			if StoragePathsOverlap(cand, p) {
+				return
+			}
+		}
+		if _, cred := mounts.CredentialLocation(paths.Host(cand), refs); cred {
+			return
+		}
+		for _, existing := range candidates {
+			if paths.Equal(paths.Host(existing), paths.Host(cand)) {
+				return
+			}
+		}
+		candidates = append(candidates, cand)
+	}
+	if storageDir != "" {
+		cleanStorage := filepath.Clean(storageDir)
+		if filepath.Dir(cleanStorage) != cleanStorage {
+			add(cleanStorage + "-downloads")
+		}
+	}
+	for _, root := range fallbackEnvironmentRoots(goos, getenv, tempDir) {
+		if root == "" {
+			continue
+		}
+		hostRoot := paths.Host(root)
+		if !paths.IsAbs(hostRoot) {
+			continue
+		}
+		if goos == runtime.GOOS {
+			if real, err := filepath.EvalSymlinks(root); err == nil {
+				root = real
+			}
+			add(filepath.Join(root, tag))
+		} else if goos == "windows" {
+			add(strings.TrimRight(root, `\/`) + `\` + tag)
+		} else {
+			add(strings.TrimRight(root, "/") + "/" + tag)
+		}
+	}
+	if len(candidates) == 0 {
+		return []string{primary}
+	}
+	return candidates
+}
+
+func fallbackEnvironmentRoots(goos string, getenv func(string) string, tempDir string) []string {
+	switch goos {
+	case "windows":
+		var roots []string
+		if pd := strings.TrimSpace(getenv("ProgramData")); pd != "" {
+			roots = append(roots, pd)
+		}
+		if pub := strings.TrimSpace(getenv("PUBLIC")); pub != "" {
+			roots = append(roots, strings.TrimRight(pub, `\/`)+`\Downloads`)
+		}
+		if tempDir != "" {
+			roots = append(roots, tempDir)
+		}
+		return roots
+	case "darwin":
+		return []string{"/Users/Shared", "/var/tmp", tempDir}
+	default:
+		return []string{"/var/tmp", tempDir}
+	}
 }
 
 // EnvironmentDir is the internal transfer directory, independent of the selected

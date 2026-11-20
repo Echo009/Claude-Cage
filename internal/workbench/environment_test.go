@@ -3,13 +3,16 @@ package workbench
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/sylvinus/agent-vm/internal/cage"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sylvinus/agent-vm/internal/cage"
+	"github.com/sylvinus/agent-vm/internal/mounts"
+	"github.com/sylvinus/agent-vm/internal/paths"
 )
 
 func TestEnvironmentUpgradeSeparatesPrivateLegacyWorkspaceFromVMIdentity(t *testing.T) {
@@ -189,4 +192,96 @@ func TestBrowserHomeSavesWithoutRestartAndRoutesNewPages(t *testing.T) {
 	if err != nil || json.Unmarshal(b, &saved) != nil || saved.BrowserHomeURL != p.BrowserHomeURL {
 		t.Fatal("home was not persisted")
 	}
+}
+
+func TestPrepareEnvironmentSelectsSpaceFreeTransferDirWhenProfileHasSpaces(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(base, "Jae Young")
+	profile := filepath.Join(home, ".claude-cage")
+	storage := filepath.Join(base, "cagedata", "cage")
+	for _, dir := range []string{profile, storage} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	t.Run("uses-custom-storage-sibling-and-preserves-identity", func(t *testing.T) {
+		s := testServer(t)
+		s.profile = profile
+		// Configure a space-free custom storage directory (like Issue #598).
+		storageID := strings.Repeat("b", 32)
+		if err := os.MkdirAll(filepath.Join(storage, "state"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(storage, ".cage-storage-id"), []byte(storageID), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(storage, "state"), filepath.Join(profile, "state")); err != nil {
+			t.Fatal(err)
+		}
+		storageJSON, _ := json.Marshal(map[string]any{"directory": storage, "id": storageID})
+		if err := os.WriteFile(filepath.Join(profile, "environment-storage.json"), storageJSON, 0600); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate an existing v0.1.8 environment.json pointing to the space-containing downloads path.
+		oldWithSpaces := profile + "-downloads"
+		if err := writePrivate(filepath.Join(profile, "environment.json"), map[string]string{"directory": oldWithSpaces}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := s.prepareEnvironment(); err != nil {
+			t.Fatalf("prepareEnvironment failed: %v", err)
+		}
+		got := s.environmentDir()
+		t.Cleanup(func() { _ = os.RemoveAll(got) })
+		want := storage + "-downloads"
+		if got != want {
+			t.Fatalf("environmentDir = %q, want %q", got, want)
+		}
+		if why, bad := mounts.Unmountable(paths.Host(got)); bad {
+			t.Fatalf("selected transfer dir %q is unmountable: %s", got, why)
+		}
+		if cage.EnvironmentIdentityDir(profile) != oldWithSpaces {
+			t.Fatalf("IdentityDirectory = %q, want %q", cage.EnvironmentIdentityDir(profile), oldWithSpaces)
+		}
+		// Place user data in the transfer dir and verify restart keeps it intact.
+		sentinel := filepath.Join(got, "download.txt")
+		if err := os.WriteFile(sentinel, []byte("keep-me"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.prepareEnvironment(); err != nil {
+			t.Fatalf("second prepareEnvironment failed: %v", err)
+		}
+		if s.environmentDir() != want {
+			t.Fatalf("second prepareEnvironment changed dir to %q", s.environmentDir())
+		}
+		if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep-me" {
+			t.Fatalf("transfer dir data lost: %q %v", data, err)
+		}
+	})
+
+	t.Run("uses-platform-fallback-without-custom-storage", func(t *testing.T) {
+		noStorageProfile := filepath.Join(home, ".claude-cage-plain")
+		if err := os.MkdirAll(noStorageProfile, 0700); err != nil {
+			t.Fatal(err)
+		}
+		s := testServer(t)
+		s.profile = noStorageProfile
+		if err := s.prepareEnvironment(); err != nil {
+			t.Fatalf("prepareEnvironment without custom storage failed: %v", err)
+		}
+		got := s.environmentDir()
+		t.Cleanup(func() { _ = os.RemoveAll(got) })
+		if why, bad := mounts.Unmountable(paths.Host(got)); bad {
+			t.Fatalf("selected fallback dir %q is unmountable: %s", got, why)
+		}
+		if _, err := validateWorkspace(got, noStorageProfile); err != nil {
+			t.Fatalf("selected fallback dir %q failed validateWorkspace: %v", got, err)
+		}
+	})
 }

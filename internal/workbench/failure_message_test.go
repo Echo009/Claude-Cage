@@ -77,3 +77,11 @@ func TestExecutionFailureNamesInterruptedDpkgAndLock(t *testing.T) {
 		t.Fatalf("lock -> %q", lockMsg)
 	}
 }
+
+func TestExecutionFailureNamesMountWhitespace(t *testing.T) {
+	output := "Error: project path contains whitespace, which Lima cannot mount:\n  C:/Users/Jae Young/.claude-cage-downloads\nRename the directory, then retry.\n"
+	message := executionFailure("启动环境", errors.New("exit status 1"), output).Error()
+	if !strings.Contains(message, "包含空格") || strings.Contains(message, "可识别") {
+		t.Fatalf("%q -> %q", output, message)
+	}
+}
