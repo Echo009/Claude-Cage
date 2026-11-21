@@ -2654,5 +2654,13 @@
   "已释放桌面引导占用，现在可由 Agent 启动环境；你也可以随时在此继续安装。": "Se liberó el bloqueo de la configuración inicial; ahora Agent puede iniciar el entorno o puedes continuar la instalación aquí en cualquier momento.",
   "当前配置仍保留旧 Ubuntu 环境，原有数据未改动。可将其完整归档后创建新的 Debian 13 环境。": "Este perfil aún conserva el entorno antiguo de Ubuntu sin modificar sus datos. Puedes archivarlo por completo y crear un nuevo entorno Debian 13.",
   "旧 Ubuntu 环境已完整归档至 {0}，正在创建 Debian 13 环境…": "El entorno antiguo de Ubuntu se archivó por completo en {0}; creando entorno Debian 13…",
-  "旧 Ubuntu 环境已完整归档至 {0}。请先配置代理，再创建 Debian 13 环境。": "El entorno antiguo de Ubuntu se archivó por completo en {0}. Configura primero el proxy y luego crea el entorno Debian 13."
+  "旧 Ubuntu 环境已完整归档至 {0}。请先配置代理，再创建 Debian 13 环境。": "El entorno antiguo de Ubuntu se archivó por completo en {0}. Configura primero el proxy y luego crea el entorno Debian 13.",
+  "删除 {0}？": "¿Eliminar {0}?",
+  "删除会先关闭此 Desktop 实例，并清除该实例在环境内的本地应用数据与登录状态。不会删除 Claude 账号或 Claude Code 会话历史。": "Al eliminar se cerrará primero esta instancia de Desktop y se borrarán sus datos locales de aplicación y estado de sesión en el entorno. No se eliminará la cuenta de Claude ni el historial de sesiones de Claude Code.",
+  "删除会移除此 Desktop 实例，并清除该实例在环境内的本地应用数据与登录状态。不会删除 Claude 账号或 Claude Code 会话历史。": "Al eliminar se quitará esta instancia de Desktop y se borrarán sus datos locales de aplicación y estado de sesión en el entorno. No se eliminará la cuenta de Claude ni el historial de sesiones de Claude Code.",
+  "删除实例": "Eliminar instancia",
+  "正在删除…": "Eliminando…",
+  "另一个操作仍在进行，请稍候": "Otra operación sigue en curso, espere un momento",
+  "重命名 Desktop": "Cambiar nombre de Desktop",
+  "Desktop 名称": "Nombre de Desktop"
 }

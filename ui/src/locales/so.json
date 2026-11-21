@@ -2654,5 +2654,13 @@
   "已释放桌面引导占用，现在可由 Agent 启动环境；你也可以随时在此继续安装。": "Xiritaankii habaynta bilowga ah ee desktop-ka waa la sii daayay; hadda Agent wuu bilaabi karaa deegaanka ama waad sii wadi kartaa rakibidda halkan waqti kasta.",
   "当前配置仍保留旧 Ubuntu 环境，原有数据未改动。可将其完整归档后创建新的 Debian 13 环境。": "Faylkan wuxuu weli hayaa deegaankii hore ee Ubuntu iyadoo aan xogtiisa la beddelin. Waxaad si buuxda u kaydin kartaa ka dibna u abuuri kartaa deegaan cusub oo Debian 13 ah.",
   "旧 Ubuntu 环境已完整归档至 {0}，正在创建 Debian 13 环境…": "Deegaankii hore ee Ubuntu si buuxda ayaa loogu kaydiyay {0}, waxaa la abuurayaa deegaan Debian 13…",
-  "旧 Ubuntu 环境已完整归档至 {0}。请先配置代理，再创建 Debian 13 环境。": "Deegaankii hore ee Ubuntu si buuxda ayaa loogu kaydiyay {0}. Marka hore habee proxy-ga, ka dibna abuur deegaan Debian 13."
+  "旧 Ubuntu 环境已完整归档至 {0}。请先配置代理，再创建 Debian 13 环境。": "Deegaankii hore ee Ubuntu si buuxda ayaa loogu kaydiyay {0}. Marka hore habee proxy-ga, ka dibna abuur deegaan Debian 13.",
+  "删除 {0}？": "Tirtir {0}?",
+  "删除会先关闭此 Desktop 实例，并清除该实例在环境内的本地应用数据与登录状态。不会删除 Claude 账号或 Claude Code 会话历史。": "Tirtiriddu waxay marka hore xidhi doontaa nuqulkan Desktop waxayna tirtiri doontaa xogta barnaamijka maxalliga ah iyo xaaladda gelitaanka ee ku jirta deegaanka. Koontada Claude ama taariikhda kulamada Claude Code lama tirtiri doono.",
+  "删除会移除此 Desktop 实例，并清除该实例在环境内的本地应用数据与登录状态。不会删除 Claude 账号或 Claude Code 会话历史。": "Tirtiriddu waxay meesha ka saari doontaa nuqulkan Desktop waxayna tirtiri doontaa xogta barnaamijka maxalliga ah iyo xaaladda gelitaanka ee ku jirta deegaanka. Koontada Claude ama taariikhda kulamada Claude Code lama tirtiri doono.",
+  "删除实例": "Tirtir nuqulka (instance)",
+  "正在删除…": "Waa la tirtirayaa…",
+  "另一个操作仍在进行，请稍候": "Hawl kale ayaa weli socota, fadlan sug",
+  "重命名 Desktop": "Magac u beddel Desktop",
+  "Desktop 名称": "Magaca Desktop"
 }

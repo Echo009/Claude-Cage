@@ -2654,5 +2654,13 @@
   "已释放桌面引导占用，现在可由 Agent 启动环境；你也可以随时在此继续安装。": "Le verrouillage de la configuration initiale a été libéré : Agent peut désormais démarrer l'environnement, ou vous pouvez poursuivre l'installation ici à tout moment.",
   "当前配置仍保留旧 Ubuntu 环境，原有数据未改动。可将其完整归档后创建新的 Debian 13 环境。": "Ce profil conserve toujours l'ancien environnement Ubuntu sans modifier ses données. Vous pouvez l'archiver intégralement puis créer un nouvel environnement Debian 13.",
   "旧 Ubuntu 环境已完整归档至 {0}，正在创建 Debian 13 环境…": "L'ancien environnement Ubuntu a été intégralement archivé dans {0}, création de l'environnement Debian 13…",
-  "旧 Ubuntu 环境已完整归档至 {0}。请先配置代理，再创建 Debian 13 环境。": "L'ancien environnement Ubuntu a été intégralement archivé dans {0}. Configurez d'abord le proxy, puis créez l'environnement Debian 13."
+  "旧 Ubuntu 环境已完整归档至 {0}。请先配置代理，再创建 Debian 13 环境。": "L'ancien environnement Ubuntu a été intégralement archivé dans {0}. Configurez d'abord le proxy, puis créez l'environnement Debian 13.",
+  "删除 {0}？": "Supprimer {0} ?",
+  "删除会先关闭此 Desktop 实例，并清除该实例在环境内的本地应用数据与登录状态。不会删除 Claude 账号或 Claude Code 会话历史。": "La suppression fermera d'abord cette instance Desktop et effacera ses données locales d'application ainsi que son état de connexion dans l'environnement. Le compte Claude et l'historique des sessions Claude Code ne seront pas supprimés.",
+  "删除会移除此 Desktop 实例，并清除该实例在环境内的本地应用数据与登录状态。不会删除 Claude 账号或 Claude Code 会话历史。": "La suppression retirera cette instance Desktop et effacera ses données locales d'application ainsi que son état de connexion dans l'environnement. Le compte Claude et l'historique des sessions Claude Code ne seront pas supprimés.",
+  "删除实例": "Supprimer l'instance",
+  "正在删除…": "Suppression…",
+  "另一个操作仍在进行，请稍候": "Une autre opération est toujours en cours, veuillez patienter",
+  "重命名 Desktop": "Renommer Desktop",
+  "Desktop 名称": "Nom du Desktop"
 }
