@@ -32,9 +32,9 @@ body:
   - type: textarea
     id: environment
     attributes:
-      label: 主机系统
-      description: 填写运行 Cage 的电脑的系统名称、版本和架构；尚未安装时说明计划使用的系统。
-      placeholder: macOS 26.4 arm64 / Windows 11 24H2 x64 / Ubuntu 24.04 x86_64
+      label: 运行平台与系统版本
+      description: 填写运行 Cage 的设备平台、系统版本和架构（电脑端或移动端）；尚未安装时说明计划使用的平台。
+      placeholder: macOS 26.4 arm64 / Windows 11 24H2 x64 / Ubuntu 24.04 x86_64 / Android 15 / iOS 18
     validations:
       required: true
   - type: textarea

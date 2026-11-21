@@ -15,13 +15,16 @@ Cage 采用与开放插件市场解耦的协作方式：
 
 仓库管理员或具有 `maintain` 权限的维护者审核方案、确认愿意接纳本次贡献后，为仍处于打开状态的 `contribution` Issue 添加 `accepted` 标签。通过审核表示可以进入实现和 PR 审查阶段，最终合入仍取决于代码审查与验证结果。
 
-## 系统标签
+## 平台与类型标签
 
-Issue 按涉及的主机系统带有三个标签：`macOS 主机`、`Windows 主机`、`Linux 主机`。主机是运行 Cage 的电脑；Cage 内的环境固定为 Debian 13，不单独打标签。一条 Issue 可以同时带多个标签。各平台的维护者按标签筛选并认领自己负责的 Issue。
+Issue 按涉及的平台带有四个标签：`macOS`、`Windows`、`Linux`、`移动端`（涵盖 iOS / Android）；Cage 内的运行环境固定为 Debian 13，不单独打标签。一条 Issue 可以同时带多个平台标签，各平台维护者按标签筛选并认领。
 
-新建 Issue 时，**Label issues by system** 工作流读取正文里标题含“主机”的字段并添加对应标签。通过 GitHub CLI 或 API 创建时沿用表单的字段标题即可，例如 `### 主机系统` 下写 `macOS`。
+新建 Issue 时，**Label issues by system** 工作流会按以下规则自动补齐标签：
 
-工作流只添加标签，维护者手动调整的标签会保留。正文修改后需要重新识别时，在 **Actions → Label issues by system** 选择 **Run workflow** 并填写 Issue 编号；识别有误或正文没有系统信息时由维护者手动修正。
+- **平台标签**：优先读取正文里表单对应的平台字段（例如 `### 涉及平台` 下写 `macOS, 移动端`）；若通过 GitHub CLI 或 API 创建且正文未填写平台字段，则兜底识别标题开头的平台方括号标记（例如 `[macOS]`、`[Windows]`、`[Linux]`、`[iOS]`、`[Android]`、`[移动端]`）。
+- **类型标签**：通过 CLI 或 API 创建时，自动根据标题开头的前缀补齐类型标签（`[Bug]` → `bug`、`[Feature]` / `[功能建议]` → `enhancement`、`[Docs]` → `documentation`、`[Question]` → `question`、`[Contribution]` → `contribution`）；修改标题前缀后同样生效。
+
+工作流只添加标签，不会覆盖维护者手动调整过的标签。正文修改后需要重新识别时，在 **Actions → Label issues by system** 选择 **Run workflow** 并填写 Issue 编号；识别有误或信息不足时由维护者手动修正。
 
 ## 接受协作者邀请
 

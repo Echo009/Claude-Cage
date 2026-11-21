@@ -1,13 +1,14 @@
 name: Label issues by system
-# Adds the host and guest system labels from the answers in the issue body, so
-# maintainers can filter issues by the platform they look after.
+# Adds platform labels (macOS, Windows, Linux, 移动端) from the issue form or
+# leading title tags, and fallback type labels from leading title prefixes
+# (such as [Bug], [Feature], [Docs], [Question], [Contribution]).
 on:
   issues:
-    types: [opened]
+    types: [opened, edited, reopened]
   workflow_dispatch:
     inputs:
       issue_number:
-        description: 'Issue number to label again from its current body'
+        description: 'Issue number to label again from its current title and body'
         required: true
         type: string
 permissions:
@@ -18,6 +19,11 @@ concurrency:
   cancel-in-progress: false
 jobs:
   label:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.action == 'opened' ||
+      github.event.action == 'reopened' ||
+      (github.event.action == 'edited' && github.event.changes.title != null)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -28,7 +34,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Add host and guest system labels
+      - name: Add platform and type labels
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/issue-system-labels.mjs

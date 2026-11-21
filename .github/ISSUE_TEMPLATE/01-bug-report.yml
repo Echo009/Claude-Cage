@@ -41,22 +41,24 @@ body:
     validations:
       required: true
   - type: dropdown
-    id: host-system
+    id: platforms
     attributes:
-      label: 主机系统
-      description: 主机是运行 Cage 的电脑。Issue 会按所选系统添加标签，交给对应平台的维护者。
+      label: 涉及平台
+      description: 可多选，例如手机连电脑时可同时勾选对应电脑端和移动端。Issue 会按所选平台添加标签，交给对应维护者。
+      multiple: true
       options:
         - macOS
         - Windows
         - Linux
+        - 移动端（iOS / Android）
     validations:
       required: true
   - type: input
-    id: host-os
+    id: system-version
     attributes:
-      label: 主机版本与架构
-      description: 填写系统名称、完整版本（Windows 请含构建号）及处理器架构；远程连接时也请注明远程主机系统。
-      placeholder: macOS 26.4 arm64 / Windows 11 24H2（26100.x）x64 / Ubuntu 24.04 x86_64
+      label: 系统版本与架构
+      description: 填写系统名称、完整版本（Windows 请含构建号）及处理器架构；涉及手机时请补充 iOS / Android 版本与机型，远程连接时也请注明远端系统。
+      placeholder: macOS 26.4 arm64 / Windows 11 24H2（26100.x）x64 / Ubuntu 24.04 x86_64 / Android 15 / iOS 18
     validations:
       required: true
   - type: textarea

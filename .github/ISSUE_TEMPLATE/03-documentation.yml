@@ -33,5 +33,5 @@ body:
   - type: textarea
     id: environment
     attributes:
-      label: 相关系统与补充材料
-      description: 如涉及安装或操作步骤，请注明主机系统及版本；可附截图或参考链接，上传前请移除敏感信息。
+      label: 相关平台与补充材料
+      description: 如涉及安装或操作步骤，请注明相关平台及系统版本（macOS、Windows、Linux、iOS 或 Android）；可附截图或参考链接，上传前请移除敏感信息。
