@@ -115,6 +115,11 @@ type Server struct {
 	projectShares                                    map[string]*projectShare
 	hostTools                                        *hostTools
 	hostToolsRemoved                                 bool
+	// pluginLinkIDs are the links last handed to plugins; pluginLinksWritten
+	// is the list of link schemes last written to the environment.
+	pluginLinkIDs                                    []string
+	pluginLinksWritten                               string
+	pluginLinksKnown                                 bool
 	hostMarket                                       hostMarketCache
 	hostGrants                                       *hostGrants
 	hostGrantsOnce                                   sync.Once
@@ -419,6 +424,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/host-tools", s.getHostTools)
 	mux.HandleFunc("POST /api/host-tools", s.setHostTools)
 	mux.HandleFunc("POST /api/host-tools/call", s.callHostTool)
+	mux.HandleFunc("POST /api/host-tools/link", s.openPluginLink)
 	mux.HandleFunc("GET /api/host-tools/market", s.getHostMarket)
 	mux.HandleFunc("GET /api/host-tools/sync", s.getHostPluginSync)
 	mux.HandleFunc("POST /api/host-tools/sync", s.syncHostPlugin)

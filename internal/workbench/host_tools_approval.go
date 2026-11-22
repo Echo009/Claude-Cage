@@ -62,6 +62,9 @@ func (a *hostApprovals) approveTool(ctx context.Context, request hostbridge.Tool
 	if request.FromView {
 		title, source = "允许插件页面使用它的工具？", "\n来源　插件自己的页面"
 	}
+	if request.FromLink {
+		title, source = "允许插件处理你打开的链接？", "\n来源　你在环境中打开的链接"
+	}
 	prompt := remoteApprovalPrompt{
 		Kind:      "tool",
 		Plugin:    request.Plugin,

@@ -8,6 +8,7 @@ Cage 的核心路线是把 Claude 的运行外壳关在轻量化的本地隔离�
 | --- | --- | --- |
 | 给 Claude 的能力（MCP） | 提供工具，让环境里的 Claude 安全、受控地获得本机或环境内的能力 | `contributes.mcpServers` |
 | 定制 Cage（扩展） | 在 Cage 侧栏加一个自己的沙箱页面，扩展工作台界面与工作流 | `contributes.views` |
+| 处理链接 | 在环境里打开某种协议的链接时，交给插件处理 | `contributes.uriHandlers` |
 
 工具由标准的 [MCP](https://modelcontextprotocol.io) 服务提供，通过标准输入输出通信，用任何语言都能写。页面是普通的 HTML，运行在沙箱里。所有社区插件通过开放的插件市场 [cage-plugins](https://github.com/Lee-xeo/cage-plugins) 与 Cage 主仓库解耦协作：社区在市场持续贡献 MCP 工具与页面扩展，Cage 维护团队专注于隔离环境、网络与工作台本身。日常安装、权限管理与使用说明也见[插件与插件市场指南](guide/plugins.md)。
 
@@ -183,6 +184,17 @@ my-plugin/
 
 清单里的文件路径不超过 200 个字符。
 
+`contributes.uriHandlers[]`：
+
+| 字段 | 必需 | 说明 |
+| --- | --- | --- |
+| `scheme` | 是 | 协议名，小写字母开头，可含小写字母、数字和 `+`、`.`、`-`，不超过 40 个字符。不能是 `http`、`https`、`file`、`mailto`、`data`、`javascript`、`about`、`chrome`、`ws`、`wss`、`ftp`、`blob`，也不能是环境自己处理的 `claude` 和 `tailscale`。同一个协议只交给一个插件，按插件目录名排序在前的那个处理 |
+| `server` | 是 | 处理链接的 MCP 服务的 `id` |
+| `tool` | 是 | 调用的工具，参数为 `{"url": 链接全文}`。可以是只给页面的工具 |
+| `reveal` | 否 | 处理完后打开的页面 `id` |
+
+在环境里打开这个协议的链接时，例如在内置浏览器里点击，或在终端里运行 `xdg-open`，应用会调用插件的这个工具。调用与页面调用使用同一份授权，确认窗口里注明来源为打开的链接。需要应用的工作台窗口开着：链接经工作台转交给插件。
+
 `openUrls` 的写法：
 
 - 协议为 `https://` 加明确的主机名，或 `http://127.0.0.1`、`http://localhost`。`https://localhost` 不合法。
@@ -231,6 +243,18 @@ Cage 界面会按当前软件界面语言自动展示插件的名称与说明（
 - 提交到官方插件市场 [cage-plugins](https://github.com/Lee-xeo/cage-plugins) 时：
   - `i18n.json` 必须完整覆盖 Cage 支持的全部 15 种界面语言（`zh-CN`、`zh-TW`、`ru`、`ar`、`fa`、`ko`、`es`、`my`、`be`、`ps`、`prs`、`am`、`so`、`ti`、`fr`，与 `internal/uilocale/languages.json` 一致）。
   - 需在市场仓库根目录的 `authors.json` 中登记插件名与贡献者的 GitHub 用户名；市场客户端对官方维护的插件显示「Cage 官方」，对社区贡献插件直接显示 GitHub 用户名。
+
+### 启动时机 `activationEvents`
+
+不写 `activationEvents` 的插件随插件加载一起启动。写了的插件按其中的事件启动：
+
+| 事件 | 何时启动 |
+| --- | --- |
+| `onStartupFinished` | 随插件加载一起启动，和不写一样 |
+| `onView:<页面 id>` | 打开这个页面时 |
+| `onUri:<协议>` | 打开这个协议的链接时 |
+
+列表里没有 `onStartupFinished` 的插件在用到前不运行，它的工具也不提供给 Claude；启动后才出现在 Claude 的工具列表里。插件的页面调用工具、或者有它处理的链接被打开时，尚未启动的插件也会先启动。插件页上这类插件显示为「用到时启动」。只能用于第二版清单。
 
 ### 工具的命名和说明
 
@@ -358,7 +382,6 @@ MCP 服务可以脱离 Cage 单独测试：它只是一个读标准输入、写�
 
 规范里已经预留、应用还没有实现的部分：
 
-- `contributes.uriHandlers`（处理自定义协议的链接）和 `activationEvents`：字段名已预留，清单里可以写，但不生效，格式也还没有定下来，现在请不要使用。
 - 一个插件多个 MCP 服务。
 - MCP 服务主动发出的通知不会转给页面，页面需要自己定时调用工具取最新状态。
 

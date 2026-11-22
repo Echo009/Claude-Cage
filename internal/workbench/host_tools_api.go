@@ -43,8 +43,10 @@ type hostPluginView struct {
 	Always         bool     `json:"always"`
 	AlwaysProjects []string `json:"always_projects,omitempty"`
 	// Enabled is false for a plugin the user turned off.
-	Enabled bool                  `json:"enabled"`
-	Loaded  bool                  `json:"loaded"`
+	Enabled bool `json:"enabled"`
+	Loaded  bool `json:"loaded"`
+	// Waiting says the plugin starts on demand and has not started yet.
+	Waiting bool                  `json:"waiting,omitempty"`
 	Tools   []hostbridge.ToolInfo `json:"tools,omitempty"`
 	// Problem is why the plugin's folder cannot be used.
 	Problem string `json:"problem,omitempty"`
@@ -76,6 +78,8 @@ type hostViewView struct {
 
 type hostSchemeView struct {
 	Scheme string `json:"scheme"`
+	// Reveal is the page opened once the link is handled.
+	Reveal string `json:"reveal,omitempty"`
 }
 
 type hostServerView struct {
@@ -95,7 +99,7 @@ func hostContributes(c *hostbridge.Contributes) *hostContributesView {
 		view.Views = append(view.Views, hostViewView{ID: page.ID, Title: page.Title, Icon: page.Icon != "", OpenURLs: urls})
 	}
 	for _, handler := range c.URIHandlers {
-		view.URIHandlers = append(view.URIHandlers, hostSchemeView{Scheme: handler.Scheme})
+		view.URIHandlers = append(view.URIHandlers, hostSchemeView{Scheme: handler.Scheme, Reveal: handler.Reveal})
 	}
 	for _, server := range c.MCPServers {
 		view.MCPServers = append(view.MCPServers, hostServerView{ID: server.ID})
@@ -171,12 +175,14 @@ func (s *Server) hostToolsView() hostToolsView {
 	s.pluginSettingsMu.Lock()
 	settings := s.readPluginSettings()
 	s.pluginSettingsMu.Unlock()
+	waiting := map[string]bool{}
 	if tools != nil {
 		view.Problems = problems
 		for _, plugin := range tools.plugins {
 			// One waiting for a project folder is kept, not running.
-			if plugin.Running() {
+			if plugin.Running() || plugin.Waiting() {
 				loaded[plugin.Manifest.Name] = plugin.ToolList()
+				waiting[plugin.Manifest.Name] = plugin.Waiting()
 			}
 		}
 	}
@@ -226,7 +232,7 @@ func (s *Server) hostToolsView() hostToolsView {
 		} else if unavailable != "" {
 			plugin.Problem = hostPluginUnavailable(unavailable)
 		} else if list, ok := loaded[manifest.Name]; ok {
-			plugin.Loaded, plugin.Tools = true, list
+			plugin.Loaded, plugin.Tools, plugin.Waiting = true, list, waiting[manifest.Name]
 		} else if msg := pluginProblems[manifest.Name]; msg != "" {
 			plugin.Problem = msg
 			plugin.MissingProgram = missingPrograms[manifest.Name]
