@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft, Blocks, Check, ChevronDown, ChevronRight, CircleAlert, Clock, Copy, Download, Folder, FolderOpen, Globe2,
-  Keyboard, Link2, LoaderCircle, Monitor, PanelLeft, RefreshCw, Search, Settings, ShieldCheck, SquareTerminal, Store, Trash2, TriangleAlert, Wrench,
+  Keyboard, Link2, LoaderCircle, Monitor, Network, PanelLeft, RefreshCw, Search, Settings, ShieldCheck, SquareTerminal, Store, Trash2, TriangleAlert, Wrench,
 } from "lucide-react";
 import { api, writeClipboard } from "./api";
 import { getClientContext, isRemoteClient, runtimeURL } from "./client-context.mjs";
@@ -20,7 +20,7 @@ const permissions = {
 };
 const builtIn = { commands: { title: "命令", description: "在已打开的项目文件夹中运行命令，较长的命令可在后台运行并稍后读取结果。" } };
 const toolNotes = { run_command: "在项目文件夹中运行一条命令", command_job: "读取或停止后台运行的命令" };
-const knownIcons = { commands: SquareTerminal, clock: Clock };
+const knownIcons = { commands: SquareTerminal, clock: Clock, tailscale: Network };
 const sources = { builtin: "内置", local: "手动安装", catalog: "随应用附带", market: "插件市场" };
 const runtimeNames = { uv: "uv", uvx: "uv", npx: "Node.js (npx)", node: "Node.js", python3: "Python 3", python: "Python", powershell: "PowerShell" };
 const platformNames = { darwin: "macOS", windows: "Windows", linux: "Linux" };
@@ -181,7 +181,7 @@ export function useHostPlugins(active) {
     } catch (e) { if (mounted.current) setError(e.message); return false; }
     finally { if (mounted.current) setBusy(""); }
   }, [refresh]);
-  return { view, error, busy, change, market, loadMarket, syncStatus, bridgeStatus, triggerSync, toggleBridge };
+  return { view, error, busy, change, refresh, market, loadMarket, syncStatus, bridgeStatus, triggerSync, toggleBridge };
 }
 
 // pluginEntries merges what is installed with what can be installed, so the
@@ -199,7 +199,7 @@ export function pluginEntries(model) {
     const offer = offers.get(plugin.name);
     // listing is the market's card for an installed plugin; offer only when it is newer.
     return { name: plugin.name, plugin, offer: offer?.source === "market" && offer.update ? offer : null,
-      listing: offer?.source === "market" ? offer : null,
+      listing: offer || null,
       source: plugin.built_in ? "builtin" : offers.get(plugin.name)?.source || "local",
       icon: plugin.icon ? runtimeURL(`/host-tools/icon?name=${encodeURIComponent(plugin.name)}`) : "" };
   });
@@ -220,7 +220,7 @@ function entryInfo(entry, view) {
       : plugin.enabled === false ? { tone: "off", label: "已停用" }
       : !plugin.supported ? { tone: "problem", label: unsupportedLabel(plugin) }
       : plugin.needs_settings ? { tone: "waiting", label: "需要配置" }
-      : !view.enabled ? { tone: "", label: "未开启" }
+      : plugin.kind !== "guest" && !view.enabled ? { tone: "", label: "未开启" }
       : plugin.loaded && plugin.waiting ? { tone: "", label: "用到时启动" }
       : plugin.loaded ? { tone: "online", label: "运行中" }
       : view.running ? { tone: "", label: "未加载" } : { tone: "waiting", label: "等待启动" };

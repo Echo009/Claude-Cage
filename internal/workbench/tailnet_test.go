@@ -103,6 +103,21 @@ func TestTailnetPluginIsRegisteredOnce(t *testing.T) {
 	if err != nil || manifest.Kind != hostbridge.KindGuest || manifest.ServerCommand()[1] != "mcp" {
 		t.Fatalf("manifest %+v: %v", manifest, err)
 	}
+	if manifest.Icon != "icon.svg" || manifest.Contributes == nil || len(manifest.Contributes.Views) != 1 || manifest.Contributes.Views[0].ID != "tailscale" {
+		t.Fatalf("tailscale plugin view/icon missing: %+v", manifest)
+	}
+	for _, rel := range []string{"icon.svg", filepath.Join("view", "index.html"), filepath.Join("view", "style.css"), filepath.Join("view", "app.js")} {
+		data, err := os.ReadFile(filepath.Join(s.tailnetPluginDir(), rel))
+		if err != nil || len(data) == 0 {
+			t.Fatalf("missing asset %s: %v", rel, err)
+		}
+		lower := strings.ToLower(string(data))
+		for _, forbidden := range []string{"cage", "虚拟机", "客机"} {
+			if strings.Contains(lower, forbidden) {
+				t.Fatalf("asset %s leaks %q", rel, forbidden)
+			}
+		}
+	}
 	if !s.hostGrantStore().allowed(hostGrantPlugin+tailnetPlugin, manifest.Permissions) {
 		t.Fatal("the user's installing it was not remembered")
 	}
@@ -153,6 +168,13 @@ func TestTailnetControlServerPersistenceAndSameOriginAuth(t *testing.T) {
 	// Saving works before the environment starts or Tailscale is installed.
 	if w := request(s, "POST", "/api/tailscale/control-server", s.origin, `{"control_url":"https://Headscale.Example.COM:8443/"}`, true); w.Code != 200 || !strings.Contains(w.Body.String(), `"control_url":"https://headscale.example.com:8443"`) {
 		t.Fatalf("save before start: %d %s", w.Code, w.Body.String())
+	}
+	// When installed, the plugin manifest's openUrls includes the custom Headscale origin.
+	if _, err := s.ensureTailnetPlugin(); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := hostbridge.LoadManifest(s.tailnetPluginDir()); err != nil || !strings.Contains(strings.Join(m.Contributes.Views[0].OpenURLs, ","), "https://headscale.example.com:8443/*") {
+		t.Fatalf("custom control URL missing from plugin openUrls: %+v %v", m, err)
 	}
 	if w := request(s, "POST", "/api/tailscale/control-server", s.origin, `{"control_url":"http://insecure.example"}`, true); w.Code != 400 {
 		t.Fatalf("http control URL accepted: %d %s", w.Code, w.Body.String())

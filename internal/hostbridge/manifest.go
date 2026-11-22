@@ -164,6 +164,9 @@ func validFile(name string, extensions ...string) bool {
 
 // validOpenURL reports whether pattern is https to a named host, or http to
 // this computer, with a path that may end in *.
+// ValidOpenURL reports whether pattern is an accepted view openUrls entry.
+func ValidOpenURL(pattern string) bool { return validOpenURL(pattern) }
+
 func validOpenURL(pattern string) bool {
 	scheme, rest, found := strings.Cut(pattern, "://")
 	authority, route, hasPath := strings.Cut(rest, "/")

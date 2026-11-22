@@ -10,7 +10,6 @@ import {
   Globe2,
   Home,
   Monitor,
-  Network,
   PanelLeftClose,
   Plus,
   RefreshCw,
@@ -71,8 +70,6 @@ export function WorkspaceSidebar({
   onNewTerminal,
   terminalMenuAt,
   onBrowser,
-  onTailscale,
-  tailscaleOpen,
   plugins,
   onClaudeAccounts,
   claudeAccountsOpen,
@@ -187,7 +184,6 @@ export function WorkspaceSidebar({
             <img src={claudeLogo} width="18" height="18" alt="" />
           </button>
         </div>
-        <button className={`sidebar-link ${tailscaleOpen ? "selected" : ""}`} aria-current={tailscaleOpen ? "page" : undefined} onClick={onTailscale} aria-label={tr("打开 Tailscale")}><Network size={17} />Tailscale</button>
         {plugins?.pages?.length > 0 && <PluginPagesNav pages={plugins.pages} selected={plugins.pageOpen} onOpen={plugins.onView} />}
         {plugins && <HostPluginsNav open={plugins.open} onOpen={plugins.onOpen} />}
         {ssh && <button className="sidebar-link ssh-navigation" onClick={ssh.open} aria-label={tr("SSH 主机")}><Server size={17} />SSH</button>}

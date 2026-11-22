@@ -222,7 +222,7 @@ func TestHostToolsViewListsPluginFolders(t *testing.T) {
 	if err := s.setHostPluginOn("clock", true); err != nil || s.preferences.HostPluginsOff != "commands" {
 		t.Fatalf("off %v: %v", s.preferences.HostPluginsOff, err)
 	}
-	if view.Catalog == nil || len(view.Catalog) != 0 {
+	if len(view.Catalog) != 1 || view.Catalog[0].Name != tailnetPlugin || view.Catalog[0].Kind != hostbridge.KindGuest || view.Catalog[0].Installed {
 		t.Fatalf("catalog %+v", view.Catalog)
 	}
 	if err := s.removeHostPlugin("clock"); err != nil {

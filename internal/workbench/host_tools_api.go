@@ -133,17 +133,21 @@ type hostToolsView struct {
 	Plugins      []hostPluginView       `json:"plugins"`
 	ClientBridge []hostClientBridgeView `json:"client_bridge,omitempty"`
 	Problems     []string               `json:"problems,omitempty"`
-	// Catalog is always empty; kept for windows that still read it.
+	// Catalog lists optional plugins bundled with the application (such as Tailscale).
 	Catalog []hostCatalogView `json:"catalog"`
 }
 
 type hostCatalogView struct {
-	Name        string   `json:"name"`
-	Version     string   `json:"version"`
-	Description string   `json:"description,omitempty"`
-	Permissions []string `json:"permissions"`
-	Supported   bool     `json:"supported"`
-	Installed   bool     `json:"installed"`
+	Name        string               `json:"name"`
+	DisplayName string               `json:"display_name,omitempty"`
+	Version     string               `json:"version"`
+	Description string               `json:"description,omitempty"`
+	Permissions []string             `json:"permissions"`
+	Categories  []string             `json:"categories,omitempty"`
+	Kind        string               `json:"kind,omitempty"`
+	Contributes *hostContributesView `json:"contributes,omitempty"`
+	Supported   bool                 `json:"supported"`
+	Installed   bool                 `json:"installed"`
 }
 
 func (s *Server) hostPluginDir() string { return filepath.Join(s.profile, "plugins") }
@@ -239,9 +243,9 @@ func (s *Server) hostToolsView() hostToolsView {
 		}
 		view.Plugins = append(view.Plugins, plugin)
 	}
-	// The market is the one place plugins are offered: a copy shipped with
-	// the application would fall behind it and be installed in its place.
-	view.Catalog = []hostCatalogView{}
+	// Optional plugins shipped with the application appear in Catalog so they
+	// are discovered, installed, disabled and removed through the plugin UI.
+	view.Catalog = []hostCatalogView{s.tailnetCatalogView()}
 	return view
 }
 
@@ -451,7 +455,12 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.Install != "" {
-		if err := s.installFromMarket(r.Context(), body.Install, body.Replace); err != nil {
+		if body.Install == tailnetPlugin && body.Source != "market" {
+			if err := s.installTailnet(); err != nil {
+				requestError(w, errors.New("插件安装失败："+err.Error()))
+				return
+			}
+		} else if err := s.installFromMarket(r.Context(), body.Install, body.Replace); err != nil {
 			requestError(w, errors.New("插件安装失败："+err.Error()))
 			return
 		}

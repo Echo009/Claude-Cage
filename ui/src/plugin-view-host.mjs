@@ -74,7 +74,8 @@ export function createPluginViewHost({
     },
     "ui/openUrl": async params => {
       if (!text(params?.url, 4096)) throw new ProtocolError(ERRORS.invalidParams, "url is expected");
-      if (!openUrls.some(pattern => matchesUrlPattern(params.url, pattern)))
+      const allowed = typeof openUrls === "function" ? openUrls() : openUrls;
+      if (!(allowed || []).some(pattern => matchesUrlPattern(params.url, pattern)))
         throw new ProtocolError(ERRORS.notAllowed, "url is not in the manifest's openUrls");
       if (!await openUrl(params.url)) throw new ProtocolError(ERRORS.failed, "the page could not be opened");
       return {};

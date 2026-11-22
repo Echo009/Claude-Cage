@@ -184,6 +184,9 @@ func (s *Server) tailnet(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "保存控制服务器地址失败", 500)
 			return
 		}
+		if s.tailnetPluginInstalled() {
+			_, _ = s.ensureTailnetPlugin()
+		}
 		hostCfg.ControlURL = normalized
 	}
 	s.mu.Lock()

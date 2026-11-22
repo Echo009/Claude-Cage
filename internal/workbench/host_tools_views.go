@@ -291,6 +291,18 @@ func (s *Server) callHostTool(w http.ResponseWriter, r *http.Request) {
 		var unshowable unshowableRequest
 		switch {
 		case err == nil:
+			if body.Plugin == tailnetPlugin && body.Name == "set_control_url" && result != nil && !result.IsError {
+				var req struct {
+					ControlURL string `json:"control_url"`
+				}
+				if json.Unmarshal(body.Arguments, &req) == nil {
+					if normalized, normErr := normalizeTailnetControlURL(req.ControlURL); normErr == nil {
+						if saveTailnetConfig(s.profile, tailnetConfig{ControlURL: normalized}) == nil && s.tailnetPluginInstalled() {
+							_, _ = s.ensureTailnetPlugin()
+						}
+					}
+				}
+			}
 			jsonReply(w, result)
 		case errors.Is(err, hostbridge.ErrNotForPage):
 			hostCallError(w, http.StatusForbidden, hostCallNotAllowed, "这个工具不提供给页面使用")

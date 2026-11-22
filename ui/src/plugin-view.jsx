@@ -32,21 +32,26 @@ function saveState(key, state) {
 // PluginView frames one plugin page in a sandbox and answers its requests.
 // The frame has scripts but no same-origin access, so the page reaches the
 // app only through the messages handled here.
-export function PluginView({ plugin, view, onConfirm, onOpenUrl, onNotify }) {
+export function PluginView({ plugin, view, onConfirm, onOpenUrl, onNotify, onPluginChanged }) {
   const tr = useTranslation();
   const frame = useRef(null);
   const actions = useRef({});
-  actions.current = { onConfirm, onOpenUrl, onNotify };
-  const openUrls = (view.open_urls || []).join("\n");
+  actions.current = { onConfirm, onOpenUrl, onNotify, onPluginChanged };
+  const openUrlsRef = useRef(view.open_urls || []);
+  openUrlsRef.current = view.open_urls || [];
   useEffect(() => {
     if (!view.url) return undefined;
     const send = message => frame.current?.contentWindow?.postMessage(message, "*");
     const key = stateKey(plugin, view.id);
     const host = createPluginViewHost({
-      plugin, view: view.id, openUrls: openUrls ? openUrls.split("\n") : [],
+      plugin, view: view.id, openUrls: () => openUrlsRef.current,
       call: async request => {
         try {
-          return await api("/host-tools/call", { plugin, view: view.id, ...request });
+          const result = await api("/host-tools/call", { plugin, view: view.id, ...request });
+          if (plugin === "tailscale" && request?.method === "tools/call" && request?.name === "set_control_url" && !result?.isError) {
+            await Promise.resolve(actions.current.onPluginChanged?.()).catch(() => {});
+          }
+          return result;
         } catch (error) {
           throw new ProtocolError(error.code || ERRORS.failed, error.detail || error.message);
         }
@@ -80,7 +85,7 @@ export function PluginView({ plugin, view, onConfirm, onOpenUrl, onNotify }) {
       document.removeEventListener("visibilitychange", visibility);
       observer.disconnect();
     };
-  }, [plugin, view.id, view.url, openUrls]);
+  }, [plugin, view.id, view.url]);
   if (!view.url) return (
     <div className="plugin-view-empty">
       <PanelLeft size={26} />

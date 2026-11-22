@@ -149,6 +149,11 @@ func (s *Server) startHostTools(serving bool) error {
 	s.mu.Lock()
 	off := hostPluginsOff(s.preferences)
 	s.mu.Unlock()
+	if s.tailnetPluginInstalled() {
+		if _, err := s.ensureTailnetPlugin(); err != nil {
+			diagnostics.Log("warn", "host-tools", fmt.Sprintf("tailscale plugin refresh error=%v", err))
+		}
+	}
 	external, failures := hostbridge.LoadPlugins(ctx, filepath.Join(s.profile, "plugins"), hostbridge.LoadOptions{
 		Taken: []string{"run_command", "command_job"}, Off: off, Version: version.Version,
 		ProjectDir: s.hostActiveProjectDir(),

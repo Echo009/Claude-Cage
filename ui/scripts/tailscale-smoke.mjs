@@ -1,124 +1,206 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
 import { createWorkbench } from "./workbench-fixture.mjs";
-const engine = process.env.CAGE_TEST_BROWSER || "chromium";
-const output = new URL(`../../docs/test-reports/2026-11-09-tailscale-redesign/${engine}/`, import.meta.url);
-await mkdir(output, { recursive: true });
-let copied = "", fail = false, delayed = false, failKey = false, failService = false, failBrowser = true;
-let tail = { installed: true, version: "1.104.5", enabled: false, backend: "Stopped", ips: [], peers: [], keys: [], forwards: [], user: "cage", ssh_port: 22 };
-const { browser, page, state, errors } = await createWorkbench({ beforeNavigate: (_page, fixture) => { fixture.status.ready = fixture.status.vm_running = true; }, nativeRequest: body => { if (body.action === "clipboardWrite") { copied = body.text; return true; } } });
-const checks = [];
-const open = page.getByRole("button", { name: "打开 Tailscale", exact: true });
-const panel = page.getByRole("main", { name: "Tailscale", exact: true });
-const refresh = () => panel.getByRole("button", { name: "刷新 Tailscale 状态" }).click();
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const viewRoot = new URL("../../internal/workbench/tailnet_view/", import.meta.url);
+const iconSVG = await readFile(new URL("../../internal/workbench/tailnet_icon.svg", import.meta.url));
+const viewFiles = {
+  "": { type: "text/html; charset=utf-8", body: await readFile(new URL("index.html", viewRoot)) },
+  "index.html": { type: "text/html; charset=utf-8", body: await readFile(new URL("index.html", viewRoot)) },
+  "style.css": { type: "text/css; charset=utf-8", body: await readFile(new URL("style.css", viewRoot)) },
+  "app.js": { type: "text/javascript; charset=utf-8", body: await readFile(new URL("app.js", viewRoot)) },
+};
+
+const vite = await createServer({ root, configFile: `${root}/vite.config.js`, server: { host: "127.0.0.1", port: 0 } });
+await vite.listen();
+const url = `http://127.0.0.1:${vite.httpServer.address().port}`;
+
+let installed = false;
+let copied = "";
+let tail = {
+  installed: true, version: "1.104.5", enabled: false, backend: "Stopped",
+  ips: [], peers: [], keys: [], forwards: [], user: "dev", ssh_port: 22,
+};
+
+function tailscaleOpenURLs() {
+  const urls = ["https://login.tailscale.com/*", "http://127.0.0.1:*/*"];
+  if (tail.control_url) urls.push(`${tail.control_url}/*`);
+  return urls;
+}
+
+function hostToolsPayload() {
+  const catalogEntry = {
+    name: "tailscale",
+    display_name: "Tailscale",
+    version: "1.104.5",
+    description: "A private network between your devices: reach their services and sign in to them over SSH.",
+    permissions: ["network"],
+    categories: ["network"],
+    kind: "guest",
+    contributes: {
+      views: [{ id: "tailscale", title: "Tailscale", open_urls: tailscaleOpenURLs() }],
+      uri_handlers: [],
+      mcp_servers: [{ id: "node" }],
+    },
+    supported: true,
+    installed,
+  };
+  const plugins = [
+    { name: "commands", built_in: true, supported: true, enabled: true, loaded: false, permissions: ["commands"], tools: [] },
+  ];
+  if (installed) {
+    plugins.push({
+      name: "tailscale",
+      display_name: "Tailscale",
+      version: "1.104.5",
+      description: catalogEntry.description,
+      permissions: ["network"],
+      categories: ["network"],
+      kind: "guest",
+      icon: true,
+      supported: true,
+      always: true,
+      enabled: true,
+      loaded: true,
+      contributes: {
+        views: [{ id: "tailscale", title: "Tailscale", open_urls: tailscaleOpenURLs(), url: "/plugin-views/tailscale/fixture/tailscale/" }],
+        uri_handlers: [],
+        mcp_servers: [{ id: "node" }],
+      },
+      tools: [{ name: "status" }, { name: "connect" }, { name: "set_control_url" }],
+    });
+  }
+  return {
+    available: true,
+    enabled: false,
+    running: false,
+    platform: "darwin",
+    directory: "/tmp/plugins",
+    folders: [],
+    plugins,
+    catalog: [catalogEntry],
+  };
+}
+
 try {
-  await page.route("**/api/browser/new", route => failBrowser ? route.fulfill({ status: 502, body: "浏览器暂未响应" }) : route.fallback());
-  await page.route("**/api/tailscale**", async route => {
-    const request = route.request(), action = new URL(request.url()).pathname.split("/").at(-1), body = request.postDataJSON();
-    if (fail) return route.fulfill({ status: 502, contentType: "text/plain", body: "Tailscale 暂未响应，请稍后重试" });
-    if (["connect", "login"].includes(action)) tail = { ...tail, enabled: true, backend: "NeedsLogin", ...(delayed ? {} : { auth_url: "https://login.tailscale.com/a/fixture-login" }) };
-    if (["disconnect", "logout"].includes(action)) tail = { ...tail, enabled: false, backend: "Stopped", proxy_url: "", ips: [], peers: [], forwards: [], auth_url: "" };
-    if (action === "add-key") {
-      if (failKey) return route.fulfill({ status: 502, body: "请粘贴一条有效的 SSH 公钥" });
-      tail.keys.push(body.key);
-    }
-    if (action === "remove-key") tail.keys = tail.keys.filter(key => key !== body.key);
-    if (action === "open-service") {
-      if (failService) return route.fulfill({ status: 502, body: "设备未出现在当前 Tailscale 网络中" });
-      assert.equal(body.host, "100.88.2.4"); assert.equal(body.port, 8080);
-      tail.forwards = [{ host: body.host, port: body.port, address: "127.0.0.1:32123" }];
-    }
-    return route.fulfill({ json: tail });
+  const { browser, page, state, errors } = await createWorkbench({
+    url,
+    beforeNavigate: (_page, fixture) => { fixture.status.ready = fixture.status.vm_running = fixture.status.local_vm_storage = true; },
+    nativeRequest: body => { if (body.action === "clipboardWrite") { copied = body.text; return true; } },
   });
-  await open.waitFor();
-  const position = await open.boundingBox(), browserPosition = await page.getByRole("button", { name: "打开浏览器", exact: true }).boundingBox();
-  assert.ok(position.y > browserPosition.y && position.y < browserPosition.y + browserPosition.height * 2 + 8);
-  await open.focus(); await page.keyboard.press("Enter"); await panel.getByText("已断开", { exact: true }).waitFor();
-  assert.equal(await open.getAttribute("aria-current"), "page");
-  assert.equal(await page.getByRole("dialog").count(), 0);
-  assert.equal(await panel.locator("textarea").count(), 0);
-  await panel.getByText("连接后查看你的设备", { exact: true }).waitFor();
-  await page.screenshot({ animations: "disabled", path: fileURLToPath(new URL("disconnected.png", output)) });
-  await panel.getByRole("button", { name: "连接并登录", exact: true }).click();
-  await panel.getByRole("alert").filter({ hasText: "登录页面未能打开" }).waitFor();
-  failBrowser = false;
-  await panel.getByRole("button", { name: "打开登录页面", exact: true }).click();
-  await panel.waitFor({ state: "hidden" });
-  assert.ok(state.requests.some(r => r.path === "/browser/new" && r.body.url === "https://login.tailscale.com/a/fixture-login" && r.body.incognito === false));
-  checks.push("keyboard entry; enrollment precedes SSH; browser launch failure keeps login retry; official login opens in regular Cage browser");
-  const connected = { ...tail, enabled: true, backend: "Running", tailnet: "林间私网", account: "owner@example.invalid", name: "cage-workbench.test.ts.net", hostname: "cage-workbench", os: "macOS", auth_url: "", ips: ["100.88.2.3"], proxy_url: "http://cage:fixture-credential@127.0.0.1:32100", peers: [{ name: "offline-server.test.ts.net", hostname: "offline-server", os: "linux", ip: "100.88.2.5", online: false }, { name: "my-computer.test.ts.net", hostname: "my-computer", os: "macOS", ip: "100.88.2.4", online: true }] };
-  tail = structuredClone(connected);
-  await panel.getByText("已连接", { exact: true }).waitFor();
-  await panel.getByText("林间私网", { exact: true }).waitFor();
-  await panel.getByText("登录账号 · owner@example.invalid", { exact: true }).waitFor();
-  assert.equal(await panel.locator(".tailscale-peer").first().getByText("my-computer", { exact: true }).count(), 1);
-  await panel.getByLabel("搜索设备").fill("100.88.2.5"); assert.equal(await panel.locator(".tailscale-peer").count(), 1);
-  await panel.getByLabel("搜索设备").fill("missing"); await panel.getByText("没有匹配的设备，请尝试其他名称或地址。", { exact: true }).waitFor();
-  await panel.getByLabel("搜索设备").fill("");
-  await page.screenshot({ animations: "disabled", path: fileURLToPath(new URL("connected.png", output)) });
-  await panel.getByRole("button", { name: "复制地址", exact: true }).click(); assert.equal(copied, "100.88.2.3");
-  await panel.getByRole("button", { name: "复制 my-computer 的地址", exact: true }).click(); assert.equal(copied, "100.88.2.4");
-  checks.push("network/account/self identity; online-first device list; name and IP search with empty feedback; address copy");
-  const peer = panel.locator(".tailscale-peer").first();
-  await peer.getByRole("button", { name: "使用设备", exact: true }).focus(); await page.keyboard.press("Enter");
-  await peer.getByLabel("SSH 连接", { exact: true }).fill("local-user");
-  await peer.getByRole("button", { name: "复制 SSH 命令", exact: true }).click(); assert.equal(copied, "ssh -l 'local-user' 100.88.2.4");
-  await peer.getByLabel("服务端口", { exact: true }).fill("8080");
-  failService = true;
-  await peer.getByRole("button", { name: "创建连接地址", exact: true }).click(); await panel.getByRole("alert").waitFor();
-  assert.equal(await peer.getByLabel("服务端口").inputValue(), "8080");
-  failService = false;
-  await peer.getByRole("button", { name: "创建连接地址", exact: true }).click();
-  await peer.getByText("127.0.0.1:32123", { exact: true }).waitFor();
-  await peer.getByRole("button", { name: "复制端口 8080 的连接地址", exact: true }).click(); assert.equal(copied, "127.0.0.1:32123");
-  await peer.getByRole("button", { name: "打开 HTTP 页面", exact: true }).click(); await panel.waitFor({ state: "hidden" });
-  assert.ok(state.requests.some(r => r.path === "/browser/new" && r.body.url === "http://127.0.0.1:32123"));
-  checks.push("per-device SSH uses supplied username; service mapping errors preserve port; TCP mapping copied and HTTP page opened");
-  await open.click(); await panel.getByText("已连接", { exact: true }).waitFor();
-  await panel.getByRole("button", { name: "应用访问私网", exact: true }).click();
-  await panel.getByRole("button", { name: "复制私网代理地址", exact: true }).click(); assert.equal(copied, tail.proxy_url);
-  assert.equal(await panel.getByText(tail.proxy_url, { exact: true }).count(), 0);
-  await panel.getByRole("button", { name: "从其他设备 SSH 到 Cage", exact: true }).focus(); await page.keyboard.press("Enter");
-  await panel.getByRole("button", { name: "复制连接 Cage 命令" }).click(); assert.equal(copied, "ssh cage@100.88.2.3");
-  await panel.getByLabel("连接设备的 SSH 公钥", { exact: true }).fill("ssh-ed25519 AAAAFixture local");
-  failKey = true; await panel.getByRole("button", { name: "添加公钥", exact: true }).click(); await panel.getByRole("alert").waitFor();
-  assert.equal(await panel.getByLabel("连接设备的 SSH 公钥").inputValue(), "ssh-ed25519 AAAAFixture local");
-  failKey = false; await panel.getByRole("button", { name: "添加公钥", exact: true }).click(); await panel.locator(".tailscale-key").waitFor();
-  await page.reload(); await open.click(); await panel.getByText("已连接", { exact: true }).waitFor();
-  await panel.getByRole("button", { name: "从其他设备 SSH 到 Cage", exact: true }).click();
-  await panel.locator(".tailscale-key").waitFor();
-  await panel.getByRole("button", { name: "移除 SSH 公钥" }).click(); await panel.locator(".tailscale-key").waitFor({ state: "hidden" });
-  checks.push("application proxy credential copied without rendering; SSH opt-in keyboard disclosure; failed key keeps input; saved key survives refresh and can be revoked");
-  await page.getByRole("button", { name: "工作台", exact: true }).click(); await panel.waitFor({ state: "hidden" });
-  await open.click(); await panel.getByRole("button", { name: "断开连接", exact: true }).click();
-  await page.getByRole("dialog", { name: "断开 Tailscale？", exact: true }).getByRole("button", { name: "取消", exact: true }).click(); assert.equal(tail.enabled, true);
-  await panel.getByRole("button", { name: "断开连接", exact: true }).click();
-  await page.getByRole("dialog", { name: "断开 Tailscale？", exact: true }).getByRole("button", { name: "断开连接", exact: true }).click();
-  await panel.getByText("已断开", { exact: true }).waitFor(); assert.equal(await panel.locator("textarea").count(), 0);
-  delayed = true; delete tail.auth_url;
-  await panel.getByRole("button", { name: "连接并登录", exact: true }).click(); await panel.getByText("等待登录", { exact: true }).waitFor();
-  tail.auth_url = "https://login.tailscale.com/a/delayed-login"; await panel.waitFor({ state: "hidden" });
-  assert.ok(state.requests.some(r => r.path === "/browser/new" && r.body.url === tail.auth_url));
-  tail.return_id = "fixture-return"; await panel.getByText("等待登录", { exact: true }).waitFor();
-  assert.equal(await panel.getByText("已连接", { exact: true }).count(), 0);
-  tail = { ...tail, auth_url: "", backend: "NeedsMachineAuth" }; await refresh(); await panel.getByText("等待管理员批准", { exact: true }).waitFor();
-  assert.equal(await panel.getByRole("button", { name: "重新发起登录", exact: true }).count(), 0);
-  checks.push("disconnect cancellation preserves network; confirmation clears device controls; delayed auth URL opens automatically; approval is distinct from login");
-  tail = { ...connected, peers: [], forwards: [] }; await refresh(); await panel.getByText("私网已连接，还没有发现其他设备", { exact: true }).waitFor();
-  fail = true; await refresh(); await panel.getByRole("alert").waitFor(); fail = false; await refresh(); await panel.getByRole("alert").waitFor({ state: "hidden" });
-  tail = structuredClone(connected); await refresh();
-  await page.setViewportSize({ width: 820, height: 600 });
-  await page.screenshot({ animations: "disabled", path: fileURLToPath(new URL("compact.png", output)) });
-  assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
-  await page.setViewportSize({ width: 520, height: 700 });
-  await open.click();
-  await panel.getByRole("button", { name: "展开侧栏" }).waitFor();
-  await panel.locator(".tailscale-peer").first().getByRole("button", { name: "使用设备", exact: true }).click();
-  await page.screenshot({ animations: "disabled", path: fileURLToPath(new URL("narrow.png", output)) });
-  assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
-  assert.deepEqual(errors, []);
-  checks.push("connected empty list guides adding device; API error refresh recovery; compact and narrow layouts have no horizontal overflow; no browser exceptions");
-  await writeFile(new URL("result.json", output), JSON.stringify({ engine, checks, errors }, null, 2));
-  console.log(JSON.stringify({ engine, checks, errors }, null, 2));
-} finally { await browser.close(); }
+  try {
+    await page.route("**/api/host-tools/market**", route => route.fulfill({ json: { source: "", categories: ["network"], entries: [] } }));
+    await page.route("**/api/host-tools/icon**", route => route.fulfill({ contentType: "image/svg+xml", body: iconSVG }));
+    await page.route("**/plugin-views/tailscale/fixture/tailscale/**", route => {
+      const rest = new URL(route.request().url()).pathname.replace(/^\/plugin-views\/tailscale\/fixture\/tailscale\//, "");
+      const file = viewFiles[rest];
+      if (!file) return route.fulfill({ status: 404, body: "not found" });
+      return route.fulfill({ contentType: file.type, body: file.body });
+    });
+    await page.route("**/api/host-tools/call", async route => {
+      const { name, arguments: args = {} } = route.request().postDataJSON();
+      if (name === "connect" || name === "login") {
+        const authURL = tail.control_url ? `${tail.control_url}/register/fixture` : "https://login.tailscale.com/a/fixture-login";
+        tail = { ...tail, enabled: true, backend: "NeedsLogin", auth_url: authURL };
+      } else if (name === "set_control_url") {
+        tail = { ...tail, control_url: args.control_url || "", enabled: false, backend: "Stopped", auth_url: "" };
+      } else if (name === "open_service") {
+        tail = { ...tail, forwards: [{ host: args.host, port: args.port, address: "127.0.0.1:32123" }] };
+      } else if (name === "add_key") {
+        tail = { ...tail, keys: [...tail.keys, args.key] };
+      } else if (name === "remove_key") {
+        tail = { ...tail, keys: tail.keys.filter(k => k !== args.key) };
+      } else if (name === "acknowledge_rename") {
+        delete tail.renamed_from;
+      } else if (name === "disconnect" || name === "logout") {
+        tail = { ...tail, enabled: false, backend: "Stopped", ips: [], peers: [], forwards: [], auth_url: "", proxy_url: "" };
+      }
+      return route.fulfill({ json: { content: [{ type: "text", text: JSON.stringify(tail) }], structuredContent: tail } });
+    });
+    await page.route("**/api/host-tools", async route => {
+      if (route.request().method() === "POST") {
+        const body = route.request().postDataJSON();
+        if (body.install === "tailscale") installed = true;
+        if (body.remove === "tailscale") installed = false;
+      }
+      return route.fulfill({ json: hostToolsPayload() });
+    });
+    await page.route("**/api/tailscale**", route => route.fulfill({ json: tail }));
+
+    await page.reload();
+
+    // 1. Before installation, Tailscale must NOT appear in the main sidebar.
+    await page.getByRole("button", { name: "工作台", exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "打开 Tailscale", exact: true }).count(), 0, "uninstalled Tailscale must not be a native sidebar button");
+
+    // 2. Discover and install Tailscale from the Plugin Market as a bundled plugin.
+    await page.getByRole("button", { name: "插件", exact: true }).click();
+    await page.getByRole("button", { name: /插件市场/ }).click();
+    const card = page.locator(".plugin-card-item").filter({ hasText: "Tailscale" });
+    await card.waitFor();
+    await card.getByRole("button", { name: "安装", exact: true }).click();
+    await card.getByText("已安装", { exact: true }).waitFor();
+
+    // 3. Return to the main sidebar: Tailscale now appears via PluginPagesNav.
+    await page.getByRole("button", { name: "返回工作台侧栏", exact: true }).click();
+    const sidebarEntry = page.getByRole("button", { name: "打开 Tailscale", exact: true });
+    await sidebarEntry.waitFor();
+    await sidebarEntry.click();
+
+    // 4. Verify the sandboxed Tailscale plugin page inside PluginView iframe.
+    const frame = page.frameLocator("iframe.plugin-view-frame");
+    await frame.getByText("已断开", { exact: true }).waitFor();
+
+    // Configure self-hosted Headscale control server and verify openUrls updates dynamically.
+    await frame.getByRole("button", { name: /控制服务器/ }).click();
+    await frame.getByLabel("自建控制服务器地址（HTTPS，留空为官方）").fill("https://headscale.example.com");
+    await frame.getByRole("button", { name: "保存", exact: true }).click();
+    await frame.getByText("✓ 已保存自建控制服务器地址", { exact: true }).waitFor();
+    await frame.getByRole("button", { name: "连接并登录", exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector("iframe.plugin-view-frame"));
+    assert.ok(state.requests.some(r => r.path === "/browser/new" && r.body.url === "https://headscale.example.com/register/fixture"));
+
+    // Return to Tailscale page in connected state with rename notice, peer & SSH keys.
+    tail = {
+      ...tail,
+      enabled: true, backend: "Running", tailnet: "林间私网", account: "owner@example.invalid",
+      hostname: "workstation", os: "linux", ips: ["100.88.2.3"], renamed_from: "cage-workstation",
+      proxy_url: "http://dev:secret@127.0.0.1:32100",
+      peers: [{ name: "my-computer.test.ts.net", hostname: "my-computer", os: "macOS", ip: "100.88.2.4", online: true }],
+    };
+    await sidebarEntry.click();
+    await frame.getByText("已连接", { exact: true }).waitFor();
+    await frame.getByText("设备已改名", { exact: true }).waitFor();
+    await frame.getByRole("button", { name: "知道了", exact: true }).click();
+    await frame.getByText("设备已改名", { exact: true }).waitFor({ state: "hidden" });
+
+    await frame.getByRole("button", { name: "复制地址", exact: true }).click();
+    await frame.getByText("✓ 已复制这个环境的私网地址", { exact: true }).waitFor();
+    assert.equal(copied, "100.88.2.3");
+    await frame.getByRole("button", { name: "使用设备", exact: true }).click();
+    await frame.getByLabel("服务端口").fill("8080");
+    await frame.getByRole("button", { name: "创建连接地址", exact: true }).click();
+    await frame.getByText("127.0.0.1:32123", { exact: true }).waitFor();
+    await frame.getByRole("button", { name: "打开 HTTP 页面", exact: true }).click();
+    await page.waitForFunction(() => !document.querySelector("iframe.plugin-view-frame"));
+    assert.ok(state.requests.some(r => r.path === "/browser/new" && r.body.url === "http://127.0.0.1:32123/"));
+
+    // 5. Uninstalling Tailscale removes its entry from the main sidebar.
+    await page.getByRole("button", { name: "插件", exact: true }).click();
+    await page.locator(".plugin-row").filter({ hasText: "Tailscale" }).click();
+    await page.getByRole("button", { name: "卸载", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "卸载", exact: true }).click();
+    await page.getByRole("button", { name: "返回工作台侧栏", exact: true }).click();
+    assert.equal(await page.getByRole("button", { name: "打开 Tailscale", exact: true }).count(), 0, "uninstalled Tailscale must disappear from the main sidebar");
+
+    assert.deepEqual(errors, []);
+    console.log("PASS: Tailscale pure-plugin lifecycle (hidden before install, install from plugin market, sandboxed view, Headscale control server, rename notice, service forward)");
+  } finally {
+    await browser.close();
+  }
+} finally {
+  await vite.close();
+}
