@@ -41,11 +41,11 @@ function DesktopRowAction({ label, icon: Icon, disabled, className = "", onClick
       type="button"
       className={`icon-button ${className}`.trim()}
       aria-label={label}
+      data-hint-placement="top"
       disabled={disabled}
       onClick={onClick}
     >
-      <span className="terminal-action-label" aria-hidden="true">{label}</span>
-      <Icon size={14} />
+      <Icon size={14} aria-hidden="true" />
     </button>
   );
 }

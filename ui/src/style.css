@@ -1726,9 +1726,7 @@ svg {
 }
 .terminal-row-actions > button {
   flex: 0 0 auto;
-  width: auto;
-  min-width: 25px;
-  gap: 4px;
+  width: 25px;
   min-height: 26px;
   height: 26px;
   padding: 0;
@@ -1740,17 +1738,6 @@ svg {
 }
 .terminal-row-actions > button:focus-visible {
   outline-offset: -2px;
-}
-.terminal-action-label {
-  display: none;
-  margin-left: 4px;
-  color: var(--muted);
-  font-size: 0.7857rem;
-  white-space: nowrap;
-}
-.terminal-row-actions > button:hover .terminal-action-label,
-.terminal-row-actions:not(:has(> button:hover)) > button:focus-visible .terminal-action-label {
-  display: block;
 }
 @media (prefers-reduced-motion: reduce) {
   .terminal-row-actions { transition: none; }
@@ -1816,15 +1803,18 @@ svg {
   cursor: progress;
 }
 .terminal-create-menu {
-  position: static;
-  width: min(100%, 184px);
+  position: fixed;
+  inset: auto;
+  z-index: 16;
+  width: min(184px, calc(100vw - 16px));
   min-width: 0;
-  margin: 3px 0;
-  box-shadow: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+  box-shadow: 0 8px 24px #00000020;
 }
 .terminal-create-form {
   display: grid;
-  width: min(100%, 272px);
+  width: min(272px, calc(100vw - 16px));
   gap: 10px;
   padding: 10px;
   border: 1px solid var(--line);
@@ -1833,9 +1823,6 @@ svg {
 }
 .terminal-create-form > label:first-child {display:grid;gap:4px;}
 .terminal-create-form > small {color:var(--muted);}
-.sidebar-project > .terminal-create-menu,
-.chrome > .terminal-create-menu { margin-inline-start: auto; }
-.welcome-shortcuts + .terminal-create-menu { margin-inline: auto; }
 .terminal-create-menu button {
   gap: 10px;
   white-space: nowrap;
