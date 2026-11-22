@@ -40,9 +40,6 @@ func TestLegacyLocalProxyCanBeReplacedWithoutApplyingIt(t *testing.T) {
 		!reflect.DeepEqual(status.Route, []string{oldID}) || len(status.Sources) != 1 || len(status.Sources[0].Nodes) != 1 || status.Sources[0].Nodes[0].Blocked == "" {
 		t.Fatalf("missing preserved route or migration guidance: %s", view.Body)
 	}
-	if err := s.validateAccountNode(oldID); !errors.Is(err, managedproxy.ErrLocalProxyNode) {
-		t.Fatal("account could select legacy relay", err)
-	}
 	delay := request(s, "POST", "/api/proxy/delay", s.origin, `{"node_id":"`+oldID+`"}`, true)
 	if delay.Code != http.StatusBadRequest || !strings.Contains(delay.Body.String(), "本机") {
 		t.Fatalf("legacy speed test: %d %s", delay.Code, delay.Body)

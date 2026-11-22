@@ -362,6 +362,10 @@ def changed_identity():
     return {"logged_in": False, "usage_status": "identity_changed", "usage_checked_at": int(time.time())}
 
 
+def signed_out_identity():
+    return {"logged_in": False, "usage_status": "signed_out", "usage_checked_at": int(time.time())}
+
+
 def invoke_usage(binary, env, cwd, options, timeout):
     command = [_runtime["path"](binary), *options, "-p", "--input-format", "stream-json", "--verbose", "--output-format", "stream-json",
                "--no-session-persistence", "--strict-mcp-config", "--tools", ""]
@@ -384,6 +388,8 @@ def query_usage(binary, env, base, expected):
     with tempfile.TemporaryDirectory(prefix="cage-claude-usage-") as cwd:
         try:
             summary = identity(binary, env, cwd, options, timeout=4)
+            if not summary.get("logged_in"):
+                return signed_out_identity()
             if subject(summary) != expected:
                 return changed_identity()
             # Reserve time to recheck the actual identity after the command.
@@ -393,6 +399,8 @@ def query_usage(binary, env, base, expected):
             except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
                 windows = None
             after = identity(binary, env, cwd, options, timeout=max(.1, min(4, deadline - time.monotonic())))
+            if not after.get("logged_in"):
+                return signed_out_identity()
             if subject(after) != expected:
                 return changed_identity()
             summary = after
@@ -2649,10 +2657,9 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
         return 0
     owner = _controller_context.get("CAGE_LOGIN_OWNER", "")
     owner_args = ["--account-id", owner] if re.fullmatch("[0-9a-f]{24}", owner) else []
-    scoped = _controller_context.get("CAGE_ACCOUNT_BROWSER")
     if mode == "login":
         if os.name != "nt":
-            env["BROWSER"] = _runtime["launcher"](scoped or OPEN, executable=True, arguments=[*owner_args, "--login-id", account_id])
+            env["BROWSER"] = _runtime["launcher"](OPEN, executable=True, arguments=[*owner_args, "--login-id", account_id])
         # Set the handler before spawning so SSH/window closure also disposes
         # the ephemeral browser and its cookies.
         def interrupted(_signum, _frame):
@@ -2665,12 +2672,12 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
             return subprocess.call([_runtime["path"](binary), "auth", "login", *([] if os.name == "nt" else ["--claudeai"])], cwd=Path.home(), env=env)
         finally:
             if os.name != "nt":
-                finish = [scoped or OPEN, *owner_args, "--login-id", account_id, "--finish-login"]
+                finish = [OPEN, *owner_args, "--login-id", account_id, "--finish-login"]
                 subprocess.run(finish, env=os.environ, timeout=8, check=False,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if mode == "run":
-        if os.name != "nt" and (owner_args or scoped or sys.platform == "darwin"):
-            env["BROWSER"] = _runtime["launcher"](scoped or OPEN, executable=True, arguments=owner_args, login_config=config_directory(base))
+        if os.name != "nt" and (owner_args or sys.platform == "darwin"):
+            env["BROWSER"] = _runtime["launcher"](OPEN, executable=True, arguments=owner_args, login_config=config_directory(base))
         shared_profile_resources(base)
         if not settings_flags(rest) and not has_status_line(base):
             rest = ["--settings", json.dumps({"statusLine": status_line(_runtime["command_text"](__file__, ["statusline", account_id]))}), *rest]

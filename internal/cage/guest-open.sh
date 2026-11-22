@@ -1,11 +1,10 @@
 #!/bin/sh
 set -eu
 login="${CAGE_CLAUDE_LOGIN:-}"
-route=""
 account=""
 while [ "$#" -ge 3 ]; do
   case "$1" in
-    --login-id|--account-id|--route-id) ;;
+    --login-id|--account-id) ;;
     *) exit 2 ;;
   esac
   case "$2" in ''|*[!a-f0-9]*) exit 2 ;; esac
@@ -13,7 +12,6 @@ while [ "$#" -ge 3 ]; do
   case "$1" in
     --login-id) login="$2";;
     --account-id) account="$2";;
-    --route-id) route="$2";;
   esac
   shift 2
 done
@@ -34,15 +32,11 @@ case "${1:-}" in
     set -- /desktop-focus
     ;;
   http://*|https://*|about:blank)
-    if [ -z "$route$account$login" ] && [ -s "${XDG_RUNTIME_DIR:-/nonexistent}/account-scope" ]; then
-      read -r owner mode _ < "$XDG_RUNTIME_DIR/account-scope"
+    if [ -z "$account$login" ] && [ -s "${XDG_RUNTIME_DIR:-/nonexistent}/account-scope" ]; then
+      read -r owner _ < "$XDG_RUNTIME_DIR/account-scope"
       case "$owner" in ''|*[!a-f0-9]*) exit 2 ;; esac
       [ "${#owner}" = 24 ] || exit 2
       account=$owner
-      if [ "$mode" = node ]; then
-        printf '%s' "$1" | "/usr/local/lib/account-routes/$owner/open" --account-id "$owner" --stdin
-        exit $?
-      fi
     fi
     if [ -n "$login" ]; then
       set -- /login-open "$1" "$login"
@@ -69,6 +63,6 @@ browser_request() {
 printf '%s' "${2:-}" | browser_request --input-type=module -e '
 import {readFileSync} from "node:fs";
 const {token}=JSON.parse(readFileSync("/etc/claude-cage/browser-control.json","utf8"));
-const response=await fetch("http://127.0.0.1:18500"+process.argv[1],{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({url:readFileSync(0,"utf8"),login:process.argv[2],route:process.argv[3] || undefined,account:process.argv[4] || undefined})});
+const response=await fetch("http://127.0.0.1:18500"+process.argv[1],{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify({url:readFileSync(0,"utf8"),login:process.argv[2],account:process.argv[3] || undefined})});
 if(!response.ok)process.exit(1);
-' "$1" "${3:-}" "$route" "$account"
+' "$1" "${3:-}" "$account"

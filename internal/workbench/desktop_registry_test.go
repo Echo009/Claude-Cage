@@ -45,22 +45,17 @@ func TestDesktopObservedIdentityOwnsExactlyOneInstance(t *testing.T) {
 	}
 }
 
-func TestDesktopSharedDefaultAndDedicatedScopeRebinding(t *testing.T) {
-	account := claudeAccount{ID: strings.Repeat("a", 24), Source: "managed", Status: "ready", Email: "a@example.org", Organization: "d925ea0c-a17e-42da-88ae-eec3311313d2", ProxyNodeID: strings.Repeat("b", 24)}
+func TestDesktopSharedScopeBindingPreservesPendingInstance(t *testing.T) {
+	account := claudeAccount{ID: strings.Repeat("a", 24), Source: "managed", Status: "ready", Email: "a@example.org", Organization: "d925ea0c-a17e-42da-88ae-eec3311313d2"}
 	login := claudeGuestSnapshot{LoggedIn: true, Email: account.Email, Organization: account.Organization}
-	for _, id := range []string{"default", strings.Repeat("f", 24)} {
-		list := claudeAccountList{Accounts: []claudeAccount{account}}
-		if id != "default" {
-			list.PendingDesktop = id
-		}
-		_, dest, restart := list.bindDesktop(id, login)
-		if !restart || dest != id || list.Accounts[0].DesktopInstanceID != id {
-			t.Fatal("dedicated node must apply to the bound physical instance", list)
-		}
-		_, _, restart = list.bindDesktop(id, login)
-		if restart {
-			t.Fatal("restarted a confirmed unchanged identity")
-		}
+	pending := strings.Repeat("f", 24)
+	list := claudeAccountList{Accounts: []claudeAccount{account}, PendingDesktop: pending}
+	changed, dest, restart := list.bindDesktop(pending, login)
+	if !changed || restart || dest != pending || list.Accounts[0].DesktopInstanceID != pending {
+		t.Fatal("shared environment exit should keep the bound pending Desktop running", list)
+	}
+	if changed, _, restart = list.bindDesktop(pending, login); changed || restart {
+		t.Fatal("restarted a confirmed unchanged identity")
 	}
 }
 
@@ -109,7 +104,6 @@ func TestDesktopRenameAndDeletePreserveAccountState(t *testing.T) {
 	account := claudeAccount{
 		ID: strings.Repeat("a", 24), Source: "managed", Number: 4, Label: "工作账号",
 		Status: "ready", Enabled: true, Email: "work@example.org", Organization: "4491e880-4322-4cf7-8c34-c3ea9fc835e9",
-		ProxyNodeID: strings.Repeat("c", 24),
 	}
 	list := claudeAccountList{Accounts: []claudeAccount{account}}
 	pending, err := list.createDesktop("")
@@ -161,7 +155,7 @@ func TestDesktopRenameAndDeletePreserveAccountState(t *testing.T) {
 	if list.Accounts[0].DesktopInstanceID != "" || list.Accounts[0].DesktopStatus != "" {
 		t.Fatalf("desktop binding not cleared: %+v", list.Accounts[0])
 	}
-	if list.Accounts[0].Label != "工作账号" || list.Accounts[0].Status != "ready" || !list.Accounts[0].Enabled || list.Accounts[0].ProxyNodeID != account.ProxyNodeID {
+	if list.Accounts[0].Label != "工作账号" || list.Accounts[0].Status != "ready" || !list.Accounts[0].Enabled {
 		t.Fatalf("deleting desktop mutated account data: %+v", list.Accounts[0])
 	}
 	if list.DesktopLabels[pending.ID] != "" || len(list.DesktopRedirects) != 0 {

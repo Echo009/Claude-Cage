@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -42,28 +41,8 @@ func (s *Server) verifiedCodeAccount(ctx context.Context, guest, routeID string)
 	return s.archiveCodeReading(ctx, &list, guest, reading)
 }
 
-func (s *Server) probeCodeLogin(ctx context.Context, guest, routeID string) (claudeGuestSnapshot, error) {
-	if routeID == "" || s.claudeAccounts.probe != nil {
-		return s.probeClaude(ctx, guest)
-	}
-	var reading claudeGuestSnapshot
-	a, err := s.accountForRoute(routeID)
-	if err != nil {
-		return reading, err
-	}
-	if a.ProxyNodeID == "" {
-		return s.probeClaude(ctx, guest)
-	}
-	cmd, err := s.routeSelected(ctx, a, claudeSnapshotCommand(guest))
-	if err != nil {
-		return reading, err
-	}
-	data, err := s.guest(ctx, cmd)
-	if err != nil {
-		return reading, err
-	}
-	err = json.Unmarshal(data, &reading)
-	return reading, err
+func (s *Server) probeCodeLogin(ctx context.Context, guest, _ string) (claudeGuestSnapshot, error) {
+	return s.probeClaude(ctx, guest)
 }
 
 // Caller holds the account lock. Use the canonical registry ID for labels
@@ -127,10 +106,7 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 		list.undismissDefault(subject)
 	}
 	if list.PendingLogin == guest {
-		if dest.ProxyNodeID == "" {
-			dest.ProxyNodeID = list.PendingProxyNode
-		}
-		list.PendingLogin, list.PendingProxyNode = "", ""
+		list.PendingLogin = ""
 	}
 	if ctx.Err() != nil {
 		return empty, ctx.Err()

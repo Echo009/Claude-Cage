@@ -26,12 +26,11 @@ var (
 )
 
 type terminalRequest struct {
-	BackgroundLogin bool    `json:"background_login,omitempty"`
-	LoginProxyNode  *string `json:"login_proxy_node,omitempty"`
-	Workspace       string  `json:"workspace"`
-	Kind            string  `json:"kind"`
-	ClaudeAccountID string  `json:"claude_account_id"`
-	AutoHandoff     *bool   `json:"auto_handoff,omitempty"`
+	BackgroundLogin bool   `json:"background_login,omitempty"`
+	Workspace       string `json:"workspace"`
+	Kind            string `json:"kind"`
+	ClaudeAccountID string `json:"claude_account_id"`
+	AutoHandoff     *bool  `json:"auto_handoff,omitempty"`
 	loginDraft      *claudeSelection
 	afterLogin      *terminalSession
 	sharedID        string
@@ -326,7 +325,7 @@ func (s *Server) createTerminal(input terminalRequest) (*terminalSession, error)
 			return s.startCodeLogin(input, "")
 		}
 		if validClaudeID(input.ClaudeAccountID) {
-			a, err := s.accountForRoute(input.ClaudeAccountID)
+			a, err := s.claudeLoginAccount(input.ClaudeAccountID)
 			if err != nil {
 				return nil, err
 			}
@@ -340,9 +339,6 @@ func (s *Server) createTerminal(input terminalRequest) (*terminalSession, error)
 
 // Caller holds the environment operation lock through PTY publication.
 func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, error) {
-	if input.LoginProxyNode != nil && (input.Kind != "claude-login" || input.ClaudeAccountID != "" || *input.LoginProxyNode != "" && !s.accountDesktopsSupported()) {
-		return nil, errors.New("仅可为新增的 Linux 账号选择代理节点")
-	}
 	var sharedRecord *mobileRecord
 	if input.sharedID != "" {
 		s.mobileCLI.mu.Lock()
@@ -433,11 +429,6 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 		if err != nil {
 			return nil, err
 		}
-		if input.LoginProxyNode != nil {
-			if err = s.setLoginDraftNode(selection.ID, *input.LoginProxyNode); err != nil {
-				return nil, err
-			}
-		}
 		if selection.ID != "" || input.loginDraft != nil {
 			if componentUpdate {
 				return nil, errGuestUpdateRequired
@@ -483,7 +474,7 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 		}
 	}
 	if selection.ID != "" {
-		script, err = s.routeAccountCommand(s.lifetimeContext(), selection.ID, script)
+		script, err = s.withClaudeLoginOwner(selection.ID, script)
 		if err != nil {
 			return nil, err
 		}
@@ -555,22 +546,10 @@ func (s *Server) readClaudeGuestReport(ctx context.Context, id, command string) 
 	return s.readClaudeReportForSubject(ctx, id, "", command)
 }
 
-func (s *Server) readClaudeReportForSubject(ctx context.Context, id, subject, command string) (claudeGuestSnapshot, error) {
+func (s *Server) readClaudeReportForSubject(ctx context.Context, id, _, command string) (claudeGuestSnapshot, error) {
 	var snapshot claudeGuestSnapshot
 	if !validClaudeGuestID(id) {
 		return snapshot, errors.New("Claude 账号 ID 无效")
-	}
-	a, err := s.boundGuestAccount(id, subject)
-	if err != nil {
-		return snapshot, err
-	}
-	if a != nil {
-		if id == "default" && subject == "" {
-			// Discover the mutable default identity locally before sending traffic.
-			command = wrapAccountNamespace("unshare -nm", command)
-		} else if command, err = s.routeSelected(ctx, *a, command); err != nil {
-			return snapshot, err
-		}
 	}
 	data, err := s.guest(ctx, command)
 	if err != nil || json.Unmarshal(data, &snapshot) != nil {

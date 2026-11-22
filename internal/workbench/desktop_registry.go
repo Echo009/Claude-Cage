@@ -66,7 +66,7 @@ func (list *claudeAccountList) desktopOwner(id string) *claudeAccount {
 func (list *claudeAccountList) desktopEntry(id string) desktopEntry {
 	var entry desktopEntry
 	if a := list.desktopOwner(id); a != nil {
-		entry = desktopEntry{ID: id, AccountID: a.ID, Number: a.Number, Label: a.Label, Dedicated: a.DesktopDedicatedNetwork || a.ProxyNodeID != ""}
+		entry = desktopEntry{ID: id, AccountID: a.ID, Number: a.Number, Label: a.Label}
 	} else {
 		label := "待登录 Desktop"
 		if id == "default" {
@@ -351,7 +351,7 @@ func (list *claudeAccountList) bindDesktop(id string, observation claudeGuestSna
 	target.DesktopInstanceID = id
 	target.DesktopStatus = "ready"
 	// The default Desktop needs a new process to read the existing Code profile.
-	return true, id, owner != nil || target.ProxyNodeID != "" || existingCodeProfile
+	return true, id, owner != nil || existingCodeProfile
 }
 
 func (s *Server) inspectDesktops(ctx context.Context) (map[string]desktopObservation, error) {
@@ -496,7 +496,7 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 		add("default")
 	}
 	for _, a := range list.Accounts {
-		e := desktopEntry{ID: a.ID, AccountID: a.ID, Number: a.Number, Label: a.Label, Dedicated: a.DesktopDedicatedNetwork || a.ProxyNodeID != "", Running: observed[a.DesktopInstanceID].Running}
+		e := desktopEntry{ID: a.ID, AccountID: a.ID, Number: a.Number, Label: a.Label, Running: observed[a.DesktopInstanceID].Running}
 		accounts = append(accounts, e)
 		if a.DesktopInstanceID != "" && a.DesktopInstanceID != "default" {
 			add(a.DesktopInstanceID)
@@ -508,9 +508,9 @@ func (s *Server) desktopCatalog(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{"supported": supported, "accounts": accounts, "instances": instances, "redirects": list.DesktopRedirects})
 }
 
-// The legacy window retains its original HOME, keyring and Desktop data. Add
-// the assigned network to that same service when it is next launched.
-func (s *Server) defaultDesktopScope(ctx context.Context) (string, error) {
+// The legacy window retains its original HOME, keyring and Desktop data.
+// Share the environment exit and pass only the bound account scope.
+func (s *Server) defaultDesktopScope(_ context.Context) (string, error) {
 	m := &s.claudeAccounts
 	m.mu.Lock()
 	list, err := s.loadClaudeAccounts()
@@ -528,16 +528,7 @@ func (s *Server) defaultDesktopScope(ctx context.Context) (string, error) {
 	if account == nil {
 		return "sudo rm -f -- " + override + " " + marker + "\n", nil
 	}
-	mode := "shared"
 	config := "[Service]\nBindReadOnlyPaths=" + marker + ":/run/cage-desktop/account-scope\n"
-	if account.ProxyNodeID != "" {
-		if err := s.ensureAccountNetwork(ctx, account.ID, account.ProxyNodeID); err != nil {
-			return "", err
-		}
-		mode = "node"
-		ns := "net-" + account.ID
-		config += "NetworkNamespacePath=/run/netns/" + ns + "\nBindReadOnlyPaths=/etc/netns/" + ns + "/resolv.conf:/etc/resolv.conf /etc/netns/" + ns + "/nsswitch.conf:/etc/nsswitch.conf\nInaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/dbus/system_bus_socket -/run/nscd/socket\n"
-	}
 	subject := claudeIdentityHash(account.Email, account.Organization)
-	return "sudo install -d -m 0755 " + directory + "\nprintf '%s\\n' " + shellescape.Quote(account.ID+" "+mode+" "+account.guestID()+" "+subject) + " | sudo tee " + marker + " >/dev/null\nprintf %s " + shellescape.Quote(config) + " | sudo tee " + override + " >/dev/null\n", nil
+	return "sudo install -d -m 0755 " + directory + "\nprintf '%s\\n' " + shellescape.Quote(account.ID+" shared "+account.guestID()+" "+subject) + " | sudo tee " + marker + " >/dev/null\nprintf %s " + shellescape.Quote(config) + " | sudo tee " + override + " >/dev/null\n", nil
 }

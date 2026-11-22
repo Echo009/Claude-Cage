@@ -39,7 +39,7 @@ try {
 } catch {}
 function rememberSelection() {
   const tab = targets.get(activeId);
-  if (tab && !tab.login && !tab.incognito && !tab.routeScoped)
+  if (tab && !tab.login && !tab.incognito)
     try {
       writeFileSync(selectionFile, JSON.stringify({ url: tab.url }), {
         mode: 0o600,
@@ -914,14 +914,13 @@ const server = http.createServer(async (req, res) => {
         try { return await vault.request(input); }
         catch (error) { return { vaultError: error.message }; }
       }
-      if (req.url === "/login-open" || (req.url === "/new" && (input.route || isClaudeSignIn(input.url)))) {
-        const external = req.url === "/new" && !isClaudeSignIn(input.url);
-        const privateLogin = !external && !existsSync("/etc/claude-cage/login-browser-mode");
+      if (req.url === "/login-open" || (req.url === "/new" && isClaudeSignIn(input.url))) {
+        const privateLogin = !existsSync("/etc/claude-cage/login-browser-mode");
         return loginBrowser.open(input.login || randomUUID(), input.url, async tab => {
           targets.set(tab.targetId, loginBrowser.tab(tab));
           await activate(tab.targetId, true);
           return session(tab.targetId);
-        }, { private: privateLogin, route: input.route, account: input.account, external });
+        }, { private: privateLogin, account: input.account });
       }
       if (req.url === "/login-finish") {
         await loginBrowser.finish(input.login);

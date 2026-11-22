@@ -132,14 +132,24 @@ func (s *Server) refreshClaudeUsage(ctx context.Context, input claudeAccountInpu
 	m := &s.claudeAccounts
 	m.mu.Lock()
 	list, err := s.loadClaudeAccounts()
-	m.mu.Unlock()
 	if err != nil {
+		m.mu.Unlock()
 		return err
 	}
 	a := list.find(input.ID)
 	if a == nil {
+		m.mu.Unlock()
 		return errors.New("未找到要检查的账号")
 	}
+	if a.CodeUnlinked {
+		a.Status = "signed_out"
+		a.UsageStatus = "signed_out"
+		a.UsageCheckedAt = time.Now().Unix()
+		err = s.saveClaudeAccounts(list)
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Unlock()
 	if a.Email == "" {
 		if err = s.refreshClaudeAccount(ctx, input.ID); err != nil {
 			return err
@@ -251,6 +261,11 @@ func (s *Server) checkClaudeUsage(parent context.Context, target claudeUsageTarg
 	switch {
 	case probeErr != nil || status == "error":
 		status = "error"
+	case status == "signed_out":
+		owner.Status = "signed_out"
+		if target.guest == "default" {
+			m.defaultChecked = time.Time{}
+		}
 	case status == "identity_changed" || reading.subject() != target.subject:
 		status = "identity_changed"
 		owner.Status = "changed"
@@ -263,7 +278,7 @@ func (s *Server) checkClaudeUsage(parent context.Context, target claudeUsageTarg
 	default:
 		status = "error"
 	}
-	if status != "error" && status != "identity_changed" {
+	if status != "error" && status != "identity_changed" && status != "signed_out" {
 		owner.Status = "ready"
 		if reading.Plan != "" {
 			owner.Plan = reading.Plan

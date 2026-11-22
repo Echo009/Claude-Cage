@@ -74,7 +74,7 @@ func (s *Server) mobileRunner(prefix []string, accountID string) cliconversation
 		argv = append(argv, mobileIdentityCommand(prefix, args)...)
 		command := "exec " + shellescape.QuoteCommand(argv)
 		if accountID != "" {
-			command, err = s.routeAccountCommand(ctx, accountID, command)
+			command, err = s.withClaudeLoginOwner(accountID, command)
 			if err != nil {
 				return nil, err
 			}

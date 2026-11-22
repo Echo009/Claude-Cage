@@ -685,6 +685,9 @@ def log(text):
     with (home / 'calls').open('a') as output: output.write(text + '\\n')
 if args[-2:] == ['auth','status']:
     log('auth')
+    if (home / 'signed-out').exists():
+        print(json.dumps({'loggedIn':False,'configDirectory':os.environ.get('CLAUDE_CONFIG_DIR',str(home/'.claude'))}))
+        sys.exit(1)
     email = os.environ['TEST_EMAIL']
     if (home / 'swapped').exists():
         email = 'b@example.test'
@@ -762,6 +765,13 @@ else:
         calls = self.home / "calls"
         calls.write_text("")
         self.assertEqual(query([weekly])["usage_status"], "identity_changed")
+        self.assertEqual(calls.read_text().splitlines(), ["auth"])
+        (self.home / "signed-out").touch()
+        calls.write_text("")
+        signed_out = query([weekly])
+        self.assertEqual(signed_out["usage_status"], "signed_out")
+        self.assertEqual(signed_out["logged_in"], False)
+        self.assertNotIn("quota", signed_out)
         self.assertEqual(calls.read_text().splitlines(), ["auth"])
 
     def test_legacy_control_windows_and_row_fallback(self):

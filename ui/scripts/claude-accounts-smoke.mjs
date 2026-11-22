@@ -275,10 +275,9 @@ try {
   await openAccounts();
   assert.equal(await page.getByRole("textbox", { name: "账号名称" }).count(), 0);
   await page.getByRole("button", { name: "添加账号", exact: true }).click();
-  await page.getByRole("button", {name: "开始授权"}).click();
   await page.getByText("正在等待 Claude 授权…").waitFor();
   assert.equal(await page.getByRole("tab", {name:/新账号登录/}).count(), 0);
-  assert.deepEqual(starts[1], { kind: "claude-login", background_login: true, login_proxy_node: "" });
+  assert.deepEqual(starts[1], { kind: "claude-login", background_login: true });
   assert.equal(profiles.length, 0, "opening a login terminal must not create a pool account");
   state.terminals[1].closed = true;
   const email = "example@test.invalid";
@@ -424,6 +423,15 @@ try {
   assert.deepEqual(starts.at(-1), { kind: "claude-login", claude_account_id: "one", background_login:true });
   state.terminals.at(-1).closed = true;
   await page.getByText("正在等待 Claude 授权…").waitFor({state:"hidden"});
+  profiles.push({ number: 5, id: "desktop-only", label: "桌面端", status: "signed_out", code_unlinked: true,
+    desktop_instance_id: "default", desktop_status: "ready", email: "desk@example.test", enabled: false, source: "managed" });
+  await back();
+  await openAccounts();
+  const desktopCard = profileCard("桌面端");
+  await desktopCard.getByText("授权 Code 后可查询额度").waitFor();
+  await desktopCard.getByText("5h / 7d 额度查询与自动分配仅用于 Claude Code；授权 Code 后即可读取额度并参与调度。").waitFor();
+  assert.equal(await desktopCard.getByText("请用原账号重新登录。").count(), 0);
+  profiles.pop();
   await back();
   assert.ok(!state.requests.some((r) => r.path.startsWith("/claude-desktop") && r.method === "POST"));
   await checkUsagePanel();

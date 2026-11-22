@@ -25,7 +25,6 @@ type desktopEntry struct {
 	Number     uint32 `json:"number"`
 	Label      string `json:"label"`
 	Running    bool   `json:"running"`
-	Dedicated  bool   `json:"dedicated"`
 }
 
 func (s *Server) accountDesktopsSupported() bool {
@@ -133,15 +132,6 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 	var key []byte
 	if action == "start" {
 		scope = "shared"
-		if account.DesktopDedicatedNetwork {
-			scope = "dedicated"
-		}
-		if account.ProxyNodeID != "" {
-			if err = s.ensureAccountNetwork(parent, account.ID, account.ProxyNodeID); err != nil {
-				return err
-			}
-			scope = "node-" + account.ID
-		}
 		key, err = s.account.desktopKey()
 		if err != nil {
 			return err
@@ -160,16 +150,12 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 	command := fmt.Sprintf("exec /bin/bash -c %s -- %s %s %s", shellescape.Quote(linuxAccountDesktop), instance, code, scope)
 	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
 	cmd.Stdin = bytes.NewReader(key)
-	output, err := cmd.CombinedOutput()
+	_, err = cmd.CombinedOutput()
 	if err != nil {
 		if action == "delete" {
 			return errors.New("无法清理客机内的 Desktop 实例数据，暂未删除记录，请重试")
 		}
-		msg := "Desktop 操作失败，请确认已安装 Claude Desktop 并检查客机服务"
-		if bytes.Contains(output, []byte("专属网络尚未就绪")) {
-			msg = "此账号的专属网络尚未就绪"
-		}
-		return errors.New(msg)
+		return errors.New("Desktop 操作失败，请确认已安装 Claude Desktop 并检查客机服务")
 	}
 	if action == "start" {
 		s.watchDesktopLogins()

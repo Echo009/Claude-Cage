@@ -551,11 +551,11 @@ function App() {
       claudeProfiles.load();
     }
   };
-  const authorizeAccount = async (id, proxyNode) => {
+  const authorizeAccount = async (id) => {
     browserDismissed.current = false;
     const result = await api("/terminals", {
       kind: "claude-login", background_login: true,
-      ...(id ? { claude_account_id: id } : { login_proxy_node: proxyNode || "" }),
+      ...(id ? { claude_account_id: id } : {}),
     });
     accountLogin.current = result.id;
     setEnrollmentID(result.id);
@@ -1736,7 +1736,7 @@ function App() {
                   }}
                   onConfirm={confirm} onInstall={async () => {
                     await action("/tailscale/install", {});
-                  }} /> : <ClaudeAccountsPanel proxySources={proxy?.sources || []} desktopNetwork={status.account_desktops_supported} store={claudeProfiles} tabs={tabs} onConfirm={confirm}
+                  }} /> : <ClaudeAccountsPanel store={claudeProfiles} tabs={tabs} onConfirm={confirm}
                   running={status.vm_running} environmentBusy={busy || storageRecovery}
                   login={authorizeAccount} enrollmentID={enrollmentID} cancelLogin={() => api("/terminals/"+enrollmentID, undefined, "DELETE")} />}
               </div>

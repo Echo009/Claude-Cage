@@ -16,7 +16,7 @@ import threading
 
 _KEYS = ("CAGE_CLI_STATE_ROOT", "CAGE_CLI_ACCOUNT_ROOT", "CAGE_CLI_SHARED_ROOT",
          "CAGE_CLI_ACCOUNT_HELPER", "CAGE_CLI_BINARY", "CAGE_CLAUDE_SUBJECT", "CAGE_REMOTE_APP_CONTAINER",
-         "CAGE_LOGIN_OWNER", "CAGE_ACCOUNT_BROWSER")
+         "CAGE_LOGIN_OWNER")
 
 _context = {**os.environ, **globals().get("_controller_context", {})}
 _remote_windows = os.name == "nt" and _context.get("CAGE_REMOTE_APP_CONTAINER") == "1"

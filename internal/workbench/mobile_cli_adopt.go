@@ -51,7 +51,7 @@ func (s *Server) promoteMobileConversation(ctx context.Context, id string) error
 		command := "exec /bin/bash -c " + shellescape.Quote("exec 3>&1 1>&2; exec /bin/bash -lc "+shellescape.Quote(body))
 		check, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
-		command, err = s.routeAccountCommand(check, selection.ID, command)
+		command, err = s.withClaudeLoginOwner(selection.ID, command)
 		if err != nil {
 			return err
 		}

@@ -1,5 +1,3 @@
-import net from "node:net";
-
 const official = new Set(["claude.ai", "claude.com", "console.anthropic.com", "platform.claude.com", "platform.anthropic.com"]);
 export function isClaudeSignIn(address, explicitLogin = false) {
   let url;
@@ -16,30 +14,6 @@ export function isClaudeSignIn(address, explicitLogin = false) {
     return callback.protocol === "https:" && !callback.username && !callback.password &&
       !callback.port && official.has(callback.hostname);
   } catch { return false; }
-}
-
-// Chrome accepts TCP proxy URLs. The only upstream of this loopback listener
-// is the selected account's Unix socket; the relay resolves every name there.
-async function accountProxy(route) {
-  if (!/^[a-f0-9]{24}$/.test(route)) throw new Error("账号出口无效");
-  const sockets = new Set();
-  const server = net.createServer(client => {
-    const remote = net.connect({ path: `/run/account-routes/${route}/browser.sock` });
-    for (const [socket, peer] of [[client, remote], [remote, client]]) {
-      sockets.add(socket);
-      socket.on("error", () => socket.destroy());
-      socket.on("close", () => { sockets.delete(socket); peer.destroy(); });
-    }
-    client.pipe(remote).pipe(client);
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  return {
-    options: { proxyServer: "socks5://127.0.0.1:" + server.address().port, proxyBypassList: "<-loopback>" },
-    close() { server.close(); for (const socket of sockets) socket.destroy(); },
-  };
 }
 
 // A login controls only its own targets. Even in a regular profile, redirects
@@ -61,7 +35,6 @@ export class LoginBrowser {
       this.targets.set(raw.targetId, entry);
       entry.targets.add(raw.targetId);
     }
-    if (entry?.external) return { ...raw, routeScoped: true };
     let origin = "about:blank";
     try {
       const url = new URL(raw.url);
@@ -70,41 +43,37 @@ export class LoginBrowser {
     return { ...raw, login: true, incognito: entry?.private ?? previous?.incognito, url: origin, title: "账号授权" };
   }
 
-  async open(login, address, activate, { private: privateLogin = true, route, account, external = false } = {}) {
+  async open(login, address, activate, { private: privateLogin = true, account } = {}) {
     if (typeof login !== "string" || !/^[a-f0-9-]{16,64}$/.test(login)) throw new Error("登录任务无效");
     const url = new URL(address);
     if (url.protocol !== "https:" || url.username || url.password || url.port ||
-        !(external && route || official.has(url.hostname) || isClaudeSignIn(address, true))) throw new Error("仅可打开官方登录地址");
+        !(official.has(url.hostname) || isClaudeSignIn(address, true))) throw new Error("仅可打开官方登录地址");
     await this.finish(login);
-    // Reuse the regular browser for the default route. A bound account can
-    // restore only the selected account's cookies.
-    const key = account || route;
+    // Reuse the regular browser unless an account restores its own cookies.
+    const key = account || "";
     if (key && !/^[a-f0-9]{24}$/.test(key)) throw new Error("授权账号无效");
-    const profileKey = key ? (route || "shared") + ":" + key : "";
+    const profileKey = key ? "shared:" + key : "";
     let profile = !privateLogin && profileKey ? this.accountProfiles.get(profileKey) : undefined;
     if (!profile && (privateLogin || profileKey)) {
-      const proxy = route ? await accountProxy(route) : undefined;
       try {
-        const { browserContextId } = await this.cdp("Target.createBrowserContext", { disposeOnDetach: true, ...proxy?.options });
-        profile = { browserContextId, proxy, users: 0 };
+        const { browserContextId } = await this.cdp("Target.createBrowserContext", { disposeOnDetach: true });
+        profile = { browserContextId, users: 0 };
         if (!privateLogin && key) {
           const cookies = await this.cookies.load(key);
           if (cookies.length) await this.cdp("Storage.setCookies", { browserContextId, cookies });
         }
       } catch (e) {
         if (profile) await this.cdp("Target.disposeBrowserContext", {browserContextId: profile.browserContextId}).catch(() => {});
-        proxy?.close(); throw e;
+        throw e;
       }
       if (!privateLogin && profileKey) this.accountProfiles.set(profileKey, profile);
     }
     if (profile) profile.users++;
-    const entry = { login, key, profileKey, external, private: privateLogin, profile, targets: new Set() };
+    const entry = { login, key, profileKey, private: privateLogin, profile, targets: new Set() };
     this.logins.set(login, entry);
     if (privateLogin) this.contexts.set(profile.browserContextId, entry);
-    if (!external) {
-      entry.expiry = setTimeout(() => this.finish(login).catch(() => {}), 15 * 60_000);
-      entry.expiry.unref();
-    }
+    entry.expiry = setTimeout(() => this.finish(login).catch(() => {}), 15 * 60_000);
+    entry.expiry.unref();
     try {
       const context = profile ? { browserContextId: profile.browserContextId } : {};
       const { targetId } = await this.cdp("Target.createTarget", { ...context, url: "about:blank", newWindow: true });
@@ -155,8 +124,7 @@ export class LoginBrowser {
       }
     } finally {
       if (dispose) {
-        try { await this.cdp("Target.disposeBrowserContext", {browserContextId:profile.browserContextId}); }
-        finally { profile.proxy?.close(); }
+        await this.cdp("Target.disposeBrowserContext", {browserContextId:profile.browserContextId});
       } else await Promise.all([...entry.targets].map(targetId=>this.cdp("Target.closeTarget", {targetId}).catch(()=>{})));
     }
   }

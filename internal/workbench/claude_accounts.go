@@ -21,27 +21,25 @@ import (
 // A profile ID selects a guest CLI configuration directory. Only public status
 // fields enter this registry; the official CLI owns authentication in the VM.
 type claudeAccount struct {
-	DesktopInstanceID       string       `json:"desktop_instance_id,omitempty"`
-	DesktopStatus           string       `json:"desktop_status,omitempty"`
-	CodeUnlinked            bool         `json:"code_unlinked,omitempty"`
-	ProxyNodeID             string       `json:"proxy_node_id,omitempty"`
-	DesktopDedicatedNetwork bool         `json:"desktop_dedicated_network,omitempty"`
-	Number                  uint32       `json:"number"`
-	ID                      string       `json:"id"`
-	Label                   string       `json:"label"`
-	Source                  string       `json:"source"`
-	ProfileID               string       `json:"profile_id,omitempty"`
-	Enabled                 bool         `json:"enabled"`
-	Status                  string       `json:"status"`
-	Email                   string       `json:"email,omitempty"`
-	Organization            string       `json:"organization,omitempty"`
-	Plan                    string       `json:"plan,omitempty"`
-	HandoffGroup            string       `json:"handoff_group,omitempty"`
-	Quota                   *claudeQuota `json:"quota,omitempty"`
-	CheckedAt               int64        `json:"checked_at,omitempty"`
-	UsageStatus             string       `json:"usage_status,omitempty"`
-	UsageCheckedAt          int64        `json:"usage_checked_at,omitempty"`
-	UsageChecking           bool         `json:"usage_checking,omitempty"`
+	DesktopInstanceID string       `json:"desktop_instance_id,omitempty"`
+	DesktopStatus     string       `json:"desktop_status,omitempty"`
+	CodeUnlinked      bool         `json:"code_unlinked,omitempty"`
+	Number            uint32       `json:"number"`
+	ID                string       `json:"id"`
+	Label             string       `json:"label"`
+	Source            string       `json:"source"`
+	ProfileID         string       `json:"profile_id,omitempty"`
+	Enabled           bool         `json:"enabled"`
+	Status            string       `json:"status"`
+	Email             string       `json:"email,omitempty"`
+	Organization      string       `json:"organization,omitempty"`
+	Plan              string       `json:"plan,omitempty"`
+	HandoffGroup      string       `json:"handoff_group,omitempty"`
+	Quota             *claudeQuota `json:"quota,omitempty"`
+	CheckedAt         int64        `json:"checked_at,omitempty"`
+	UsageStatus       string       `json:"usage_status,omitempty"`
+	UsageCheckedAt    int64        `json:"usage_checked_at,omitempty"`
+	UsageChecking     bool         `json:"usage_checking,omitempty"`
 }
 
 type claudeQuota struct {
@@ -71,7 +69,6 @@ type claudeAccountList struct {
 	DesktopRedirects  map[string]string `json:"desktop_redirects,omitempty"`
 	DesktopLabels     map[string]string `json:"desktop_labels,omitempty"`
 	DismissedDefaults []string          `json:"dismissed_defaults,omitempty"`
-	PendingProxyNode  string            `json:"pending_proxy_node,omitempty"`
 	LastNumber        uint32            `json:"last_number,omitempty"`
 	Accounts          []claudeAccount   `json:"accounts"`
 	PendingLogin      string            `json:"pending_login,omitempty"`
@@ -171,7 +168,13 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 		if a.Source == "" {
 			a.Source = "managed"
 		}
-		if a.ProxyNodeID != "" && !validClaudeID(a.ProxyNodeID) || !validClaudeID(a.ID) || ids[a.ID] || a.Source != "managed" && a.Source != "default" || a.Source == "default" && (a.Email == "" || a.ProfileID != "") || a.ProfileID != "" && !validClaudeID(a.ProfileID) || len(a.HandoffGroup) > 64 {
+		if a.CodeUnlinked && a.Status == "changed" {
+			a.Status = "signed_out"
+			if a.UsageStatus == "identity_changed" {
+				a.UsageStatus = "signed_out"
+			}
+		}
+		if !validClaudeID(a.ID) || ids[a.ID] || a.Source != "managed" && a.Source != "default" || a.Source == "default" && (a.Email == "" || a.ProfileID != "") || a.ProfileID != "" && !validClaudeID(a.ProfileID) || len(a.HandoffGroup) > 64 {
 			return list, errors.New("Claude 账号文件含无效或重复的记录，请从备份恢复")
 		}
 		ids[a.ID] = true
@@ -274,12 +277,6 @@ func (list *claudeAccountList) change(input claudeAccountInput) error {
 			return errors.New("备注最多 64 个字符，不能含控制字符")
 		}
 		a.Label = label
-	}
-	if input.DesktopDedicatedNetwork != nil {
-		if input.ProxyNodeID != nil || a.ProxyNodeID != "" {
-			return errors.New("请从账号出口选择代理节点或跟随环境出口")
-		}
-		a.DesktopDedicatedNetwork = *input.DesktopDedicatedNetwork
 	}
 	if input.Enabled != nil {
 		a.Enabled = *input.Enabled
@@ -648,4 +645,35 @@ func (s *Server) noteClaudeSelection(id, workspace string) {
 	if len(m.recent) > 64 {
 		delete(m.recent, oldest)
 	}
+}
+
+func (s *Server) claudeLoginAccount(id string) (claudeAccount, error) {
+	if id == "" {
+		return claudeAccount{}, nil
+	}
+	s.claudeAccounts.mu.Lock()
+	defer s.claudeAccounts.mu.Unlock()
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		return claudeAccount{}, err
+	}
+	a := list.find(id)
+	if a == nil {
+		if list.PendingLogin != id {
+			return claudeAccount{}, errors.New("账号记录已变化，请重新选择账号")
+		}
+		return claudeAccount{ID: id}, nil
+	}
+	return *a, nil
+}
+
+func (s *Server) withClaudeLoginOwner(id, command string) (string, error) {
+	a, err := s.claudeLoginAccount(id)
+	if err != nil {
+		return "", err
+	}
+	if a.Source != "" {
+		command = "export CAGE_LOGIN_OWNER=" + a.ID + "; " + command
+	}
+	return command, nil
 }

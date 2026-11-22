@@ -357,3 +357,52 @@ func TestClaudeUsageFailedBatchOnlyRetriesOnOpeningAfterDebounce(t *testing.T) {
 		t.Fatal("did not retry on the next real panel open")
 	}
 }
+
+func TestClaudeUsageRefreshDistinguishesSignedOutAndCodeUnlinkedFromChanged(t *testing.T) {
+	s, list := usageServer(t, 1)
+	unlinkedID := fmt.Sprintf("%024x", 2)
+	list.Accounts = append(list.Accounts, claudeAccount{
+		ID:                unlinkedID,
+		Source:            "managed",
+		Status:            "signed_out",
+		CodeUnlinked:      true,
+		DesktopInstanceID: "default",
+		DesktopStatus:     "ready",
+		Email:             "desktop-only@example.org",
+		Organization:      "4e3afbdf-2c9d-42ca-b87d-ebced8fcc539",
+	})
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	s.claudeAccounts.usageProbe = func(_ context.Context, id, _ string) (claudeGuestSnapshot, error) {
+		calls.Add(1)
+		if id == unlinkedID {
+			t.Error("refresh must not invoke guest usage probe for a Code-unlinked Desktop account")
+		}
+		return claudeGuestSnapshot{LoggedIn: false, UsageStatus: "signed_out"}, nil
+	}
+	refresh := func(id string) claudePanel {
+		t.Helper()
+		w := request(s, "POST", "/api/claude-accounts", s.origin, `{"action":"refresh","id":"`+id+`"}`, true)
+		var v claudePanel
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &v) != nil {
+			t.Fatalf("refresh %s: %d %s", id, w.Code, w.Body.String())
+		}
+		return v
+	}
+	v := refresh(unlinkedID)
+	if calls.Load() != 0 {
+		t.Fatalf("expected 0 guest calls for Code-unlinked account, got %d", calls.Load())
+	}
+	if got := v.Accounts[1]; got.Status != "signed_out" || got.UsageStatus != "signed_out" || !got.CodeUnlinked {
+		t.Fatalf("Code-unlinked refresh misclassified account: %+v", got)
+	}
+	v = refresh(list.Accounts[0].ID)
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 guest call for linked account, got %d", calls.Load())
+	}
+	if got := v.Accounts[0]; got.Status != "signed_out" || got.UsageStatus != "signed_out" {
+		t.Fatalf("signed-out Code account was misclassified as changed: %+v", got)
+	}
+}

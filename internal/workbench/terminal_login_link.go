@@ -59,7 +59,7 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	a, err := s.accountForRoute(terminal.accountID())
+	a, err := s.claudeLoginAccount(terminal.accountID())
 	if err != nil {
 		requestError(w, err)
 		return
@@ -77,13 +77,6 @@ func (s *Server) terminalLoginLink(w http.ResponseWriter, r *http.Request) {
 	open := map[string]any{"login": login, "url": input.URL, "private": !reuse}
 	if a.Source != "" {
 		open["account"] = a.ID
-	}
-	if a.ProxyNodeID != "" {
-		if err := s.ensureAccountNetwork(ctx, a.ID, a.ProxyNodeID); err != nil {
-			requestError(w, err)
-			return
-		}
-		open["route"] = a.ID
 	}
 	payload, _ := json.Marshal(open)
 	data, err := s.guestAPI(ctx, token, "POST", "/login-open", payload)

@@ -2711,5 +2711,7 @@
   "删除后会从账号管理、调度和 Desktop 列表中移除此账号。请先关闭该账号的终端与 Desktop；虚拟机内的会话历史和资料会保留。": "Ka dib markii la tirtiro koontadan waxaa laga saari doonaa maamulka koontada, jadwalka iyo liiska Desktop. Fadlan marka hore xidh terminaalada iyo Desktop-ka koontadan; taariikhda kulamada iyo xogta ku jirta mashiinka farsamada waa la hayn doonaa.",
   "删除后会从账号管理与调度中移除此账号。虚拟机内的会话历史和资料会保留。": "Ka dib markii la tirtiro koontadan waxaa laga saari doonaa maamulka koontada iyo jadwalka. Taariikhda kulamada iyo xogta ku jirta mashiinka farsamada waa la hayn doonaa.",
   "丢弃文件": "Tuur faylka",
-  "正在丢弃…": "Waa la tuurayaa…"
+  "正在丢弃…": "Waa la tuurayaa…",
+  "授权 Code 后可查询额度": "Kootada waad hubin kartaa kadib oggolaanshaha Code",
+  "5h / 7d 额度查询与自动分配仅用于 Claude Code；授权 Code 后即可读取额度并参与调度。": "Hubinta kootada 5h / 7d iyo qoondaynta tooska ah waxay khuseeyaan Claude Code oo keliya; oggolow Code si aad u akhrido kootada ugana qaybqaadato jadwalka."
 }

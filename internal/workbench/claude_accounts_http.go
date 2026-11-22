@@ -12,16 +12,14 @@ import (
 var errClaudeAccessLost = errors.New("Cage 已锁定，请先解锁")
 
 type claudeAccountInput struct {
-	ProxyNodeID             *string           `json:"proxy_node_id,omitempty"`
-	DesktopDedicatedNetwork *bool             `json:"desktop_dedicated_network,omitempty"`
-	Action                  string            `json:"action"`
-	Identity                string            `json:"identity"`
-	ID                      string            `json:"id"`
-	Label                   string            `json:"label"`
-	Enabled                 *bool             `json:"enabled"`
-	HandoffGroup            *string           `json:"handoff_group"`
-	Scheduling              *claudeScheduling `json:"scheduling"`
-	Order                   []string          `json:"order"`
+	Action       string            `json:"action"`
+	Identity     string            `json:"identity"`
+	ID           string            `json:"id"`
+	Label        string            `json:"label"`
+	Enabled      *bool             `json:"enabled"`
+	HandoffGroup *string           `json:"handoff_group"`
+	Scheduling   *claudeScheduling `json:"scheduling"`
+	Order        []string          `json:"order"`
 }
 
 func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
@@ -71,33 +69,10 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	case "refresh", "refresh_default":
 		err = s.refreshClaudeUsage(r.Context(), input)
 	case "update", "scheduling":
-		if input.ProxyNodeID != nil {
-			s.op.Lock()
-			defer s.op.Unlock()
-		}
 		m := &s.claudeAccounts
 		m.mu.Lock()
 		list, loadErr := s.loadClaudeAccounts()
 		err = loadErr
-		// Wait for a usage lookup on the previous route, then reload its result.
-		for err == nil && input.ProxyNodeID != nil {
-			a := list.find(input.ID)
-			if a == nil {
-				break
-			}
-			active := m.usageActive[claudeIdentityHash(a.Email, a.Organization)]
-			if active == nil {
-				break
-			}
-			m.mu.Unlock()
-			select {
-			case <-active.done:
-			case <-r.Context().Done():
-				return
-			}
-			m.mu.Lock()
-			list, err = s.loadClaudeAccounts()
-		}
 		if err == nil && input.Action == "scheduling" {
 			if input.Scheduling == nil || !input.Scheduling.valid() {
 				err = errors.New("请选择有效的调度模式和切换授权")
@@ -126,9 +101,6 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 			}
 		} else if err == nil {
 			err = list.change(input)
-			if err == nil && input.ProxyNodeID != nil {
-				err = s.setAccountNode(&list, input)
-			}
 		}
 		if err == nil {
 			err = s.saveClaudeAccounts(list)
@@ -275,11 +247,6 @@ func (s *Server) deleteClaudeAccount(ctx context.Context, id string) (claudeAcco
 		default:
 			return list, errors.New("请先关闭该账号的 Desktop，再删除账号")
 		}
-		if a.ProxyNodeID != "" {
-			if err := s.checkAccountNetworkIdle(checkCtx, a.ID, "无法确认账号进程状态，暂未删除账号", "该账号仍有后台进程，请结束后再删除账号"); err != nil {
-				return list, err
-			}
-		}
 	}
 	removed := *a
 	list.Accounts = slices.DeleteFunc(list.Accounts, func(item claudeAccount) bool { return item.ID == id })
@@ -305,9 +272,6 @@ func (s *Server) deleteClaudeAccount(ctx context.Context, id string) (claudeAcco
 			if pick.id == id {
 				delete(m.recent, project)
 			}
-		}
-		if removed.ProxyNodeID != "" {
-			s.stopAccountNetworkLink(id)
 		}
 	}
 	return list, err
@@ -541,19 +505,19 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 						}
 					}
 				} else {
-					list.Accounts = append(list.Accounts, claudeAccount{ID: id, Source: "managed", Label: reading.email(), ProxyNodeID: list.PendingProxyNode})
+					list.Accounts = append(list.Accounts, claudeAccount{ID: id, Source: "managed", Label: reading.email()})
 					list.undismissDefault(reading.subject())
 					err = list.observe(id, reading, time.Now())
 					notice = "已保存 Claude 账号，可在创建实例时选择"
 				}
-				list.PendingLogin, list.PendingProxyNode = "", ""
+				list.PendingLogin = ""
 			case finished:
 				notice = "本次登录未完成，没有添加账号"
 				// A new attempt may already be entering this guest profile.
 				// Keep its ID unless terminal admission is certainly idle.
 				if s.op.TryLock() {
 					if !s.claudeLoginActive(id) {
-						list.PendingLogin, list.PendingProxyNode = "", ""
+						list.PendingLogin = ""
 					}
 					s.op.Unlock()
 				}

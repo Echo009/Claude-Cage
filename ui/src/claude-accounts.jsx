@@ -114,6 +114,7 @@ const usageLabels = {
   not_applicable: "当前登录不提供订阅额度",
   identity_changed: "登录身份已改变，本次读数已丢弃", offline: "环境离线，无法查询",
   update_required: "需同步环境组件后才能查询", blocked: "暂时无法查询额度",
+  code_unlinked: "授权 Code 后可查询额度",
   signed_out: "登录后可查询额度", local: "已有会话读数", unknown: "尚未查询额度",
 };
 
@@ -134,6 +135,7 @@ function useUsageCheck(profile, environment, perform, change) {
   let state = profile.usage_status || (profile.quota ? "local" : "unknown");
   if (profile.status === "changed" || profile.status === "duplicate") state = "identity_changed";
   if (profile.status === "signed_out" || profile.status === "pending") state = "signed_out";
+  if (profile.code_unlinked && profile.status !== "ready") state = "code_unlinked";
   if (manual?.state === "error" && manual.previousCheck === profile.usage_checked_at && manual.previousStatus === profile.usage_status) state = "error";
   if (profile.usage_checking || manual?.state === "checking") state = "checking";
   if (environment) state = environment;
@@ -184,7 +186,7 @@ function UsageNote({ profile, state }) {
   const now = useContext(QuotaTime);
   const updated = usageUpdatedAt(profile);
   return <small className="claude-quota-age">
-    <span>{usageLabels[state] || tr("暂无额度信息")}</span>
+    <span>{usageLabels[state] ? tr(usageLabels[state]) : tr("暂无额度信息")}</span>
     {updated > 0 && <span>{tr("最近更新") + " "}<time dateTime={new Date(updated * 1000).toISOString()} title={timeLabel(updated)}>
       {relativeTimeLabel(updated, now)}</time></span>}
   </small>;
@@ -251,7 +253,7 @@ function accountCaption(profile) {
   return profile.number ? `#${String(profile.number).padStart(2, "0")} ${label}` : label;
 }
 
-function ProfileCard({ proxySources, desktopNetwork, profile, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, cancelDraft, removeAccount }) {
+function ProfileCard({ profile, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, cancelDraft, removeAccount }) {
   const tr = useTranslation();
   const [renaming, setRenaming] = useState(false);
   const [label, setLabel] = useState("");
@@ -294,19 +296,6 @@ function ProfileCard({ proxySources, desktopNetwork, profile, environment, usage
       </label>
     </div>
     <ProfileUsage quota={profile.quota} state={usage.state} />
-    {desktopNetwork && <label>{tr("账号出口")}
-      <InlineSelect inline aria-label={displayName + " " + tr("的代理节点")}
-        value={profile.proxy_node_id || (profile.desktop_dedicated_network ? "legacy" : "")} disabled={busy}
-        onValueChange={node => perform(() => change({ action: "update", id: profile.id, proxy_node_id: node }))}>
-        <option value="">{tr("跟随环境出口")}</option>
-        {profile.desktop_dedicated_network && <option value="legacy" disabled>{tr("已有手动网络")}</option>}
-        {profile.proxy_node_id && !proxySources.some(source => source.nodes.some(node => node.id === profile.proxy_node_id)) &&
-          <option value={profile.proxy_node_id} disabled>{tr("已绑定节点不可用")}</option>}
-        {proxySources.map(source => <optgroup label={source.name} key={source.id}>
-          {source.nodes.map(node => <option value={node.id} key={node.id} disabled={Boolean(node.blocked_reason)}>{node.blocked_reason ? tr("{0}（需迁移）", node.name) : node.name}</option>)}
-        </optgroup>)}
-      </InlineSelect>
-    </label>}
     <form className="claude-handoff-group" onSubmit={event => { event.preventDefault(); perform(() => change({action:"update",id:profile.id,handoff_group:group})); }}>
       <label>{tr("接续分组")}<input aria-label={tr("{0} 的接续分组", (displayName))} value={group} maxLength={32} placeholder={tr("未分组，不跨账号接续")} onChange={event => setGroup(event.target.value)} /></label>
       <button disabled={busy || group === (profile.handoff_group || "")}>{tr("保存分组")}</button>
@@ -319,7 +308,10 @@ function ProfileCard({ proxySources, desktopNetwork, profile, environment, usage
       {profile.status === "changed" ? tr("普通终端已换号，此账号暂不参与分配。新身份将单独归档。") : tr("普通终端已退出。要继续使用此账号，请先重新登录原身份。")}
       {active > 0 && " " + tr("原工作终端仍保留首次分配的标签。请重新打开工作会话确认身份。")}
     </p>}
-    {!fromTerminal && profile.status === "changed" && <p className="field-help">{tr("请用原账号重新登录。")}</p>}
+    {!fromTerminal && profile.code_unlinked && profile.status !== "ready" && (
+      <p className="field-help">{tr("5h / 7d 额度查询与自动分配仅用于 Claude Code；授权 Code 后即可读取额度并参与调度。")}</p>
+    )}
+    {!fromTerminal && !profile.code_unlinked && profile.status === "changed" && <p className="field-help">{tr("请用原账号重新登录。")}</p>}
     {profile.status === "duplicate" && <p className="field-help">{tr("同一订阅只参与一次分配。请在此位置登录另一个账号。")}</p>}
     <ProfileNotices notices={profile.notices} />
     <div className="claude-profile-actions">
@@ -346,13 +338,10 @@ function ProfileCard({ proxySources, desktopNetwork, profile, environment, usage
   </article>;
 }
 
-export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, running, environmentBusy, tabs, login, enrollmentID, cancelLogin, onConfirm }) {
+export function ClaudeAccountsPanel({ store, running, environmentBusy, tabs, login, enrollmentID, cancelLogin, onConfirm }) {
   const tr = useTranslation();
   const { accounts, detected, detectionStatus, detectionError, loginNotice, usageRunning, usageUnavailable, load, error } = store;
   const [busy, setBusy] = useState(false);
-  const [adding, setAdding] = useState(false);
-  const [node, setNode] = useState("");
-  const nodeAvailable = !node || proxySources.some(source => source.nodes.some(n => n.id === node && !n.blocked_reason));
   const [requestingUsage, setRequestingUsage] = useState(false);
   const [actionError, setActionError] = useState("");
   const visibleProfiles = useMemo(() => detected ? [detected, ...(accounts || [])] : accounts, [accounts, detected]);
@@ -461,19 +450,8 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
     </details>
     <div className="claude-add-profile">
       <button className="primary" disabled={busy || !!enrollmentID || environmentBusy || !!environment}
-        aria-expanded={adding} onClick={() => setAdding(!adding)}><Plus size={16} />{tr("添加账号")}</button>
+        onClick={() => perform(() => login())}><Plus size={16} />{tr("添加账号")}</button>
     </div>
-    {adding && <form className="claude-add-form" onSubmit={e=>{
-      e.preventDefault();
-      if (nodeAvailable) perform(async()=>{await login(undefined,node);setAdding(false);});
-    }}>
-      {desktopNetwork && !!proxySources.length && <label>{tr("账号出口")}<InlineSelect inline aria-label={tr("新账号出口")} value={node} onValueChange={setNode}>
-        <option value="">{tr("跟随环境出口")}</option>
-        {proxySources.map(source=><optgroup key={source.id} label={source.name}>{source.nodes.map(n=><option value={n.id} key={n.id} disabled={Boolean(n.blocked_reason)}>{n.blocked_reason ? tr("{0}（需迁移）", n.name) : n.name}</option>)}</optgroup>)}
-      </InlineSelect></label>}
-      <div><button className="primary" disabled={busy || !!environment || !nodeAvailable}>{tr("开始授权")}</button>
-        <button type="button" onClick={()=>setAdding(false)}>{tr("取消")}</button></div>
-    </form>}
     {enrollmentID && <div className="claude-add-profile"><span role="status">{tr("正在等待 Claude 授权…")}</span><button onClick={() => perform(cancelLogin)}>{tr("取消授权")}</button></div>}
     {(actionError || error) && <p className="account-error" role="alert">{actionError || error}</p>}
     {loginNotice && <p className="claude-profile-note" role="status">{loginNotice}</p>}
@@ -496,7 +474,7 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
         {detected && <DetectedProfile key={detected.identity} profile={detected} usageEnvironment={usageEnvironment} busy={busy || environmentBusy || !!environment}
           perform={perform} change={load}
           join={() => perform(joinDetected)} />}
-        {accounts?.map((profile) => <ProfileCard proxySources={proxySources} desktopNetwork={desktopNetwork} key={profile.id} profile={profile} environment={environment} usageEnvironment={usageEnvironment}
+        {accounts?.map((profile) => <ProfileCard key={profile.id} profile={profile} environment={environment} usageEnvironment={usageEnvironment}
           busy={busy || environmentBusy} perform={perform} change={load} login={login} cancelDraft={cancelDraft} removeAccount={removeAccount}
           active={activeCounts.get(profile.id)?.all || 0} defaultActive={activeCounts.get(profile.id)?.fromDefault || 0} />)}
       </QuotaClock>

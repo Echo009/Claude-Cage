@@ -38,18 +38,7 @@ fi
 if systemctl is-active --quiet "$unit.service"; then exit 0; fi
 test -x /usr/bin/claude-desktop
 sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
-# The controller creates node namespaces. Older administrator-managed
-# namespaces keep their Desktop-only binding until the account is changed.
-props=()
-if [[ $scope == dedicated || $scope == node-* ]]; then
-  namespace=$unit
-  if [[ $scope == node-* ]]; then route=${scope#node-}; [[ $route =~ ^[0-9a-f]{24}$ ]]; namespace="net-$route"; fi
-  test -e "/run/netns/$namespace" || { echo '专属网络尚未就绪'; exit 1; }
-  props+=("--property=NetworkNamespacePath=/run/netns/$namespace")
-  [[ -s /etc/netns/$namespace/resolv.conf ]] || { echo '专属网络尚未就绪'; exit 1; }
-  props+=("--property=BindReadOnlyPaths=/etc/netns/$namespace/resolv.conf:/etc/resolv.conf"
-          "--property=InaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/dbus/system_bus_socket -/run/nscd/socket")
-elif [[ $scope != shared ]]; then exit 2; fi
+[[ $scope == shared ]] || exit 2
 program=$(mktemp "$base/session.XXXXXX")
 trap 'rm -f -- "$program"' EXIT
 cat >"$program" <<'SESSION'
@@ -231,7 +220,7 @@ sudo systemd-run --quiet --no-block --collect --unit="$unit" --service-type=noti
   --property="User=$user" --property="RuntimeDirectory=$unit" --property=RuntimeDirectoryMode=0700 \
   --property=NotifyAccess=all --property=TimeoutStartSec=45 --property=TimeoutStopSec=8 \
   --property="ExecStop=/bin/bash /usr/local/lib/desktop-finish.sh $runtime $unit.service" \
-  --property=KillMode=control-group --property=PrivateTmp=yes ${props[@]+"${props[@]}"} \
+  --property=KillMode=control-group --property=PrivateTmp=yes \
   /usr/bin/dbus-run-session -- /bin/bash "$program" "$base" "$code"
 ok=
 trap 'if [[ -z "$ok" ]]; then sudo systemctl stop "$unit.service" >/dev/null 2>&1 || :; fi; rm -f -- "$program"' EXIT
