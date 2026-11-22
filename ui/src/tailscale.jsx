@@ -170,6 +170,11 @@ export function TailscalePanel({ status, onOpenLogin, onOpenBrowser, onInstall, 
         </div>}
       </section>
       {ready && state?.health?.length > 0 && <div className="tailscale-health" role="status"><strong>{tr(tailnetText.networkWarning)}</strong>{state.health.map((message, i) => <p key={i}>{tr(message)}</p>)}</div>}
+      {ready && state?.renamed_from && <div className="tailscale-health" role="status">
+        <strong>{tr("设备已改名")}</strong>
+        <p>{tr("这台设备在 Tailscale 中的名称已从 {0} 改为 {1}。如果你在 Tailscale 管理后台手动改过名称，以管理后台为准。", state.renamed_from, state.hostname || state.name?.split(".")[0] || tr("新名称"))}</p>
+        <button className="quiet-button" disabled={busy} onClick={() => act("acknowledge-rename")}>{tr("知道了")}</button>
+      </div>}
       {connected && <section className="tailscale-self" aria-label={tr(tailnetText.currentDevice)}>
         <DeviceIcon os={state.os} />
         <div><strong>{state.hostname || state.name?.split(".")[0] || "Cage"} <span className="tailscale-badge">{tr(tailnetText.currentEnvironment)}</span></strong><span className="tailscale-address">{address || tr(tailnetText.allocatingAddress)}{state.os ? ` · ${state.os}` : ""}</span></div>

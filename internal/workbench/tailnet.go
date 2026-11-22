@@ -147,7 +147,7 @@ func (s *Server) tailnet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch action {
-	case "status", "connect", "login", "disconnect", "logout", "control-server", "add-key", "remove-key", "open-service":
+	case "status", "connect", "login", "disconnect", "logout", "control-server", "add-key", "remove-key", "open-service", "acknowledge-rename":
 	default:
 		http.NotFound(w, r)
 		return

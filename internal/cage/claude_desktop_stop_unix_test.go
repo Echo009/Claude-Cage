@@ -164,10 +164,10 @@ stub_app() { ` + appBody + `; }
 stub_python() { cat >/dev/null; }
 `
 			script := claudeDesktopSession
-			script = strings.ReplaceAll(script, "/run/cage-desktop", runtimeDir)
-			script = strings.ReplaceAll(script, "/usr/local/bin/cage-display-governor", filepath.Join(dir, "missing-governor"))
-			script = strings.ReplaceAll(script, "/usr/local/bin/cage-desktop-files", "stub_desktop_files")
-			script = strings.ReplaceAll(script, "/usr/local/bin/cage-input-session", "stub_app")
+			script = strings.ReplaceAll(script, "/run/desktop-session", runtimeDir)
+			script = strings.ReplaceAll(script, "/usr/local/libexec/display-governor", filepath.Join(dir, "missing-governor"))
+			script = strings.ReplaceAll(script, "/usr/local/libexec/desktop-files", "stub_desktop_files")
+			script = strings.ReplaceAll(script, "/usr/local/libexec/input-session", "stub_app")
 			script = strings.ReplaceAll(script, "/usr/bin/python3", "stub_python")
 			script = strings.ReplaceAll(script, "command -v xsettingsd", "false")
 
@@ -194,13 +194,11 @@ stub_python() { cat >/dev/null; }
 			}()
 			defer close(stopUnlocker)
 
-			cmd := exec.Command(bash, "-s")
+			cmd := exec.Command(bash, "-s", "--", "--session", filepath.Join(runtimeDir, "notify"))
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			cmd.Stdin = strings.NewReader(prelude + script)
 			cmd.Env = append(os.Environ(),
 				"HOME="+home,
-				"CAGE_DESKTOP_SESSION=1",
-				"CAGE_NOTIFY_SOCKET="+filepath.Join(runtimeDir, "notify"),
 				"DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(runtimeDir, "bus"),
 				"TEST_READY="+readyFile,
 			)
