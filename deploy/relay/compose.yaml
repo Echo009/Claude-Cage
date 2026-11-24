@@ -10,7 +10,7 @@ services:
     command:
       - --listen=0.0.0.0:8787
       - --token-file=/run/secrets/relay_admin_token
-      - --max-rooms=128
+      - --max-rooms=4096
       - --pair-timeout=2m
       - --idle-timeout=5m
     secrets:

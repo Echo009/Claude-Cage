@@ -38,7 +38,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	listen := flags.String("listen", "127.0.0.1:8787", "HTTP listen address; place public deployments behind TLS")
 	tokenFile := flags.String("token-file", "", "required file containing the relay administration token")
 	publicRooms := flags.Bool("public-rooms", false, "allow room creation without a token; enforce quotas at the public ingress")
-	maxRooms := flags.Int("max-rooms", 128, "maximum pending and connected rooms")
+	maxRooms := flags.Int("max-rooms", relay.DefaultMaxRooms, "maximum pending and connected rooms")
 	pairTimeout := flags.Duration("pair-timeout", 2*time.Minute, "time allowed for both peers to connect")
 	idleTimeout := flags.Duration("idle-timeout", 5*time.Minute, "maximum connection idle time")
 	if err := flags.Parse(args); err != nil {

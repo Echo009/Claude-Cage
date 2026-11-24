@@ -343,3 +343,10 @@ func TestPublicRoomCreationKeepsRoleAuthentication(t *testing.T) {
 		dial(t, server.URL, room, "host", room.HostToken, http.StatusSwitchingProtocols)
 	}
 }
+
+func TestDefaultMaxRooms(t *testing.T) {
+	service, _ := testServer(t, Config{})
+	if service.config.MaxRooms != DefaultMaxRooms || DefaultMaxRooms != 4096 {
+		t.Fatalf("default MaxRooms = %d (DefaultMaxRooms=%d), want 4096", service.config.MaxRooms, DefaultMaxRooms)
+	}
+}

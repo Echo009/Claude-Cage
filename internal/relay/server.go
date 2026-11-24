@@ -19,7 +19,10 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const MaxFrameSize = 64 << 10
+const (
+	MaxFrameSize    = 64 << 10
+	DefaultMaxRooms = 4096
+)
 
 type Config struct {
 	PublicRooms bool
@@ -73,7 +76,7 @@ func New(config Config) (*Server, error) {
 		return nil, errors.New("relay admin token must contain at least 32 bytes without whitespace")
 	}
 	if config.MaxRooms == 0 {
-		config.MaxRooms = 128
+		config.MaxRooms = DefaultMaxRooms
 	}
 	if config.PairTimeout == 0 {
 		config.PairTimeout = 2 * time.Minute
