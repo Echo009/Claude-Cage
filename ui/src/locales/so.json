@@ -2882,6 +2882,8 @@
   "分享链接的传输方式暂不支持；请改用 Clash/Mihomo YAML": "Habka gudbinta ee xiriirka la wadaago weli lama taageero; fadlan isticmaal Clash/Mihomo YAML",
   "分享链接的伪装头类型暂不支持；请改用 Clash/Mihomo YAML": "Nooca madaxa qarinta ee xiriirka la wadaago weli lama taageero; fadlan isticmaal Clash/Mihomo YAML",
   "分享链接的协议暂不支持；请改用 Clash/Mihomo YAML": "Hab-maamuuska xiriirka la wadaago weli lama taageero; fadlan isticmaal Clash/Mihomo YAML",
+  "MASQUE 分享链接暂不支持：随附 Mihomo 核心的 masque 节点需要 ECDSA 客户端私钥和服务器公钥，这类链接只提供用户认证和 HTTP/3 传输参数，无法转换。Cage 目前也不能导入 MASQUE 节点，请向服务商获取其他协议的节点": "Xiriirada la wadaago ee MASQUE weli lama taageero: noodhka masque ee xudunta Mihomo ee la socota wuxuu u baahan yahay furaha gaarka ah ee macmiilka ECDSA iyo furaha guud ee server-ka, laakiin xiriirkan wuxuu kaliya xambaarsan yahay xaqiijinta isticmaalaha iyo halbeegyada gudbinta HTTP/3, sidaas darteed lama beddeli karo; Cage hadda ma soo dejin karo noodhadhka MASQUE sidoo kale, fadlan bixiyaha adeegga ka codso noodhadh hab-maamuus kale ah",
+  "MASQUE 节点暂不支持：Cage 目前不能导入 masque 协议节点，请向服务商获取同一出口的其他协议节点后重新导入": "Noodhadhka MASQUE weli lama taageero: Cage hadda ma soo dejin karo noodhadhka hab-maamuuska masque; fadlan bixiyaha adeegga ka hel noodhadh hab-maamuus kale ah oo isla bixitaanka ah, kadibna mar kale soo deji",
   "创建连接地址": "Samee cinwaanka xiriirka",
   "删除旧环境归档": "Tirtiridda kaydka deegaankii hore",
   "刷新 Tailscale 状态": "Cusboonaysii xaaladda Tailscale",
@@ -3357,5 +3359,7 @@
   "首次配置还没有已应用的 Cage 代理，建议勾选上方选项通过主机网络获取订阅。": "Dejinta ugu horreysa weli ma jiro proxy Cage oo shaqaynaya; waxaa lagu talinayaa inaad saxdo ikhtiyaarka sare si aad uga soo dejiso shabakadda kombiyuutarka.",
   "高级：端口与代理诊断": "Sare: dekedda iyo baaritaanka proxy-ga",
   "隐藏期间的输出超过回放上限，已接回最近的终端输出。": "Intii terminalku qarsoonaa, wax-soo-saarku wuxuu dhaafay xadka dib loo soo bandhigi karo. Wax-soo-saarkii ugu dambeeyay ayaa muuqda.",
-  "正在本机终端输入。关闭本机终端后可在这里继续。": "Waxaad wax ku qoraysaa terminalka maxalliga ah. Xir si aad halkan uga sii waddo."
+  "正在本机终端输入。关闭本机终端后可在这里继续。": "Waxaad wax ku qoraysaa terminalka maxalliga ah. Xir si aad halkan uga sii waddo.",
+  "模糊状态栏中的 IP 与位置": "Ka dhig IP-ga iyo goobta baarka xaaladda kuwo aan caddayn",
+  "截图或共享屏幕时模糊底部状态栏中的出口 IP 和位置，鼠标悬停或键盘聚焦时显示。": "Wuxuu ka dhigaa IP-ga ka bixidda iyo goobta baarka xaaladda hoose kuwo aan caddayn marka aad sawir shaashadeed qaadayso ama shaashadda wadaagayso. Dul mari tilmaamaha ama kiiboodhka ku dooro si aad u aragto."
 }
