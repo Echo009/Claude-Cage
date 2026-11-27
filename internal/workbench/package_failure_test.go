@@ -13,6 +13,7 @@ func TestPackageInstallFailureClassification(t *testing.T) {
 		reason    string
 		pkg       string
 	}{
+		{"dpkg-lock", "Waiting for cache lock: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 123 (apt-get)\nE: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?\n" + cmd, "另一个软件包任务", "git curl ripgrep"},
 		{"dns", "Err:1 https://deb.debian.org/debian trixie InRelease\n  Temporary failure resolving 'deb.debian.org'\n" + cmd, "无法解析下载服务器域名", "git curl ripgrep"},
 		{"dns-nodata", "E: Failed to fetch https://deb.debian.org/debian/pool/main/n/nodejs/nodejs.deb  Something wicked happened resolving 'deb.debian.org:https' (-5 - No address associated with hostname)\n" + cmd, "无法解析下载服务器域名", "git curl ripgrep"},
 		{"timeout", "Could not connect to 10.0.2.2:7890 (10.0.2.2). - connect (110: Connection timed out)\n" + cmd, "连接下载服务器失败或超时", "git curl ripgrep"},
@@ -42,6 +43,14 @@ func TestPackageInstallFailureClassification(t *testing.T) {
 func TestPackageInstallFailureWithoutMarkerFallsBack(t *testing.T) {
 	if err := packageInstallFailure("安装", errors.New("x"), "Installing base packages...\nboom"); err != nil {
 		t.Fatalf("no evidence must keep the generic path: %v", err)
+	}
+}
+
+func TestPackageLockPermissionErrorDoesNotReportAnotherTask(t *testing.T) {
+	const log = "E: Could not open lock file /var/lib/dpkg/lock-frontend - open (13: Permission denied)\nE: Unable to acquire the dpkg frontend lock, are you root?\nAPT_FAILED exit=100 command=apt-get install git"
+	err := packageInstallFailure("安装", errors.New("exit status 100"), log)
+	if err == nil || strings.Contains(err.Error(), "另一个软件包任务") {
+		t.Fatalf("lock file permissions were confused with a running APT job: %v", err)
 	}
 }
 
