@@ -16,6 +16,111 @@ import (
 	"time"
 )
 
+func TestHostCLIAccountNamesAndRenaming(t *testing.T) {
+	s := agentTestController(t)
+	a := claudeAccount{ID: strings.Repeat("a", 24), Number: 3, Label: "old note", Name: "Sarah", Source: "managed", Email: "member@example.test", Status: "ready"}
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{a}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	call := func(action string, args ...string) (int, string, error) {
+		t.Helper()
+		out, err := os.CreateTemp(t.TempDir(), "stdout")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer out.Close()
+		code, err := HostCLI(ctx, s.configPath, action, args, null, out, null)
+		data, readErr := os.ReadFile(out.Name())
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		return code, string(data), err
+	}
+	if code, _, err := call("account", "use", "#03"); code != 0 || err != nil {
+		t.Fatalf("select display number: %d %v", code, err)
+	}
+	if code, _, err := call("account", "rename", "03", "工作"); code != 0 || err != nil {
+		t.Fatalf("rename: %d %v", code, err)
+	}
+	code, output, err := call("account", "list")
+	fields := strings.Fields(output)
+	for _, want := range []string{"ID", "NAME", "EMAIL", "#3", a.ID, "工作", a.Email, "[CLI]"} {
+		if err != nil || code != 0 || !slices.Contains(fields, want) {
+			t.Fatalf("missing %q in account list: %q %d %v", want, output, code, err)
+		}
+	}
+	for _, selector := range []string{"Sarah", "old", "missing"} {
+		if code, _, err := call("run-by-name", selector, "-p", "hello"); code == 0 || err == nil || !strings.Contains(err.Error(), "account list") {
+			t.Fatalf("unknown name %q: %d %v", selector, code, err)
+		}
+	}
+	if s.jobs.snapshot().ID != "" || s.vmRunning() {
+		t.Fatal("a missing name or an account edit started a guest operation")
+	}
+	if projects, err := s.projectPaths(); err != nil || len(projects) != 0 {
+		t.Fatalf("account management shared a directory: %q %v", projects, err)
+	}
+	list, err := s.cliAccountRoster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, selector := range []string{a.ID, "3", "#03", "工作", a.Email, a.Label} {
+		if id, err := resolveCLIAccount(list, selector); err != nil || id != a.ID {
+			t.Fatalf("explicit selector %q: %q %v", selector, id, err)
+		}
+	}
+	if _, err := list.byCLIName(a.Email); err == nil {
+		t.Fatal("a verified email was implicitly used as a shortcut name")
+	}
+	s.account.lock()
+	if code, _, err := call("account", "rename", "3", "blocked"); code == 0 || err == nil {
+		t.Fatal("locked workbench allowed a rename")
+	}
+}
+
+func TestHostCLINamedColdStartRejectsReassignedName(t *testing.T) {
+	s := agentTestController(t)
+	first := claudeAccount{Number: 1, ID: strings.Repeat("a", 24), Name: "work", Email: "one@example.test", Source: "managed", Status: "ready"}
+	second := claudeAccount{Number: 2, ID: strings.Repeat("b", 24), Name: "other", Email: "two@example.test", Source: "managed", Status: "ready"}
+	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{first, second}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(filepath.Join(s.profile, "initialization.json"), initializationRecord{Version: 1, Completed: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.deviceReset.startEnv = func(bool) error {
+		markTestVMRunning(t, s)
+		s.mu.Lock()
+		s.ready = true
+		s.mu.Unlock()
+		s.claudeAccounts.mu.Lock()
+		defer s.claudeAccounts.mu.Unlock()
+		first.Name, second.Name = "renamed", "work"
+		return s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{first, second}})
+	}
+	null, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer null.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	code, err := HostCLI(ctx, s.configPath, "run-by-name", []string{"work", "-p", "private prompt"}, null, null, null)
+	if code == 0 || err == nil || !strings.Contains(err.Error(), "账号已变化") {
+		t.Fatalf("reassigned name: code=%d err=%v", code, err)
+	}
+	if projects, err := s.projectPaths(); err != nil || len(projects) != 0 {
+		t.Fatalf("reassigned name created a project: %q %v", projects, err)
+	}
+}
+
 func TestHostCLIStartBootsOnceWithoutSharingOrLoggingIn(t *testing.T) {
 	s := agentTestController(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

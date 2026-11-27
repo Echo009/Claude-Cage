@@ -12,6 +12,30 @@ const run = promisify(execFile);
 const cliFloor = '0.2.2-0';
 const updateUsage = 'Usage: cage update [--check] [--yes]';
 const installationGuide = 'https://claude-cage.com/docs/installation/';
+// These commands were already handled by Cage in the first 0.2.2 previews.
+// Other first words may be account names and must never reach their Claude fallback.
+const legacyManagement = new Set([
+  'version', '--version', '-V', 'licenses', 'agent', 'start', 'status', 'up', 'login', 'stop', 'restart',
+  'serve', 'desktop', 'install-cli', 'init', 'setup', 'check', 'doctor', 'run', 'shell', 'access', 'name',
+  'list', 'info', 'proxy-start', 'proxy-stop', 'update-tools', 'guest-os', 'vm-start', 'hostagent',
+  'container-runtime', 'container-configure', 'container-install-script', 'container-network', 'container-tap',
+  'server-entry', 'diagnostic-event', 'diagnostics', 'log-relay', 'app-update', 'prepare-update', 'serve-desktop',
+  'clipboard-files', 'upload-files', 'browser-file', 'desktop-file', 'share-project', 'interface-language',
+  'verify-web-assets', 'verify-vm-assets',
+]);
+
+function showLauncherHelp() {
+  console.log(`Cage npm launcher
+  cage claude [args...]  Run Claude Code with the default CLI account.
+  cage <name> [args...]  Use a named Claude account for this invocation.
+  cage account list      List account numbers, IDs, names and Claude email addresses.
+  cage account rename 03 sarah   Name account 03 so you can run cage sarah.
+  cage login             Sign in to Claude in the Cage browser.
+  cage start | up | stop | restart | status   Manage the local environment.
+  cage version           Install or use the native Cage application and print its version.
+  cage update --check    Check for a release without installing.
+  Installation guide: ${installationGuide}`);
+}
 
 function fetchOfficial(url, options) {
   const target = new URL(url);
@@ -30,19 +54,37 @@ async function installedVersion(executable) {
   return version;
 }
 
-async function nativeSupportsUpdate(executable, version) {
-  if (!parseVersion(version).prerelease.length) return true;
-  // Early 0.2.2 previews already forwarded unknown words to Claude, before
-  // the update command shipped. Their top-level help is safe to probe.
+async function nativeCapabilities(executable, version) {
+  if (!parseVersion(version).prerelease.length) return { update: true, accounts: true };
+  // Preview builds of the same version can implement different command sets.
+  // Query the native help with a fixed argument, before giving it any user input.
   const { stdout } = await run(executable, ['help'], { timeout: 12000, maxBuffer: 256 * 1024, windowsHide: true });
-  return /^cage[ \t]+update[ \t]+[^\r\n]*--check\b/m.test(stdout);
+  return {
+    help: stdout,
+    update: /^cage[ \t]+update[ \t]+[^\r\n]*--check\b/m.test(stdout),
+    accounts: /^cage[ \t]+claude[ \t]+\[args\.\.\.\](?=[ \t\r]|$)/m.test(stdout) &&
+      /^cage[ \t]+<name>[ \t]+\[args\.\.\.\](?=[ \t\r]|$)/m.test(stdout),
+  };
+}
+
+async function nativeHelp(adapter) {
+  const executable = await adapter.findInstallation();
+  if (!executable) return null;
+  const version = await installedVersion(executable);
+  if (compareVersions(version, cliFloor) < 0) return null;
+  const capabilities = await nativeCapabilities(executable, version);
+  return capabilities.accounts ? { executable, help: capabilities.help } : null;
 }
 
 function workbenchUpdateRequired(installed) {
   return new Error(`Cage ${installed} 尚未提供终端更新命令。请通过现有工作台的更新入口升级，再重试。`);
 }
 
-async function verifyInstallation(executable, version, existing, update) {
+function accountRoutingRequired(installed) {
+  return new Error(`Cage ${installed} 尚未支持按名称选择 Claude 账号。请在 Cage 工作台更新应用，再重试。`);
+}
+
+async function verifyInstallation(executable, version, existing, update, accounts) {
   const installed = await installedVersion(executable);
   if (existing && compareVersions(installed, version) < 0) {
     throw new Error(`Cage ${version} or later is required. Complete the native update, then retry.`);
@@ -50,7 +92,11 @@ async function verifyInstallation(executable, version, existing, update) {
   if (!existing && installed !== version) {
     throw new Error(`The installed Cage reports ${installed}; the npm package requested ${version}.`);
   }
-  if (update && !await nativeSupportsUpdate(executable, installed)) throw workbenchUpdateRequired(installed);
+  if (update || accounts) {
+    const capabilities = await nativeCapabilities(executable, installed);
+    if (update && !capabilities.update) throw workbenchUpdateRequired(installed);
+    if (accounts && !capabilities.accounts) throw accountRoutingRequired(installed);
+  }
   return executable;
 }
 
@@ -63,7 +109,8 @@ async function pinnedRelease(options, planFor) {
 }
 
 export async function nativeCommand(version, adapter, args = [], planFor = makePlan, download = downloadPlan) {
-  const update = args[0] === 'update';
+  const first = args[0];
+  const update = first === 'update';
   if (update && args.length === 2 && ['-h', '--help'].includes(args[1])) {
     console.log(`${updateUsage}\n  --check  Check for a release without installing.\n  --yes    Confirm installation.`);
     return null;
@@ -71,8 +118,20 @@ export async function nativeCommand(version, adapter, args = [], planFor = makeP
   if (update && args.slice(1).some(arg => !['--check', '--yes', '-y'].includes(arg))) {
     throw Object.assign(new Error(updateUsage), { exitCode: 2 });
   }
+  if (args.length === 0 || ['--help', '-h', 'help'].includes(first)) {
+    // Built-in help also works when an installation cannot be verified or read.
+    const native = await nativeHelp(adapter).catch(() => null);
+    if (!native) showLauncherHelp();
+    else if (native.help !== undefined) process.stdout.write(native.help);
+    else return native.executable;
+    return null;
+  }
   const checkOnly = update && args.includes('--check');
-  const help = ['--help', '-h', 'help'].includes(args[0]);
+  const debugHostAgent = first === '--debug' && args.find(arg => arg !== '--debug') === 'hostagent';
+  if (!first || /\s/u.test(first) || (first.startsWith('-') && !legacyManagement.has(first) && !debugHostAgent)) {
+    throw Object.assign(new Error('请用 cage claude [args...] 传入提示词或 Claude Code 参数，或用 cage <name> [args...] 为本次调用选择账号。'), { exitCode: 2 });
+  }
+  const accounts = !update && !legacyManagement.has(first) && !debugHostAgent;
   const options = parseArgs(['plan', '--version', version]);
   const existing = await adapter.findInstallation();
   let installed;
@@ -80,18 +139,19 @@ export async function nativeCommand(version, adapter, args = [], planFor = makeP
     installed = await installedVersion(existing);
     if (compareVersions(installed, cliFloor) >= 0) {
       const ready = compareVersions(installed, version) >= 0;
-      const usesNativeUpdater = !ready && !help && Boolean(adapter.upgradeExisting);
+      const usesNativeUpdater = !ready && Boolean(adapter.upgradeExisting);
+      const capabilities = update || usesNativeUpdater || (ready && accounts)
+        ? await nativeCapabilities(existing, installed) : undefined;
       if (update || usesNativeUpdater) {
-        const supported = await nativeSupportsUpdate(existing, installed);
+        const supported = capabilities.update;
         if (supported && update) return existing;
         if (!supported && !checkOnly && (ready || usesNativeUpdater)) throw workbenchUpdateRequired(installed);
       }
-      if (!update && (help || ready)) return existing;
+      if (!update && ready) {
+        if (accounts && !capabilities.accounts) throw accountRoutingRequired(installed);
+        return existing;
+      }
     }
-  }
-  if (help) {
-    console.log(`Cage npm launcher\n  cage [Claude arguments]  Run Claude Code in the current project.\n  cage version             Install or use the native Cage application and print its version.\n  cage update --check      Check for a release without installing.\n  Installation guide: ${installationGuide}`);
-    return null;
   }
   if (checkOnly) {
     console.log(installed ? `本机 Cage ${installed} 尚未提供终端更新检查。` : '本机尚未安装原生 Cage。');
@@ -105,7 +165,7 @@ export async function nativeCommand(version, adapter, args = [], planFor = makeP
   }
   if (existing && adapter.upgradeExisting) {
     const executable = await adapter.upgradeExisting(existing, installed, version);
-    return verifyInstallation(executable, version, existing, update);
+    return verifyInstallation(executable, version, existing, update, accounts);
   }
   console.error(`Preparing the official Cage ${version} application for ${options.platform}…`);
   const plan = await pinnedRelease(options, planFor);
@@ -117,7 +177,7 @@ export async function nativeCommand(version, adapter, args = [], planFor = makeP
       installer = await download(plan, directory, fetchOfficial);
     }
     const executable = await adapter.installRelease(installer, existing);
-    return await verifyInstallation(executable, version, existing, update);
+    return await verifyInstallation(executable, version, existing, update, accounts);
   } finally {
     if (directory) await rm(directory, { recursive: true, force: true });
   }

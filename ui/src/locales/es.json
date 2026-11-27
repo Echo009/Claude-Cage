@@ -3484,5 +3484,11 @@
   "移出中转 1": "Quitar de intermedio 1",
   "全选当前为中转 1": "Usar visibles de intermedio 1",
   "全选为中转": "Todos como intermedio",
-  "全选为中转 1": "Todos como intermedio 1"
+  "全选为中转 1": "Todos como intermedio 1",
+  "账号命令名": "Nombre de comando de la cuenta",
+  "Cage 编号": "Número de Cage",
+  "Cage ID": "ID de Cage",
+  "Claude 邮箱": "Correo de Claude",
+  "该账号命令名已被使用，请选择其他名称": "Este nombre de comando ya está en uso. Elige otro.",
+  "账号命令名须以字母或数字开头，最多 64 个字符，可含 -、_ 和 .。不能使用纯数字、内部 ID 或保留命令。": "El nombre de comando de la cuenta debe comenzar por una letra o un dígito y tener como máximo 64 caracteres. Puede incluir guiones (-), guiones bajos (_) y puntos (.). No se admiten nombres compuestos solo por dígitos, identificadores internos ni comandos reservados."
 }

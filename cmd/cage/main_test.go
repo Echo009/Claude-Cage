@@ -112,6 +112,11 @@ func TestStatelessCommandsNeedNoProfile(t *testing.T) {
 		wantStderr string
 	}{
 		{name: "help", args: []string{"help"}, wantStdout: "Claude Cage"},
+		{name: "bare command", wantStdout: "cage <name> [args...]"},
+		{name: "implicit print", args: []string{"-p", "hello"}, wantCode: 2, wantStderr: "cage claude"},
+		{name: "implicit multiword prompt", args: []string{"review my changes"}, wantCode: 2, wantStderr: "cage claude"},
+		{name: "empty account name", args: []string{"", "hello"}, wantCode: 2, wantStderr: "cage claude"},
+		{name: "reserved auto", args: []string{"auto", "--help"}, wantCode: 2, wantStderr: "cage <名称>"},
 		{name: "short help", args: []string{"-h"}, wantStdout: "Claude Cage"},
 		{name: "version", args: []string{"version"}, wantStdout: version.Version},
 		{name: "long version", args: []string{"--version"}, wantStdout: version.Version},

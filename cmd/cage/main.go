@@ -37,16 +37,20 @@ import (
 
 const help = `Claude Cage — local isolated Claude development
 
-cage [prompt / Claude options / subcommand]
-                   Run the official Claude Code in the current project. The
-                   current folder is shared automatically. Example:
-                   git diff | cage -p "Review this diff" --output-format json
+cage               Show this command overview
+cage claude [args...]   Run Claude Code with the default account in the current
+                   project. Pass Claude prompts, options and subcommands directly.
+                   git diff | cage claude -p "Review this diff" --output-format json
+cage <name> [args...]   Use the named Cage account for this invocation.
+                   Example: cage sarah -p "Review this project"
+                   Project invocations share the current folder automatically.
 cage start         Start Cage in the background and wait for its local environment
                    --reset re-clones the VM; files and logins on its disk are lost
 cage status        Show the state of the background service and the environment
-cage account list  Show registered Claude Code accounts
-cage account use ID|auto    Select a CLI account or use workbench scheduling
-cage account run ID [--] ARGS   Use an account just for this invocation
+cage account list  Show account numbers, stable IDs, names, Claude emails and status
+cage account use SELECTOR|auto    Select a default CLI account or use workbench scheduling
+cage account run SELECTOR [--] ARGS   Use an account just for this invocation
+cage account rename SELECTOR NAME     Change the local name used by cage <name>
 cage restart       Restart the local Cage service and environment using the existing disk
                    Running tasks are interrupted.
 cage update [--check] [--yes]   Update the installed Cage application
@@ -76,8 +80,6 @@ cage run COMMAND   Execute a command in the shared environment: from the current
                    --here requires the current directory (asks before sharing
                    it on a terminal, fails otherwise); --workdir DIR runs from
                    DIR in the environment
-cage claude ARGS   Send every following argument to Claude Code in Cage
-                   (including commands such as doctor or stop <session-id>)
 cage stop          Stop the local environment, its tasks, proxy and background service
 cage list          List this cage profile's VMs
 cage doctor        Diagnose the VM
@@ -119,14 +121,20 @@ func run() int {
 	cli.UpdateHint = "run 'cage update' to update Cage"
 	// --reset deletes the environment's disk with the user's files and logins.
 	cli.StaleBaseHint = "提示：Cage 的基础镜像比当前环境新。当前环境的磁盘会保留，不需要重建；请在 Cage 的“设置 > 环境与恢复”中更新环境组件或环境工具，也可以运行 cage update-tools。"
-	args := cageArgs(os.Args[1:])
+	args, namedAccount, err := cageArgs(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
 	if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Print(help)
 		return 0
 	}
-	if text, ok := subcommandHelp(args); ok {
-		fmt.Print(text)
-		return 0
+	if !namedAccount {
+		if text, ok := subcommandHelp(args); ok {
+			fmt.Print(text)
+			return 0
+		}
 	}
 	var updateOptions hostUpdateOptions
 	if args[0] == "update" {
@@ -195,7 +203,7 @@ func run() int {
 		home, _ := os.UserHomeDir()
 		path = filepath.Join(home, ".claude-cage", "config.json")
 	}
-	path, err := filepath.Abs(path)
+	path, err = filepath.Abs(path)
 	if err != nil {
 		return fail(err)
 	}
@@ -243,16 +251,19 @@ func run() int {
 		}
 		return installTerminalCommand()
 	}
-	if slices.Contains([]string{"claude", "account", "start", "up", "status", "restart", "login"}, args[0]) || args[0] == "stop" && len(args) == 1 {
+	if namedAccount || slices.Contains([]string{"claude", "account", "start", "up", "status", "restart", "login"}, args[0]) || args[0] == "stop" && len(args) == 1 {
 		action := args[0]
-		if action == "claude" {
+		parameters := args[1:]
+		if namedAccount {
+			action, parameters = "run-by-name", args
+		} else if action == "claude" {
 			action = "run"
 		} else if action != "account" && action != "start" && action != "login" && len(args) != 1 {
 			return fail(fmt.Errorf("usage: cage %s", action))
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		code, err := workbench.HostCLI(ctx, path, action, args[1:], os.Stdin, os.Stdout, os.Stderr)
+		code, err := workbench.HostCLI(ctx, path, action, parameters, os.Stdin, os.Stdout, os.Stderr)
 		if err != nil {
 			if ctx.Err() != nil {
 				return 130

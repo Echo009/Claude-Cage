@@ -18,6 +18,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/sylvinus/agent-vm/internal/cage"
+	"github.com/sylvinus/agent-vm/internal/cagecmd"
 	"github.com/sylvinus/agent-vm/internal/managedproxy"
 	"golang.org/x/term"
 )
@@ -392,20 +393,28 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 		action = "start"
 	}
 	rebuild := (action == "start" || action == "login") && slices.Contains(args, "--reset")
-	var selector string
+	var selector, name string
+	if action == "run-by-name" {
+		if len(args) == 0 || !cagecmd.ValidAccountName(args[0]) {
+			return 2, errors.New("用法：cage <账号名称> [Claude 参数]")
+		}
+		name, args = args[0], args[1:]
+	}
 	if action == "account" {
 		switch {
 		case len(args) == 1 && args[0] == "list":
 			action = "accounts"
 		case len(args) == 2 && args[0] == "use":
 			action, selector = "use-account", args[1]
-		case len(args) >= 2 && args[0] == "run":
+		case len(args) == 3 && args[0] == "rename":
+			action, selector, name = "rename-account", args[1], args[2]
+		case len(args) >= 2 && args[0] == "run" && strings.TrimSpace(args[1]) != "":
 			action, selector, args = "run", args[1], args[2:]
 			if len(args) > 0 && args[0] == "--" {
 				args = args[1:]
 			}
 		default:
-			return 2, errors.New("用法：cage account list | use <编号或 auto> | run <编号> [--] [Claude 参数]")
+			return 2, errors.New("用法：cage account list | use <账号或 auto> | run <账号> [--] [Claude 参数] | rename <账号> <新名称>")
 		}
 	}
 	profile := filepath.Dir(config)
@@ -430,8 +439,8 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 	if action == "status" {
 		fmt.Fprintln(out, cliServiceRunning)
 	}
-	if action == "accounts" || action == "use-account" {
-		return cliExchange(ctx, c, hostCLIRequest{Action: action, Account: selector}, in, out, errOut, out)
+	if action == "accounts" || action == "use-account" || action == "rename-account" {
+		return cliExchange(ctx, c, hostCLIRequest{Action: action, Account: selector, Name: name}, in, out, errOut, out)
 	}
 	var status hostCLIStatus
 	if action == "status" {
@@ -479,9 +488,28 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 	if action == "login" {
 		fmt.Fprintln(errOut, "正在准备 Claude 账号授权…")
 	}
-	status, err = cliWaitAccess(ctx, c, config, canOpen, true, errOut)
+	status, err = cliWaitAccess(ctx, c, config, canOpen, action != "run-by-name", errOut)
 	if err != nil {
 		return 1, err
+	}
+	if action == "run-by-name" && (!status.Ready || status.Job.Running && (status.Job.Kind == "start" || status.Job.Kind == "rebuild")) {
+		// Resolve before a cold start or a wait. Pin the same ID at admission so
+		// reassigning a name during boot cannot send the prompt to another account.
+		var resolved strings.Builder
+		code, err := cliExchange(ctx, c, hostCLIRequest{Action: "resolve-name", Name: name}, strings.NewReader(""), &resolved, errOut, nil)
+		if err != nil || code != 0 {
+			return code, err
+		}
+		selector = resolved.String()
+		if !validClaudeID(selector) {
+			return 1, errors.New("后台未能确认这个名称对应的账号")
+		}
+		if !status.Ready {
+			status, err = cliWaitAccess(ctx, c, config, canOpen, true, errOut)
+			if err != nil {
+				return 1, err
+			}
+		}
 	}
 	if status.Job.Running && (status.Job.Kind == "start" || status.Job.Kind == "rebuild") {
 		if status.Job.Kind == "rebuild" {
@@ -525,13 +553,13 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 		}
 	}
 	var dir string
-	if action == "run" && !cliGlobal(args) {
+	if (action == "run" || action == "run-by-name") && !cliGlobal(args) {
 		dir, err = os.Getwd()
 		if err != nil {
 			return 1, err
 		}
 	}
-	request := hostCLIRequest{Action: action, Account: selector, Args: args, Directory: dir, TTY: tty}
+	request := hostCLIRequest{Action: action, Account: selector, Name: name, Args: args, Directory: dir, TTY: tty}
 	if tty {
 		cols, rows, _ := term.GetSize(int(out.Fd()))
 		request.Cols, request.Rows = uint16(cols), uint16(rows)
@@ -546,7 +574,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 		return login()
 	}
 	code, err := cliExchange(ctx, c, request, stdin, out, errOut, out)
-	if errors.Is(err, errHostCLILogin) && tty {
+	if errors.Is(err, errHostCLILogin) && tty && action == "run" && selector == "" {
 		if loginCode, loginErr := login(); loginErr != nil || loginCode != 0 {
 			return loginCode, loginErr
 		}

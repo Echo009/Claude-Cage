@@ -6,25 +6,27 @@ import (
 )
 
 func TestClaudeArgumentRouting(t *testing.T) {
-	for _, tc := range []struct{ in, out []string }{
-		{nil, []string{"claude"}},
-		{[]string{"start"}, []string{"start"}},
-		{[]string{"login"}, []string{"login"}},
-		{[]string{"update", "--check"}, []string{"update", "--check"}},
-		{[]string{"claude", "update"}, []string{"claude", "update"}},
-		{[]string{"-p", "update"}, []string{"claude", "-p", "update"}},
-		{[]string{"-p", "start"}, []string{"claude", "-p", "start"}},
-		{[]string{"mcp", "--help"}, []string{"claude", "mcp", "--help"}},
-		{[]string{"-p", "stop", "--output-format", "json"}, []string{"claude", "-p", "stop", "--output-format", "json"}},
-		{[]string{"--", "login", ""}, []string{"claude", "--", "login", ""}},
-		{[]string{"claude", "stop", "abc"}, []string{"claude", "stop", "abc"}},
-		{[]string{"--debug", "hostagent", "--pidfile", "x"}, []string{"--debug", "hostagent", "--pidfile", "x"}},
-		{[]string{"stop", "--keep-proxy", "base-building"}, []string{"stop", "--keep-proxy", "base-building"}},
-		{[]string{"agent", "call", "status"}, []string{"agent", "call", "status"}},
+	for _, tc := range []struct {
+		args  []string
+		named bool
+	}{
+		{[]string{"start"}, false},
+		{[]string{"login"}, false},
+		{[]string{"update", "--check"}, false},
+		{[]string{"claude", "update"}, false},
+		{[]string{"claude", "--", "login", ""}, false},
+		{[]string{"claude", "stop", "abc"}, false},
+		{[]string{"--debug", "hostagent", "--pidfile", "x"}, false},
+		{[]string{"stop", "--keep-proxy", "base-building"}, false},
+		{[]string{"agent", "call", "status"}, false},
+		{[]string{"sarah", "-p", "stop", "--output-format", "json"}, true},
+		{[]string{"工作", "mcp", "--help"}, true},
+		{[]string{"sarah", "--", "-p", ""}, true},
+		{[]string{"mcp", "--help"}, true}, // names are resolved by the authenticated controller
 	} {
-		got := cageArgs(tc.in)
-		if !slices.Equal(got, tc.out) {
-			t.Errorf("%q -> %q, want %q", tc.in, got, tc.out)
+		got, named, err := cageArgs(tc.args)
+		if err != nil || named != tc.named || !slices.Equal(got, tc.args) {
+			t.Errorf("%q -> %q, named=%v err=%v", tc.args, got, named, err)
 		}
 	}
 }

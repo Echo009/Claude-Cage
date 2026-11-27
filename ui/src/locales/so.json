@@ -3484,5 +3484,11 @@
   "移出中转 1": "Ka saar gudbiye 1",
   "全选当前为中转 1": "Dhammaan kuwa muuqda u deji gudbiye 1",
   "全选为中转": "Dhammaan u deji gudbiye",
-  "全选为中转 1": "Dhammaan u deji gudbiye 1"
+  "全选为中转 1": "Dhammaan u deji gudbiye 1",
+  "账号命令名": "Magaca amarka akoonka",
+  "Cage 编号": "Lambarka Cage",
+  "Cage ID": "Aqoonsiga Cage",
+  "Claude 邮箱": "Iimaylka Claude",
+  "该账号命令名已被使用，请选择其他名称": "Magacan amarka akoonka hore ayaa loo isticmaalay. Dooro magac kale.",
+  "账号命令名须以字母或数字开头，最多 64 个字符，可含 -、_ 和 .。不能使用纯数字、内部 ID 或保留命令。": "Magaca amarka akoonku waa inuu ku bilaabmaa xaraf ama lambar, ugu badnaanna waa 64 xaraf. Wuxuu yeelan karaa -, _ iyo dhibic (.). Lama adeegsan karo tirooyin keliya, aqoonsi gudaha ah ama amar gaar loo haysto."
 }

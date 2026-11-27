@@ -99,13 +99,13 @@ macOS、Windows 和 Linux 首次使用时，默认开启“跟随出口 IP 的�
 
 ## 4. 打开项目并开始工作
 
-在本机终端使用 v0.2.2 的完整版时，先运行 `cage login`，在 Cage 浏览器里登录 Claude 账号。然后进入项目文件夹，输入 `cage`。该文件夹会自动出现在工作台的项目列表中，Claude Code 从当前目录开始工作。想提前启动本机虚拟机可用 `cage start`，想打开或唤回桌面工作台可用 `cage up`。[安装终端命令与使用示例](guide/workbench.md#在本机终端使用-claude-code)
+在本机终端使用 v0.2.2 的完整版时，先运行 `cage login`，在 Cage 浏览器里登录 Claude 账号。然后进入项目文件夹，输入 `cage claude`，使用默认账号。该文件夹会自动出现在工作台的项目列表中，Claude Code 从当前目录开始工作。想提前启动本机虚拟机可用 `cage start`，想打开或唤回桌面工作台可用 `cage up`。[安装终端命令与使用示例](guide/workbench.md#在本机终端使用-claude-code)
 
 点击左侧“项目”标题旁的加号，选择已有项目，或点击“添加本机项目…”选择主机上的项目文件夹。新终端和文件编辑器将从这个目录开始工作；没有项目时请先添加一个文件夹。终端使用环境里的 Linux 工具。
 
 点击项目右侧的终端图标，选择“新建 Claude 终端”，Cage 会在该项目中自动运行 `claude`。也可选择普通终端，手动输入命令。“设置 → 通用 → Claude 终端启动命令”可添加参数，例如 `claude --continue`；保存后只影响新建的 Claude 终端，退出 Claude 后仍可继续使用 shell。
 
-打开“设置 → Claude 账号”。如果你已在 Cage 普通终端用 Claude Code 登录订阅，环境就绪后，页面会显示默认终端检测到的邮箱。点击“加入调度”即可复用这份登录。本机终端里的 `cage` 使用 Cage 环境中的 Claude 账号。主机上单独安装的 Claude Code、Claude Desktop 和主机浏览器各自管理登录状态。
+打开“设置 → Claude 账号”。如果你已在 Cage 普通终端用 Claude Code 登录订阅，环境就绪后，页面会显示默认终端检测到的邮箱。点击“加入调度”即可复用这份登录。在本机使用 `cage claude` 或指定名称的 `cage sarah` 时，Claude 使用 Cage 环境中的账号。主机上单独安装的 Claude Code、Claude Desktop 和主机浏览器各自管理登录状态。
 
 要添加另一个订阅，点击“登录新账号”，在临时浏览器窗口完成官方授权。Cage 为这次登录分配独立目录，成功后按邮箱登记并参与调度，也可以再改备注。取消登录不会增加一个可调度账号。以后点击项目右侧的终端图标新建 Claude 终端，标签会显示它分配到的账号。
 

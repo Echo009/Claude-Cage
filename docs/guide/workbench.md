@@ -34,26 +34,29 @@ keywords: 项目 Claude Code 主机终端 CLI cage start cage login cage up cage
 ```sh
 cage login
 cd ~/Projects/my-project
-cage
+cage claude
 ```
 
 `cage login` 会按需启动本机环境，在 Cage 自己的浏览器里打开 **Claude 账号**登录页。只有环境里的 Claude Code 确认授权，终端才提示登录成功。已有有效登录时会直接打开 `claude.ai`。本机工作台处于锁定状态时，在 Cage 窗口解锁，原命令会自动继续。
 
-在项目文件夹直接运行 `cage` 就能按需启动环境并使用 Claude Code。想提前准备，可以在任意目录执行 `cage start`，它会在后台启动控制服务和本机虚拟机，等待环境就绪。第一次使用或工作台已锁定时，请按提示完成配置或解锁。纯终端调用沿用 Cage 的账号授权和联网检查。文件编辑器、远程画面转发和虚拟音频在用到相应功能时启动。
+单独输入 `cage` 可以在任意目录查看帮助。`cage claude` 使用 CLI 当前的默认账号。如果已将一个账号命名为 `sarah`，可用 `cage sarah` 只为这次调用选择它。账号名拼错时，Cage 会提示查看账号列表，提示词留在本机，当前目录也不会被共享。
 
-在一个新文件夹运行 Claude 会自动将**当前文件夹**加入工作台的共享项目。修改会写回本机，关掉终端后项目仍在侧栏，可从工作台移除。在已有项目的子目录或其他绑定文件夹运行时，复用该项目，从当前子目录开始工作。根目录、用户主目录和 Cage 的私有目录沿用工作台的共享限制。显式传入的额外目录（如 `--add-dir ../library`）共享到最后一个使用它的命令结束。已登记的项目按原来的共享设置使用。登录、状态和帮助命令都可以在任意目录执行。
+在新文件夹中启动 Claude 会把**当前文件夹**加入工作台的共享项目，Claude 的修改会写回本机。关掉终端后仍可在工作台侧栏找到或移除该项目。在已有项目的子目录或其他绑定文件夹运行时，会复用原项目，从当前子目录开始工作。根目录、用户主目录和 Cage 私有目录沿用工作台的共享限制。显式传入的额外目录（如 `--add-dir ../library`）共享到最后一个使用它的命令结束。登录、帮助和状态查询不因当前目录创建项目。
+
+环境已停止时，Claude 调用会按需启动。也可以在任意目录执行 `cage start`，提前在后台启动控制服务和本机虚拟机，等待环境就绪。第一次使用或工作台已锁定时按提示完成配置或解锁。纯终端调用沿用工作台的账号授权和联网检查，文件编辑器、远程画面转发和虚拟音频在用到时启动。
 
 ### 提问、脚本与会话
 
-提示词、选项和 Claude 子命令由环境内安装的 Claude Code 解析。
+将 Claude 提示词和原生参数写在 `cage claude` 或 `cage <name>` 后面。例如，旧脚本中的 `cage -p` 改用 `cage claude -p`。直接提问时可用 `cage claude "概括这个项目"`，临时指定账号时可用 `cage sarah "概括这个项目"`。
 
 ```sh
-cage "解释这个仓库的启动流程"
-cage -c                                # 继续当前目录最近的会话
-cage -r "$SESSION_ID"                  # SESSION_ID 为要恢复的会话 ID
-cage --model sonnet
-git diff | cage -p "概括改动" --output-format json
-cage auth status                       # 查看 Claude 的授权状态
+cage claude "解释这个仓库的启动流程"
+cage claude -c                        # 继续当前目录最近的会话
+cage claude -r "$SESSION_ID"          # 恢复指定会话
+cage claude --model sonnet
+git diff | cage claude -p "概括改动" --output-format json
+cage claude auth status               # 查看 Claude 的授权状态
+cage claude mcp --help                # 查看 Claude 的 MCP 子命令
 ```
 
 脚本可读取 Claude 的标准输出、标准错误和退出码。流式输出用 `-p --output-format stream-json --verbose`。遇到需要人工授权的状态时，脚本返回错误，提示写入标准错误。关闭本机交互终端后，仍在运行的会话可从工作台接回。若要用 Claude 自带的 `--bg` 启动长期任务，请将长期需要的额外目录加入工作台的项目绑定。
@@ -75,19 +78,28 @@ cage auth status                       # 查看 Claude 的授权状态
 
 已经配置好的本机环境可以离线启动。`cage start` 确认虚拟机和客机服务就绪后返回，外网仍须通过工作台的联网检查。终端提示「外网尚未放行」时，可以使用本地文件和终端，联网原因可在工作台查看。首次配置或解锁尚待完成时，交互式命令会打开工作台等待，脚本会收到错误和提示。
 
-遇到同名命令时，用 `cage claude` 明确调用 Claude Code。例如，`cage claude stop <后台会话ID>` 停止指定的 Claude 后台会话，`cage claude update` 把更新指令交给环境内的 Claude Code。`cage --help` 和 `cage --version` 查看 Cage 的命令和版本。`cage claude --help`、`cage claude --version` 查看 Claude Code 的帮助和版本，`cage mcp --help` 列出它的 MCP 子命令。[从终端升级 Cage](maintenance.md#从终端升级-cage)
+`cage stop` 操作整个本机环境，`cage claude stop <后台会话ID>` 停止指定的 Claude 后台会话。`cage claude update` 把更新指令交给环境内的 Claude Code。`cage --help` 和 `cage --version` 查看 Cage 的命令和版本。`cage claude --help`、`cage claude --version` 查看 Claude Code 的帮助和版本。[从终端升级 Cage](maintenance.md#从终端升级-cage)
 
 **重建环境会清除虚拟磁盘中的文件与登录状态。** 确实需要用基础镜像重新创建本机虚拟机时，先备份所需文件，再在已完成配置并解锁的本机环境使用 `cage start --reset`。旧脚本里的 `cage up --reset` 会返回错误并提示改用该命令。兼容用法 `cage login --reset` 会重建虚拟机再登录 Claude，日常登录使用 `cage login`。
 
 ### 选择 Claude 账号
 
+`cage account list` 显示已登记账号的编号、固定 ID、命令行名称、Claude 邮箱和登录状态。先用邮箱确认账号。下面假设编号 `03` 对应 `sarah@example.com`。
+
+```sh
+cage account list
+cage account rename 03 sarah
+cage sarah -p "概括这个项目"           # 仅这次使用 sarah
+cage claude                           # 仍使用当前默认账号
+```
+
 | 命令 | 用途 |
 | --- | --- |
-| `cage account list` | 查看工作台已登记的 Claude 账号和编号 |
-| `cage account use 2`、`cage account use auto` | 为后续 CLI 调用选定账号，或恢复工作台的自动分配 |
-| `cage account run 2 -- -p "你好"` | 只为本次调用选择账号 |
+| `cage account use 03` | 为后续的 `cage claude` 调用固定账号 03 |
+| `cage account use auto` | 恢复工作台的自动分配 |
+| `cage account run 03 -- -p "你好"` | 沿用脚本里的编号或原有选择器，为这次调用选择账号 |
 
-登录凭据留在 Cage 环境里，Claude 使用所选账号的出口和权限设置。和工作台相同，一个环境可以同时访问多个已共享项目。[账号分配与会话接续](accounts.md)
+命令行名称可以含中文，也可以用字母、数字及 `-`、`_`、`.`。开头须是字母或数字，名称不能全是数字，也不能与其他账号或 Cage 命令重名。改名后仍可用原编号、固定 ID 或已登记的邮箱运行 `cage account run`。登录凭据留在 Cage 环境里，Claude 使用所选账号的出口和权限设置。一个环境可以同时访问多个已共享项目。[账号分配与会话接续](accounts.md)
 
 ### 从命令行在项目中运行其他程序
 

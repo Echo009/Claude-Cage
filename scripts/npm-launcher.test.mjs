@@ -20,14 +20,14 @@ test('compatible native install is reused offline and legacy commands remain unt
   const adapter = { findInstallation: async () => cli };
   const noNetwork = () => assert.fail('unexpected download');
   await native('0.3.0');
-  assert.equal(await nativeCommand('0.2.2', adapter, [], noNetwork), cli);
+  assert.equal(await nativeCommand('0.2.2', adapter, ['version'], noNetwork), cli);
   await native('0.2.1');
-  await assert.rejects(nativeCommand('0.2.1', adapter, [], noNetwork), /requires Cage 0\.2\.2/);
+  await assert.rejects(nativeCommand('0.2.1', adapter, ['version'], noNetwork), /requires Cage 0\.2\.2/);
   adapter.upgradeExisting = async (_cli, old, required) => {
     assert.equal(old, '0.2.1'); assert.equal(required, '0.2.2');
     return cli;
   };
-  await assert.rejects(nativeCommand('0.2.2', adapter, [], noNetwork), /Complete the native update/);
+  await assert.rejects(nativeCommand('0.2.2', adapter, ['version'], noNetwork), /Complete the native update/);
 });
 
 test('first run pins the tag and verifies the installed native version', { skip: process.platform === 'win32' }, async t => {
@@ -39,13 +39,14 @@ test('first run pins the tag and verifies the installed native version', { skip:
     tag = options.version;
     return { release: tag, unsigned: false, size: 12 };
   };
-  await assert.rejects(nativeCommand('0.2.2', adapter, [], planFor, async plan => plan), /requested 0\.2\.2/);
+  await assert.rejects(nativeCommand('0.2.2', adapter, ['version'], planFor, async plan => plan), /requested 0\.2\.2/);
   assert.equal(tag, 'v0.2.2');
   await writeFile(cli, '#!/bin/sh\ncase "$1" in version) echo 0.2.2-qa.1;; help) echo "cage update-tools";; *) exit 68;; esac\n', { mode: 0o700 });
   await assert.rejects(nativeCommand('0.2.2-qa.1', adapter, ['update', '--yes'], planFor, async plan => plan), /工作台的更新入口/);
+  await assert.rejects(nativeCommand('0.2.2-qa.1', adapter, ['sarah', '-p', 'private prompt'], planFor, async plan => plan), /按名称选择 Claude 账号/);
 });
 
-test('public npm update checks, help and usage errors never install Cage', async t => {
+test('npm handles read-only commands and forwards private arguments only to native builds that support them', async t => {
   const dir = await temp(t);
   const root = fileURLToPath(new URL('..', import.meta.url));
   const moduleDir = join(dir, 'packaging/npm');
@@ -55,17 +56,26 @@ test('public npm update checks, help and usage errors never install Cage', async
   await writeFile(join(dir, 'package.json'), JSON.stringify({ version: '0.3.0' }));
   const platform = { darwin: 'macos', linux: 'linux', win32: 'windows' }[process.platform];
   await writeFile(join(moduleDir, platform + '.mjs'), `
-    export const findInstallation = async () => process.env.TEST_NATIVE_VERSION ? process.execPath : null;
+    export const findInstallation = async () => {
+      if (process.env.TEST_NATIVE_VERSION === 'unverified') throw new Error('Installation could not be verified');
+      return process.env.TEST_NATIVE_VERSION ? process.execPath : null;
+    };
     export const installRelease = () => { throw new Error('Unexpected native installation'); };
     export const upgradeExisting = () => { throw new Error('Unexpected native upgrade'); };
   `);
-  // Node acts as a native executable: "version" and "update" are distinct
-  // programs so a legacy installation cannot silently receive user arguments.
+  // Each simulated native command records if the launcher invoked it.
   const trace = command => `require("node:fs").appendFileSync("native-calls", ${JSON.stringify(command + '\n')});`;
   await writeFile(join(dir, 'version'), trace('version') + 'console.log(process.env.TEST_NATIVE_VERSION)');
-  await writeFile(join(dir, 'help'), trace('help') + 'console.log(process.env.TEST_NATIVE_VERSION.endsWith("qa.4") ? "cage update [--check] [--yes]" : "cage update-tools");');
+  await writeFile(join(dir, 'help'), trace('help') + `
+    const preview = process.env.TEST_NATIVE_VERSION.split('.').at(-1);
+    console.log(preview === '1' ? 'cage update-tools' : 'cage update [--check] [--yes]');
+    if (preview === '6' || preview === '8') console.log('cage claude [args...]   Run Claude Code');
+    if (preview === '8') console.log('cage <name> [args...]   Use a named account');
+  `);
   await writeFile(join(dir, 'update'), trace('update') + 'console.log(JSON.stringify(process.argv.slice(2)));process.exitCode = 17;');
-  await writeFile(join(dir, 'claude'), trace('claude') + 'console.log(JSON.stringify(process.argv.slice(2)))');
+  for (const command of ['claude', 'sarah', 'status']) {
+    await writeFile(join(dir, command), trace(command) + 'console.log(JSON.stringify(process.argv.slice(2)))');
+  }
   const asset = 'Cage-0.3.0-' + ({ darwin: 'macos-' + (process.arch === 'arm64' ? 'arm64' : 'amd64') + '.dmg', linux: 'linux-amd64.deb', win32: 'windows-amd64-setup.exe' })[process.platform];
   const distribution = 'https://github.com/Lee-xeo/Claude-Cage/releases/download/v0.3.0/';
   const preload = join(dir, 'release.mjs');
@@ -111,10 +121,58 @@ test('public npm update checks, help and usage errors never install Cage', async
     assert.equal(legacy.calls, 'version\nhelp\n');
     assert.equal(legacy.requests, '');
   }
-  const ready = await invoke('0.3.1-qa.1', ['claude', '-p', 'hello QA']);
-  assert.equal(ready.status, 0);
-  assert.equal(ready.calls, 'version\nclaude\n');
-  assert.equal(ready.stdout.trim(), '["-p","hello QA"]');
+  for (const [version, calls] of [['', ''], ['unverified', ''], ['0.2.1', 'version\n'], ['0.3.1-qa.4', 'version\nhelp\n']]) {
+    const help = await invoke(version, []);
+    assert.equal(help.status, 0, help.stderr);
+    assert.ok(help.stdout.includes('cage claude [args...]'));
+    assert.ok(help.stdout.includes('cage <name> [args...]'));
+    assert.equal(help.calls, calls);
+    assert.equal(help.requests, '');
+    for (const args of [['-p', 'private prompt'], ['a private prompt'], [''], ['two\twords', 'private prompt']]) {
+      const loose = await invoke(version, args);
+      assert.equal(loose.status, 2);
+      assert.match(loose.stderr, /cage claude/);
+      assert.doesNotMatch(loose.stderr + loose.stdout, /private prompt/);
+      assert.equal(loose.calls + loose.requests, '');
+    }
+  }
+  const unverified = await invoke('unverified', ['sarah', '-p', 'private prompt']);
+  assert.equal(unverified.status, 1);
+  assert.match(unverified.stderr, /Installation could not be verified/);
+  assert.equal(unverified.calls + unverified.requests, '');
+  for (const [version, first] of [['0.3.1-qa.4', 'sarah'], ['0.3.1-qa.6', 'sarah'], ['0.3.1-qa.4', 'claude'], ['0.3.1-qa.4', 'sarahh']]) {
+    const legacy = await invoke(version, [first, '-p', 'private prompt']);
+    assert.equal(legacy.status, 1);
+    assert.match(legacy.stderr, /按名称选择 Claude 账号/);
+    assert.doesNotMatch(legacy.stderr + legacy.stdout, /private prompt/);
+    assert.equal(legacy.calls, 'version\nhelp\n');
+    assert.equal(legacy.requests, '');
+  }
+  for (const [version, command, calls] of [
+    ['0.3.1-qa.8', 'claude', 'version\nhelp\nclaude\n'],
+    ['0.3.1-qa.8', 'sarah', 'version\nhelp\nsarah\n'],
+    ['0.3.1', 'sarah', 'version\nsarah\n'],
+  ]) {
+    const args = ['-p', 'a quoted "word" and *', '--output-format', 'json'];
+    const ready = await invoke(version, [command, ...args]);
+    assert.equal(ready.status, 0, ready.stderr);
+    assert.equal(ready.calls, calls);
+    assert.deepEqual(JSON.parse(ready.stdout), args);
+    assert.equal(ready.requests, '');
+  }
+  for (const first of ['claude', 'sarah']) {
+    const ready = await invoke('0.3.1', [first, 'a private prompt']);
+    assert.equal(ready.status, 0, ready.stderr);
+    assert.deepEqual(JSON.parse(ready.stdout), ['a private prompt']);
+    assert.equal(ready.calls, `version\n${first}\n`);
+  }
+  const previewHelp = await invoke('0.3.1-qa.8', ['--help']);
+  assert.equal(previewHelp.status, 0);
+  assert.match(previewHelp.stdout, /Use a named account/);
+  assert.equal(previewHelp.calls, 'version\nhelp\n');
+  const status = await invoke('0.3.1-qa.4', ['status']);
+  assert.equal(status.status, 0, status.stderr);
+  assert.equal(status.calls, 'version\nstatus\n');
   const nativeUpdate = await invoke('0.2.2-qa.4', ['update', '--yes']);
   assert.equal(nativeUpdate.status, 17);
   assert.equal(nativeUpdate.stdout.trim(), '["--yes"]');

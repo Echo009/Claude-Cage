@@ -3484,5 +3484,11 @@
   "移出中转 1": "Retirer du relais 1",
   "全选当前为中转 1": "Tout ajouter au relais 1",
   "全选为中转": "Tout en relais",
-  "全选为中转 1": "Tout en relais 1"
+  "全选为中转 1": "Tout en relais 1",
+  "账号命令名": "Nom de commande du compte",
+  "Cage 编号": "Numéro Cage",
+  "Cage ID": "Identifiant Cage",
+  "Claude 邮箱": "Adresse e-mail Claude",
+  "该账号命令名已被使用，请选择其他名称": "Ce nom de commande est déjà utilisé. Choisissez-en un autre.",
+  "账号命令名须以字母或数字开头，最多 64 个字符，可含 -、_ 和 .。不能使用纯数字、内部 ID 或保留命令。": "Le nom de commande du compte doit commencer par une lettre ou un chiffre et comporter au plus 64 caractères. Les tirets (-), les tirets bas (_) et les points (.) sont autorisés. Les noms composés uniquement de chiffres, les identifiants internes et les commandes réservées sont interdits."
 }
