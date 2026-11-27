@@ -49,6 +49,10 @@ cage account use ID|auto    Select a CLI account or use workbench scheduling
 cage account run ID [--] ARGS   Use an account just for this invocation
 cage restart       Restart the local Cage service and environment using the existing disk
                    Running tasks are interrupted.
+cage update [--check] [--yes]   Update the installed Cage application
+                   --check only checks for a release. --yes confirms installation.
+                   Save your work and run cage stop yourself if the environment is in use.
+cage update-tools  Update the tools installed inside the environment
 cage install-cli   Install the terminal command for this user
 cage desktop       Open the unified Cage workbench (desktop launcher)
 cage agent         Discover and use the versioned, JSON-only external Agent interface
@@ -112,7 +116,7 @@ func run() int {
 	}
 	// The shared commands otherwise name agent-vm and suggest its installer.
 	cli.Command = "claude-cage"
-	cli.UpdateHint = "update Cage from the app, or with the installer or package that installed it"
+	cli.UpdateHint = "run 'cage update' to update Cage"
 	// --reset deletes the environment's disk with the user's files and logins.
 	cli.StaleBaseHint = "提示：Cage 的基础镜像比当前环境新。当前环境的磁盘会保留，不需要重建；请在 Cage 的“设置 > 环境与恢复”中更新环境组件或环境工具，也可以运行 cage update-tools。"
 	args := cageArgs(os.Args[1:])
@@ -123,6 +127,15 @@ func run() int {
 	if text, ok := subcommandHelp(args); ok {
 		fmt.Print(text)
 		return 0
+	}
+	var updateOptions hostUpdateOptions
+	if args[0] == "update" {
+		var err error
+		updateOptions, err = parseHostUpdateArgs(args[1:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
 	}
 	if args[0] == "up" && len(args) != 1 {
 		fmt.Fprintln(os.Stderr, "Usage: cage up")
@@ -185,6 +198,18 @@ func run() int {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return fail(err)
+	}
+	if args[0] == "update" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if err := runHostUpdate(ctx, path, updateOptions, os.Stdin, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, workbench.HostCLIDiagnostic(err.Error()))
+			if ctx.Err() != nil {
+				return 130
+			}
+			return 1
+		}
+		return 0
 	}
 	if args[0] == "interface-language" {
 		if len(args) == 3 && args[1] == "--seed-windows-id" {
@@ -800,7 +825,7 @@ func subcommandHelp(args []string) (string, bool) {
 	if len(args) < 2 || args[1] != "--help" && args[1] != "-h" || helpPassthrough[args[0]] {
 		return "", false
 	}
-	if len(args) != 2 && slices.Contains([]string{"start", "up", "login"}, args[0]) {
+	if len(args) != 2 && slices.Contains([]string{"start", "up", "login", "update"}, args[0]) {
 		return "", false
 	}
 	var lines []string
