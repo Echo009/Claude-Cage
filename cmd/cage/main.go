@@ -41,12 +41,14 @@ cage [prompt / Claude options / subcommand]
                    Run the official Claude Code in the current project. The
                    current folder is shared automatically. Example:
                    git diff | cage -p "Review this diff" --output-format json
-cage start         Start or reuse the local Cage service in the background
+cage start         Start Cage in the background and wait for its local environment
+                   --reset re-clones the VM; files and logins on its disk are lost
 cage status        Show the state of the background service and the environment
 cage account list  Show registered Claude Code accounts
 cage account use ID|auto    Select a CLI account or use workbench scheduling
 cage account run ID [--] ARGS   Use an account just for this invocation
-cage restart       Restart the local environment, interrupt its tasks, and wait until ready
+cage restart       Restart the local Cage service and environment using the existing disk
+                   Running tasks are interrupted.
 cage install-cli   Install the terminal command for this user
 cage desktop       Open the unified Cage workbench (desktop launcher)
 cage agent         Discover and use the versioned, JSON-only external Agent interface
@@ -59,8 +61,7 @@ cage guest-os --json  Check host prerequisites for a same-system guest
 cage proxy-start   Start Cage's bundled proxy core with the applied node
 cage proxy-stop    Stop Cage's core and close external networking
 cage setup         Build the isolated base VM through the specified proxy
-cage up            Start the shared Cage environment, editor and browser
-                   --reset re-clones the VM; files and logins on its disk are lost
+cage up            Open or bring forward the Cage desktop window
 cage login         Sign in to your Claude account in Cage's browser for Claude Code
                    --reset re-clones the VM before Claude sign-in; files and logins on its disk are lost
 cage access        Inspect legacy viewer credentials (diagnostics only)
@@ -73,9 +74,7 @@ cage run COMMAND   Execute a command in the shared environment: from the current
                    DIR in the environment
 cage claude ARGS   Send every following argument to Claude Code in Cage
                    (including commands such as doctor or stop <session-id>)
-cage stop          Stop the shared Cage environment, its tasks and its proxy core
-                   The background control service can continue running.
-                   --keep-proxy keeps the core running for an environment restart
+cage stop          Stop the local environment, its tasks, proxy and background service
 cage list          List this cage profile's VMs
 cage doctor        Diagnose the VM
 cage diagnostics --json PATH.zip   Export a redacted diagnostic bundle
@@ -125,12 +124,15 @@ func run() int {
 		fmt.Print(text)
 		return 0
 	}
-	if args[0] == "start" && len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "Usage: cage start")
+	if args[0] == "up" && len(args) != 1 {
+		fmt.Fprintln(os.Stderr, "Usage: cage up")
+		if slices.Contains(args[1:], "--reset") {
+			fmt.Fprintln(os.Stderr, "To rebuild the VM, use cage start --reset. Files and logins on its disk will be lost.")
+		}
 		return 2
 	}
 	var startArgs []string
-	if args[0] == "up" || args[0] == "login" {
+	if args[0] == "start" || args[0] == "login" || args[0] == "vm-start" {
 		var err error
 		startArgs, err = cli.StartArgs(args[1:])
 		if err != nil {
@@ -216,11 +218,11 @@ func run() int {
 		}
 		return installTerminalCommand()
 	}
-	if slices.Contains([]string{"claude", "account", "start", "status", "restart"}, args[0]) || len(args) == 1 && (args[0] == "login" || args[0] == "stop") {
+	if slices.Contains([]string{"claude", "account", "start", "up", "status", "restart", "login"}, args[0]) || args[0] == "stop" && len(args) == 1 {
 		action := args[0]
 		if action == "claude" {
 			action = "run"
-		} else if action != "account" && len(args) != 1 {
+		} else if action != "account" && action != "start" && action != "login" && len(args) != 1 {
 			return fail(fmt.Errorf("usage: cage %s", action))
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -234,6 +236,11 @@ func run() int {
 			return code
 		}
 		return code
+	}
+	// The controller boots or synchronizes its guest through this private
+	// subprocess. The public "up" command only opens the native desktop.
+	if args[0] == "vm-start" {
+		args[0] = "up"
 	}
 	store := diagnostics.New(filepath.Dir(path))
 	diagnostics.SetDefault(store)
@@ -676,8 +683,8 @@ func run() int {
 		}
 		args = append([]string{"setup", "--memory", fmt.Sprint(memory), "--cpus", fmt.Sprint(cpus), "--disk", fmt.Sprint(disk), "--preinstall=node,python,chromium,gh,claude,code-server"}, requireWorkbenchTools(args[1:])...)
 	}
-	if args[0] == "up" || args[0] == "login" {
-		return startEnvironment(args[0], startArgs, cli.Stdio(), cli.Main, func() error {
+	if args[0] == "up" {
+		return startEnvironment(startArgs, cli.Stdio(), cli.Main, func() error {
 			return workbench.StartGuestServices(context.Background(), path, os.Stdout, os.Stderr)
 		})
 	}
@@ -730,17 +737,14 @@ func runGuestServiceStart(script string, stdio cli.IO, invoke func([]string, cli
 	return invoke([]string{"run", "bash", "-s"}, stdio)
 }
 
-func startEnvironment(command string, args []string, stdio cli.IO, invoke func([]string, cli.IO) int, startServices func() error) int {
+func startEnvironment(args []string, stdio cli.IO, invoke func([]string, cli.IO) int, startServices func() error) int {
 	if result := invoke(args, stdio); result != 0 {
 		return result
 	}
 	if err := startServices(); err != nil {
 		return fail(err)
 	}
-	fmt.Fprintln(stdio.Stdout, "Cage local services are ready. Open Cage, run cage desktop or run 'cage agent call network.check --wait 5m' to complete the required network checks. External networking stays closed until the workbench approves this VM; no local access password is required.")
-	if command == "login" {
-		return invoke([]string{"run", "--tty", "bash", "-lc", "source /etc/profile.d/claude-cage.sh; exec claude auth login"}, stdio)
-	}
+	fmt.Fprintln(stdio.Stdout, "Cage local services are ready. External networking requires workbench verification.")
 	return 0
 }
 

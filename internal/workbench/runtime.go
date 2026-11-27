@@ -302,7 +302,8 @@ func (s *Server) monitor(ctx context.Context) {
 }
 
 func (s *Server) runCage(args ...string) error {
-	if len(args) > 0 && args[0] == "up" {
+	boot := len(args) > 0 && args[0] == "vm-start"
+	if boot {
 		if err := s.requireCurrentLinuxTransferMount(); err != nil {
 			return err
 		}
@@ -310,7 +311,7 @@ func (s *Server) runCage(args ...string) error {
 	ctx := s.operationContext()
 	// Setup and startup can both install dependencies. Downloads own their
 	// inactivity timeouts; the operation context still permits an explicit stop.
-	if len(args) != 1 || (args[0] != "setup" && args[0] != "up") {
+	if !boot && (len(args) != 1 || args[0] != "setup") {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Minute)
 		defer cancel()
@@ -340,7 +341,7 @@ func (s *Server) runCage(args ...string) error {
 	if tls12Compat {
 		cmd.Env = append(cmd.Env, cage.InstallTLS12Env+"=1")
 	}
-	if len(args) > 0 && args[0] == "up" {
+	if boot {
 		if v := resolvedGuestTheme(s.profile); v != "" {
 			cmd.Env = append(cmd.Env, cage.GuestThemeEnv+"="+v)
 		}
@@ -351,7 +352,7 @@ func (s *Server) runCage(args ...string) error {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return context.Canceled
 		}
-		action := map[string]string{"setup": "准备 Linux 环境", "up": "启动环境", "down": "停止环境", "stop": "停止环境"}[args[0]]
+		action := map[string]string{"setup": "准备 Linux 环境", "vm-start": "启动环境", "down": "停止环境", "stop": "停止环境"}[args[0]]
 		if action == "" {
 			action = "执行环境操作"
 		}
@@ -385,6 +386,10 @@ func setupProxyPreflightFailure(cause error) error {
 }
 
 func (s *Server) startEnvironment(syncTimezone bool) error {
+	return s.startEnvironmentDisk(syncTimezone, false)
+}
+
+func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 	s.desktopViews.reset()
 	s.browserViews.reset()
 	s.controlSession.close()
@@ -476,25 +481,27 @@ func (s *Server) startEnvironment(syncTimezone bool) error {
 		}
 	}
 
-	attachErr := s.attach()
-	if guestComponentsUnavailable(attachErr) {
-		return s.synchronizeEnvironment()
-	}
-	if attachErr == nil {
-		client, gateErr := s.gateClient()
-		if gateErr == nil {
-			state, e := client.Status(context.Background())
-			if e == nil {
-				if state.Mode == cage.GateOpen && state.Report != nil && state.Report.Authorizes(state.RunID, cfg.Fingerprint(), time.Now()) == nil {
-					s.publishGate(state)
-					return nil
-				}
-				return s.checkNetworkIfWanted()
-			}
+	if !rebuild {
+		attachErr := s.attach()
+		if guestComponentsUnavailable(attachErr) {
+			return s.synchronizeEnvironment()
 		}
-		s.setMessage("正在重启环境以加载 VM 外网络门槛…")
-		if err := s.stopEnvironment(); err != nil {
-			return err
+		if attachErr == nil {
+			client, gateErr := s.gateClient()
+			if gateErr == nil {
+				state, e := client.Status(context.Background())
+				if e == nil {
+					if state.Mode == cage.GateOpen && state.Report != nil && state.Report.Authorizes(state.RunID, cfg.Fingerprint(), time.Now()) == nil {
+						s.publishGate(state)
+						return nil
+					}
+					return s.checkNetworkIfWanted()
+				}
+			}
+			s.setMessage("正在重启环境以加载 VM 外网络门槛…")
+			if err := s.stopEnvironment(); err != nil {
+				return err
+			}
 		}
 	}
 	s.mu.Lock()
@@ -549,11 +556,15 @@ func (s *Server) startEnvironment(syncTimezone bool) error {
 		if err = s.runCage("setup"); err != nil {
 			return err
 		}
-		job.setSetupProgress(&SetupProgress{Phase: "services", Label: "正在启动浏览器和编辑器"})
+		job.setSetupProgress(&SetupProgress{Phase: "services", Label: "正在启动本机环境"})
 		defer job.setSetupProgress(nil)
 	}
-	s.setMessage("正在启动浏览器、编辑器与共享文件…")
-	if err = s.runCage("up"); err != nil {
+	s.setMessage("正在启动本机环境与共享文件…")
+	boot := []string{"vm-start"}
+	if rebuild {
+		boot = append(boot, "--reset")
+	}
+	if err = s.runCage(boot...); err != nil {
 		return err
 	}
 	for i := 0; i < 8; i++ {
