@@ -25,6 +25,7 @@ import { followDisplaySize } from "./remote-display.mjs";
 import { guestKeys } from "./guest-keys.mjs";
 import { RefreshCw, Clipboard, ArrowUpRight } from "lucide-react";
 import { SessionAccount } from "./session-account";
+import { PausedSession } from "./paused-session";
 import "@xterm/xterm/css/xterm.css";
 import { useTranslation, translate } from "./interface-language.mjs";
 
@@ -283,7 +284,7 @@ export function TerminalView(props) {
   return <OpenedTerminalView {...props} />;
 }
 
-function OpenedTerminalView({ session, visible, focused = true, onStatus, onControls, onAccountChanged, onLoginTab }) {
+function OpenedTerminalView({ session, visible, focused = true, onStatus, onControls, onAccountChanged, onLoginTab, onContinued }) {
   const tr = useTranslation();
   const { appearance, theme, variant } = useAppearance();
   const box = useRef(),
@@ -297,6 +298,14 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
   const revealStartup = useRef();
   const hostInput = useRef(false);
   hostInput.current = Boolean(session.host_input);
+  const paused = useRef(false);
+  paused.current = Boolean(session.paused);
+  const replayingHistory = useRef(false);
+  const discardInput = useRef(null);
+  useEffect(() => {
+    if (session.paused) discardInput.current?.();
+    if (instance.current) instance.current.options.disableStdin = Boolean(session.paused || replayingHistory.current);
+  }, [session.paused]);
   const sessionClosed = useRef(false);
   sessionClosed.current = Boolean(session.closed);
   const visibleRef = useRef(visible);
@@ -309,6 +318,13 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
     setHistoryGap(false);
     let disposed = false, emittingPaste = false, inputChain = Promise.resolve();
     let inputTimer = null, pendingInput = [], inputGeneration = 0;
+    const clearPendingInput = () => {
+      inputGeneration++;
+      clearTimeout(inputTimer);
+      inputTimer = null;
+      pendingInput = [];
+    };
+    discardInput.current = clearPendingInput;
     const enqueue = (action) => {
       const result = inputChain.then(action);
       inputChain = result;
@@ -324,6 +340,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       } catch (error) { if (!disposed) onStatus(error.message); }
     };
     const terminal = new Terminal({
+      disableStdin: paused.current,
       linkHandler: { activate(event, uri) {
         if (isClaudeLoginLink(uri)) return void activateLogin(event, uri);
         // Keep xterm's user confirmation for other explicit HTTP(S) links.
@@ -383,7 +400,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
           );
       } catch {}
     };
-    let replayingHistory = false;
+    replayingHistory.current = false;
     let outputEnded = false;
     const ws = openTerminalStream({
       url: () => runtimeSocketURL(`/terminals/${session.id}/stream`),
@@ -409,12 +426,12 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
         }
       },
       write(data, historical, done) {
-        replayingHistory = historical;
-        terminal.options.disableStdin = historical;
+        replayingHistory.current = historical;
+        terminal.options.disableStdin = historical || paused.current;
         terminal.write(data, () => {
           if (disposed) return;
-          terminal.options.disableStdin = false;
-          replayingHistory = false;
+          replayingHistory.current = false;
+          terminal.options.disableStdin = paused.current;
           done();
         });
       },
@@ -427,23 +444,18 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
         }
         // End any partial control string and return to the normal screen.
         // DECSTR resets terminal modes without erasing its existing scrollback.
-        replayingHistory = true;
+        replayingHistory.current = true;
         terminal.options.disableStdin = true;
         terminal.write("\x18\x1b\\\x1b[?1049l\x1b[!p\x1b[0m\r\n", () => {
           if (disposed) return;
-          terminal.options.disableStdin = false;
-          replayingHistory = false;
+          replayingHistory.current = false;
+          terminal.options.disableStdin = paused.current;
           done();
         });
       },
       connection(active, parked) {
         if (disposed) return;
-        if (!active) {
-          inputGeneration++;
-          clearTimeout(inputTimer);
-          inputTimer = null;
-          pendingInput = [];
-        }
+        if (!active) clearPendingInput();
         setConnected(active);
         if (parked || (!active && !outputEnded && !sessionClosed.current)) {
           setScreenReady(false);
@@ -460,7 +472,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
     });
     socket.current = ws;
     const clipboardHandler = terminal.parser.registerOscHandler(52, async (data) => {
-      if (disposed || replayingHistory || !visibleRef.current || !focusedRef.current || !box.current?.contains(document.activeElement)) return true;
+      if (disposed || replayingHistory.current || !visibleRef.current || !focusedRef.current || !box.current?.contains(document.activeElement)) return true;
       const text = terminalClipboardText(data);
       if (text === undefined) return true;
       try {
@@ -470,7 +482,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       return true;
     });
     const send = (data) => {
-      if (hostInput.current || !visibleRef.current || replayingHistory) return;
+      if (hostInput.current || paused.current || !visibleRef.current || replayingHistory.current) return;
       if (disposed || ws.readyState !== WebSocket.OPEN) throw new Error("终端已断开，请重新连接后重试");
       // A redraw can produce several synchronous device replies. Preserve
       // byte order but send each event-loop batch as one PTY input message.
@@ -479,23 +491,23 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
         inputTimer = null;
         const data = pendingInput.join("");
         pendingInput = [];
-        if (!disposed && visibleRef.current && !hostInput.current && ws.readyState === WebSocket.OPEN)
+        if (!disposed && visibleRef.current && !hostInput.current && !paused.current && ws.readyState === WebSocket.OPEN)
           ws.send(JSON.stringify({ type: "input", data }));
       }, 0);
     };
     terminal.onData((data) => {
       // Replayed history can contain DA/DSR/OSC queries; xterm's answers to
       // them belong to a past screen and would flood the shell's input.
-      if (disposed || replayingHistory || !visibleRef.current) return;
+      if (disposed || replayingHistory.current || paused.current || !visibleRef.current) return;
       const generation = inputGeneration;
       if (emittingPaste) send(data);
       else void enqueue(() => { if (generation === inputGeneration) send(data); }).catch(() => {});
     });
     const receive = (content) => {
-      if (hostInput.current) return;
+      if (hostInput.current || paused.current) return;
       const generation = inputGeneration;
       const pasteAllowed = () => generation === inputGeneration && !disposed && visibleRef.current && focusedRef.current &&
-        !hostInput.current && ws.readyState === WebSocket.OPEN;
+        !hostInput.current && !paused.current && ws.readyState === WebSocket.OPEN;
       // Attach rejection immediately, even while another image is in flight.
       const ready = Promise.resolve(content).then(value => ({ value }), error => ({ error }));
       onStatus("正在传递剪贴板内容…");
@@ -637,8 +649,8 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
     ws.setVisible(visibleRef.current);
     return () => {
       disposed = true;
-      clearTimeout(inputTimer);
-      pendingInput = [];
+      discardInput.current = null;
+      clearPendingInput();
       clearTimeout(startupTimer);
       revealStartup.current = null;
       startupRender.dispose();
@@ -677,8 +689,9 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
   return (
     <div className={`terminal-view ${visible ? "" : "concealed"}`}>
       {session.workspace_notice && <p className="connection-banner" role="status">{session.workspace_notice}</p>}
+      {visible && session.paused && <PausedSession id={session.cli_session_id} request={terminalAccountRequest} onContinued={onContinued} disabled={!connected} />}
       {session.host_input && <p className="connection-banner" role="status">{tr("正在本机终端输入。关闭本机终端后可在这里继续。")}</p>}
-      {visible && session.cli_session_id && <SessionAccount id={session.cli_session_id} request={terminalAccountRequest} compact
+      {visible && session.cli_session_id && <SessionAccount id={session.cli_session_id} request={terminalAccountRequest} paused={session.paused} compact
         onChanged={onAccountChanged} />}
       {historyGap && <p className="connection-banner" role="status">{tr("隐藏期间的输出超过回放上限，已接回最近的终端输出。")}</p>}
       <div className={`terminal-host ${preparing || !screenReady ? "terminal-preparing" : ""}`} ref={box} aria-hidden={preparing || !screenReady || undefined} />
