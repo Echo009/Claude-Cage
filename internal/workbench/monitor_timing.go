@@ -38,9 +38,8 @@ func (t *monitorTiming) stage(name string) {
 // Steady rounds repeat every few seconds. A round with one of these results
 // is recorded when the result changes, when it is slow, when the lease margin
 // is short, and otherwise once per monitorTimingQuietInterval with the number
-// of rounds left out. Every other result (failures, skips under a busy lock,
-// pauses) is always recorded.
-var monitorQuietResults = map[string]bool{"completed": true, "not_due": true, "renewed": true, "environment_not_ready": true, "job_running": true, "retry_not_due": true}
+// of rounds left out. Failures and skips under a busy lock are always recorded.
+var monitorQuietResults = map[string]bool{"completed": true, "not_due": true, "renewed": true, "environment_not_ready": true, "job_running": true, "retry_not_due": true, "network_paused": true}
 
 const (
 	monitorTimingQuietInterval = 10 * time.Minute

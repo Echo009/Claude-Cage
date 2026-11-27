@@ -187,6 +187,7 @@ func TestMonitorTimingRecordsRenewalAndSkips(t *testing.T) {
 	s.monitorSafety()
 	s.networkPaused = true
 	s.monitorSafety()
+	s.monitorSafety()
 	records = monitorTimingRecords(t, s, "safety")
 	if len(records) != 2 || records[0]["result"] != "not_due" || records[1]["result"] != "network_paused" {
 		t.Fatalf("skip reasons were lost: %v", records)
