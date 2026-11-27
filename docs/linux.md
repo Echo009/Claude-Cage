@@ -54,7 +54,7 @@ Linux 使用 Ctrl 快捷键：`Ctrl+O` 打开项目，`Ctrl+T` 新建网页，`C
 
 使用 v0.2.2 完整版时，从主机终端运行 `claude-cage login`，在 Cage 浏览器中登录 Claude 账号。然后进入项目目录运行 `claude-cage`，即可共享该目录并启动 Claude Code。若系统中 `cage` 这个命令名空闲，可用 `claude-cage install-cli` 安装短名。[本机终端命令与示例](guide/workbench.md#在本机终端使用-claude-code)
 
-关闭窗口保留后台环境与任务，再次打开 Cage 可重新连接。在应用内停止环境后退出，才能结束后台任务。Linux 本地账户使用密码解锁；设备快速解锁暂不提供。
+关闭窗口保留后台环境与任务。用 `claude-cage up` 可唤回桌面工作台，用 `claude-cage start` 可提前启动本机虚拟机。完成工作后，`claude-cage stop` 会结束本机环境里的任务，并停止虚拟机、代理和后台控制服务。Linux 本地账户使用密码解锁，设备快速解锁暂不提供。
 
 浏览器上传使用本机文件选择窗口，下载可通过 GTK“另存为”选择保存位置。侧栏“下载”提供打开文件、打开所在文件夹和再次另存为；文件按当前桌面关联的应用打开。操作与限制见[浏览器上传与下载](getting-started.md#浏览器上传与下载)。
 
