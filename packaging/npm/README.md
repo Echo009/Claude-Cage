@@ -1,0 +1,22 @@
+# 从 npm 安装 Cage
+
+安装 Node.js 20 或更新版本后，在终端运行这两条命令。npm 包名为 `claude-cage`，命令名为 `cage`。
+
+```sh
+npm install -g claude-cage
+cage version
+```
+
+首次运行时，Cage 安装与 npm 包同版本的官方桌面应用，随后输出实际运行的版本。这个入口从 Cage 0.2.2 开始提供。已经安装兼容版本的电脑会直接使用原有 Cage，继续使用原来的账户、项目和环境。使用 `npm install -g --ignore-scripts claude-cage` 也可以在首次运行时完成安装。
+
+在项目目录运行 `cage` 即可进入 Claude Code。`cage login` 打开 Cage 中的 Claude 登录页面。`cage -p` 支持标准输入，`cage update` 更新原生 Cage 应用。
+
+| 平台 | 首次运行时的安装方式 |
+| --- | --- |
+| macOS，Apple 芯片或 Intel | 校验官方签名并从 DMG 安装。机器上若已有 0.2.1，请先通过原工作台升级。 |
+| Windows x64 | 验证官方发布者签名并运行 Cage 安装程序。 |
+| Debian 或 Ubuntu x86-64 | APT 校验并安装官方软件包，普通用户通过 sudo 授权。若已有运行中的 Cage，请先保存工作、停止环境并退出工作台。 |
+
+Linux 的 Wayland 程序也可能使用 `cage` 作为命令名。如果已经安装它，请使用 `claude-cage`。将 npm 的全局命令放在自己的 npm 前缀或系统的本地程序目录，可以保留发行版管理的文件。
+
+`npm uninstall -g claude-cage` 移除 npm 入口。原生应用仍可通过系统的应用管理方式卸载。

@@ -29,7 +29,7 @@ keywords: 项目 Claude Code 主机终端 CLI cage start cage login cage up cage
 
 ## 在本机终端使用 Claude Code
 
-主机 CLI 是面向 v0.2.2 的完整版功能，可在应用自带的 `cage --help` 中查找 `cage start` 来确认当前构建是否支持。macOS 在 **Cage → 安装终端命令…** 中安装 `cage`，然后打开新终端。Windows 安装完整版后，在新开的 PowerShell 或命令提示符中使用 `cage`。Linux 可直接用 `claude-cage` 替换下文的 `cage`。短名空闲时可用 `claude-cage install-cli` 安装。
+主机 CLI 是 v0.2.2 完整版功能。有 Node.js 20 或更高版本时，可从 npm 安装。已有桌面版也可直接启用终端命令。macOS 在 **Cage → 安装终端命令…** 中安装 `cage`，然后打开新终端。Windows 安装完整版后，在新开的 PowerShell 或命令提示符中使用 `cage`。Linux 可直接用 `claude-cage` 替换下文的 `cage`。短名空闲时可用 `claude-cage install-cli` 安装。[从 npm 安装](installation.md#从-npm-安装)
 
 ```sh
 cage login
@@ -67,13 +67,15 @@ cage auth status                       # 查看 Claude 的授权状态
 | `cage status` | 分别查看后台服务与运行环境状态，工作台锁定时显示解锁提示 |
 | `cage stop` | 结束本机环境里的任务，停止虚拟机、代理核心和本机后台控制服务。磁盘和已保存的项目文件保留 |
 | `cage restart` | 重启本机后台控制服务和虚拟机，使用原来的磁盘和配置，等待环境再次就绪。运行中的任务会中断 |
+| `cage update --check` | 查看当前版本和可用的 Cage 更新，无需启动虚拟机 |
+| `cage update` | 下载并校验当前平台的新版 Cage，确认后安装。脚本可用 `--yes` 确认安装 |
 | `cage serve` | 在当前终端前台运行本机控制服务，虚拟机保持当前状态 |
 | `cage agent service.start` | 为外部 Agent 在后台启动或复用本机控制服务，虚拟机保持当前状态 |
 | `cage desktop` | 在系统浏览器中打开网页工作台 |
 
 已经配置好的本机环境可以离线启动。`cage start` 确认虚拟机和客机服务就绪后返回，外网仍须通过工作台的联网检查。终端提示「外网尚未放行」时，可以使用本地文件和终端，联网原因可在工作台查看。首次配置或解锁尚待完成时，交互式命令会打开工作台等待，脚本会收到错误和提示。
 
-遇到同名命令时，`cage claude` 可明确调用 Claude Code。例如，`cage claude stop <后台会话ID>` 只停止指定的 Claude 后台会话。`cage --help` 和 `cage --version` 查看 Cage 的命令和版本。`cage claude --help`、`cage claude --version` 查看环境内 Claude Code 的帮助和版本，`cage mcp --help` 列出它的 MCP 子命令。
+遇到同名命令时，用 `cage claude` 明确调用 Claude Code。例如，`cage claude stop <后台会话ID>` 停止指定的 Claude 后台会话，`cage claude update` 把更新指令交给环境内的 Claude Code。`cage --help` 和 `cage --version` 查看 Cage 的命令和版本。`cage claude --help`、`cage claude --version` 查看 Claude Code 的帮助和版本，`cage mcp --help` 列出它的 MCP 子命令。[从终端升级 Cage](maintenance.md#从终端升级-cage)
 
 **重建环境会清除虚拟磁盘中的文件与登录状态。** 确实需要用基础镜像重新创建本机虚拟机时，先备份所需文件，再在已完成配置并解锁的本机环境使用 `cage start --reset`。旧脚本里的 `cage up --reset` 会返回错误并提示改用该命令。兼容用法 `cage login --reset` 会重建虚拟机再登录 Claude，日常登录使用 `cage login`。
 
