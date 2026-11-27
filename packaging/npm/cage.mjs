@@ -7,9 +7,10 @@ try {
   const platform = ({ darwin: './macos.mjs', linux: './linux.mjs', win32: './windows.mjs' })[process.platform];
   if (!platform) throw new Error('This platform has no Cage desktop installer.');
   const adapter = await import(platform);
-  const executable = await nativeCommand(version, adapter);
-  process.exitCode = await runNative(executable, process.argv.slice(2));
+  const args = process.argv.slice(2);
+  const executable = await nativeCommand(version, adapter, args);
+  if (executable) process.exitCode = await runNative(executable, args);
 } catch (error) {
   console.error(`Cage: ${error.message}`);
-  process.exitCode = 1;
+  process.exitCode = error.exitCode === 2 ? 2 : 1;
 }

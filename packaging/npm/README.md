@@ -7,9 +7,11 @@ npm install -g claude-cage
 cage version
 ```
 
-首次运行时，Cage 安装与 npm 包同版本的官方桌面应用，随后输出实际运行的版本。这个入口从 Cage 0.2.2 开始提供。已经安装兼容版本的电脑会直接使用原有 Cage，继续使用原来的账户、项目和环境。使用 `npm install -g --ignore-scripts claude-cage` 也可以在首次运行时完成安装。
+首次运行 `cage version` 时，Cage 安装与 npm 包同版本的官方桌面应用，随后输出实际运行的版本。这个入口从 Cage 0.2.2 开始提供。已经安装兼容版本的电脑会直接使用原有 Cage，继续使用原来的账户、项目和环境。使用 `npm install -g --ignore-scripts claude-cage` 也可以在首次运行时完成安装。
 
 在项目目录运行 `cage` 即可进入 Claude Code。`cage login` 打开 Cage 中的 Claude 登录页面。`cage -p` 支持标准输入，`cage update` 更新原生 Cage 应用。
+
+`cage update --check` 只检查发行信息。已有支持此命令的 Cage 时，由本机程序检查自己的更新通道。尚未安装或仍在使用 0.2.1 时，npm 入口只查询与包版本对应的官方发行信息，显示安装说明。`--check` 与 `--yes` 同时使用仍只做检查。部分早期预览版尚未提供终端更新命令，请按提示从已有工作台升级。
 
 | 平台 | 首次运行时的安装方式 |
 | --- | --- |
