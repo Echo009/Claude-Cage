@@ -14,6 +14,8 @@ type monitorTiming struct {
 	started, checkpoint time.Time
 	until, verified     time.Time
 	result              string
+	gateRun             string
+	gateEpoch           uint64
 	stages              []string
 }
 
@@ -39,7 +41,7 @@ func (t *monitorTiming) stage(name string) {
 // is recorded when the result changes, when it is slow, when the lease margin
 // is short, and otherwise once per monitorTimingQuietInterval with the number
 // of rounds left out. Failures and skips under a busy lock are always recorded.
-var monitorQuietResults = map[string]bool{"completed": true, "not_due": true, "renewed": true, "environment_not_ready": true, "job_running": true, "retry_not_due": true, "network_paused": true}
+var monitorQuietResults = map[string]bool{"completed": true, "not_due": true, "renewed": true, "environment_not_ready": true, "job_running": true, "retry_not_due": true, "network_paused": true, "gate_closed": true}
 
 const (
 	monitorTimingQuietInterval = 10 * time.Minute
@@ -49,6 +51,8 @@ const (
 
 type monitorTimingLog struct {
 	result     string
+	gateRun    string
+	gateEpoch  uint64
 	recorded   time.Time
 	suppressed int
 }
@@ -74,14 +78,14 @@ func (s *Server) recordMonitorTiming(kind string, timing *monitorTiming) {
 		s.monitorTimingLogs = map[string]monitorTimingLog{}
 	}
 	last := s.monitorTimingLogs[kind]
-	if quiet && last.result == timing.result && finished.Sub(last.recorded) < monitorTimingQuietInterval && !last.recorded.After(finished) {
+	if quiet && last.result == timing.result && last.gateRun == timing.gateRun && last.gateEpoch == timing.gateEpoch && finished.Sub(last.recorded) < monitorTimingQuietInterval && !last.recorded.After(finished) {
 		last.suppressed++
 		s.monitorTimingLogs[kind] = last
 		s.monitorTimingMu.Unlock()
 		return
 	}
 	suppressed := last.suppressed
-	s.monitorTimingLogs[kind] = monitorTimingLog{result: timing.result, recorded: finished}
+	s.monitorTimingLogs[kind] = monitorTimingLog{result: timing.result, gateRun: timing.gateRun, gateEpoch: timing.gateEpoch, recorded: finished}
 	s.monitorTimingMu.Unlock()
 	_ = diagnostics.New(s.profile).Record("info", "network-monitor", fmt.Sprintf(
 		"monitor=%s started=%s duration_ms=%d result=%s verified_age_ms=%d lease_known=%t lease_remaining_start_ms=%d lease_remaining_end_ms=%d unrecorded_steady_rounds=%d %s",
