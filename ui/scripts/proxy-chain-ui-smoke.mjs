@@ -21,9 +21,10 @@ await page.route('**/api/proxy/route', r=>{
  const body=r.request().postDataJSON();
  submissions.push(body);
  const available=saved.sources.flatMap(s=>s.nodes.map(n=>n.id));
- const valid=body.node_ids.length>0 && body.node_ids.every(id=>available.includes(id)) && new Set(body.node_ids).size===body.node_ids.length;
+ const ids=body.node_ids || body.hops.flatMap(hop=>hop.node_id ? [hop.node_id] : hop.relay.node_ids);
+ const valid=ids.length>0 && ids.every(id=>available.includes(id)) && new Set(ids).size===ids.length;
  const error=failRoute ? '代理核心拒绝该配置；原配置已保留' : !valid ? '代理链节点无效' : '';
- if (!error) { saved.route=[...body.node_ids];saved.selected=body.node_ids.at(-1); }
+ if (!error) { saved.route=[...ids];saved.route_hops=body.hops;saved.selected=ids.at(-1); }
  state.status.job={id:`route-${submissions.length}`,kind:'proxy',running:false,error,message:error?'':'节点已应用；启动 Cage 环境后完成联网检查'};
  return r.fulfill({json:{id:state.status.job.id}});
 });
@@ -48,16 +49,20 @@ try {
  const before=await relativeExit();
  await via.click();
  const after=await relativeExit();
- assert.ok(Math.abs(after-before)<1,'floating dropdown must not move the following exit');
+ assert.ok(after>before+25,'expanded relay list must move the following exit down');
  const list=await page.getByRole('listbox',{name:'中转节点选项'}).boundingBox();
  const container=await page.locator('.proxy-route').boundingBox();
  assert.ok(list.x>=container.x && list.x+list.width<=container.x+container.width,'dropdown escapes its container');
  await page.screenshot({path:path.join(output,'inline-options.png')});
- await via.press('Home'); await via.press('Enter');
+ await page.keyboard.press('Escape');
+ assert.ok(Math.abs((await relativeExit())-before)<2,'closed dropdown did not restore layout');
+ await via.press('Enter');
+ await page.keyboard.press('Home');
+ await page.keyboard.press('ArrowDown');
+ await page.keyboard.press('Enter');
  assert.match(await via.innerText(), /Los Angeles/);
  assert.equal(await via.getAttribute('aria-expanded'),'false');
  assert.equal(await via.evaluate(el=>el===document.activeElement),true);
- assert.ok(Math.abs((await relativeExit())-before)<2,'collapsed dropdown did not restore layout');
  assert.equal(submissions.length,0,'editing a chain applied it early');
  await page.getByText('代理修改待应用，请点击「应用代理」',{exact:true}).waitFor();
  await page.getByRole('button',{name:'返回工作台',exact:true}).last().click();
@@ -68,7 +73,12 @@ try {
  await page.getByRole('dialog',{name:'放弃尚未应用的代理修改？',exact:true}).waitFor();
  await page.getByRole('dialog').getByRole('button',{name:'取消',exact:true}).click();
  assert.equal(await page.locator('.proxy-route-hop').count(),2);
- assert.equal(await page.getByRole('button',{name:'选择节点 🇺🇸 USA Los Angeles 02',exact:true}).isDisabled(),true,'transit can also be selected as exit');
+ await via.press('Enter');
+ const relayOptions=page.getByRole('listbox',{name:'中转节点选项'});
+ assert.match(await page.locator(':focus').innerText(),/Los Angeles/);
+ assert.equal(await relayOptions.getByRole('option',{name:/LoopsForge/}).getAttribute('aria-disabled'),'true','the fixed exit cannot also be a relay');
+ await page.keyboard.press('Escape');
+ await page.locator('summary').filter({hasText:'加密 DNS'}).click();
  await page.getByLabel('加密 DNS',{exact:true}).fill('https://dns.google/dns-query');
  await page.getByRole('button',{name:'保存设置',exact:true}).click();
  await page.waitForFunction(()=>document.querySelector('.settings-footer button.primary')?.disabled===true);
@@ -85,9 +95,24 @@ try {
  await page.reload();await enter();
  assert.match(await page.getByRole('combobox',{name:'中转节点',exact:true}).innerText(),/Los Angeles/);
  assert.match(await page.getByRole('combobox',{name:'最终出口',exact:true}).innerText(),/LoopsForge/);
+ await via.press('Enter');
+ await page.keyboard.press('End');
+ assert.match(await page.locator(':focus').innerText(),/Tokyo/);
+ await page.keyboard.press('Space');
+ assert.equal(await relayOptions.getByRole('option',{selected:true}).count(),2);
+ await page.keyboard.press('Escape');
+ await page.getByRole('button',{name:'应用代理',exact:true}).click();await idle();
+ assert.deepEqual(submissions.at(-1).hops,[{relay:{strategy:'fallback',node_ids:['entry','extra']}},{node_id:'exit'}]);
+ await page.reload();await enter();await via.press('Enter');
+ assert.equal(await relayOptions.getByRole('option',{selected:true}).count(),2);
+ assert.equal(await page.locator(':focus').getAttribute('aria-selected'),'true');
+ await page.keyboard.press('End');await page.keyboard.press('Space');await page.keyboard.press('Tab');
+ assert.equal(await via.getAttribute('aria-expanded'),'false');
+ await page.getByRole('button',{name:'应用代理',exact:true}).click();await idle();
+ assert.deepEqual(saved.route,['entry','exit']);
  await page.getByRole('button',{name:'添加中转',exact:true}).click();
  const extra=page.getByRole('combobox',{name:'中转节点 2',exact:true});
- await extra.focus();await extra.press('ArrowDown');await extra.press('End');await extra.press('Enter');
+ await extra.focus();await extra.press('ArrowDown');await page.keyboard.press('End');await page.keyboard.press('Enter');
  assert.match(await extra.innerText(),/Tokyo/);
  failRoute=true;
  await page.getByRole('button',{name:'应用代理',exact:true}).click(); await idle();
@@ -110,7 +135,10 @@ try {
  // A changed backend list cannot silently shorten a pending route.
  saved.sources[0].nodes=saved.sources[0].nodes.filter(n=>n.id!=='extra');
  await page.getByRole('button',{name:'链式代理',exact:true}).click();
- await chooseInline(page.getByRole('combobox',{name:'中转节点',exact:true}),'entry');
+ assert.equal(await page.locator('.proxy-route-hop').count(),3,'returning to chain mode must preserve the remembered hop positions');
+ assert.match(await page.getByRole('combobox',{name:'中转节点 1',exact:true}).innerText(),/Los Angeles/);
+ await page.getByRole('button',{name:'移除中转节点 2',exact:true}).click();
+ assert.deepEqual(saved.route,['exit'],'removing the stale hop must wait for explicit apply');
  await page.getByRole('button',{name:'应用代理',exact:true}).click(); await idle();
  await page.getByText('当前配置已应用',{exact:true}).waitFor();
  await page.locator('.settings-content').evaluate(el=>el.scrollTop=0);
@@ -131,5 +159,5 @@ try {
  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
  await page.screenshot({path:path.join(output,'dark.png'),animations:'disabled'});
  assert.deepEqual(errors,[]);
- console.log(JSON.stringify({passed:true,submissions:submissions.length,checks:['network-check exit-rules entry','cross-source route draft','floating options keep layout fixed','keyboard selection and focus','explicit atomic apply','reload persistence','failed apply keeps draft','retry','multiple transit nodes','undo','leave and section-change confirmation','saving DNS preserves route draft','single-node mode','narrow viewport'],browserErrors:errors}));
+ console.log(JSON.stringify({passed:true,submissions:submissions.length,checks:['network-check exit-rules entry','cross-source route draft','inline options push and restore the following exit','keyboard selection and focus','explicit atomic apply','reload persistence','failed apply keeps draft','retry','multiple transit nodes','undo','leave and section-change confirmation','saving DNS preserves route draft','single-node mode','narrow viewport'],browserErrors:errors}));
 } finally {await browser.close();}

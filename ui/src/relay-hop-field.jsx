@@ -34,11 +34,21 @@ export function RelayHopField({
   const listID = useId();
   const rootRef = useRef(null);
   const triggerRef = useRef(null);
+  const listRef = useRef(null);
+  const initialFocus = useRef(null);
   const [open, setOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     if (!open) return;
+    if (initialFocus.current) {
+      const options = listRef.current?.querySelectorAll('[role="option"]:not([aria-disabled="true"])');
+      const selected = listRef.current?.querySelector('[aria-selected="true"]:not([aria-disabled="true"])');
+      const first = options?.[0], last = options?.[options.length - 1];
+      const target = initialFocus.current === "last" ? last : initialFocus.current === "first" ? first : selected || first;
+      target?.focus();
+      initialFocus.current = null;
+    }
     const onOutside = (event) => {
       if (!rootRef.current?.contains(event.target)) {
         setOpen(false);
@@ -71,15 +81,41 @@ export function RelayHopField({
   };
 
   const handleKeyDown = (event) => {
-    if (disabled) return;
-    if (event.key === "Escape" && open) {
+    if (disabled || event.nativeEvent.isComposing) return;
+    const key = event.key;
+    if (key === "Escape" && open) {
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);
-      triggerRef.current?.focus();
-    } else if ((event.key === "Enter" || event.key === " ") && event.target === triggerRef.current) {
-      event.preventDefault();
-      setOpen((v) => !v);
+      triggerRef.current.focus();
+      return;
+    }
+    const option = event.target.closest('[role="option"]');
+    if (!option && event.target !== triggerRef.current) return;
+    if (key === "Tab" && open) {
+      if (option) triggerRef.current.focus();
+      setOpen(false);
+      return;
+    }
+    const choose = key === "Enter" || key === " ";
+    if (!choose && !["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return;
+    event.preventDefault();
+    if (!open) {
+      initialFocus.current = key === "End" ? "last" : key === "Home" ? "first" : "selected";
+      setOpen(true);
+      return;
+    }
+    const options = Array.from(listRef.current.querySelectorAll('[role="option"]:not([aria-disabled="true"])'));
+    if (!options.length) return;
+    const current = options.indexOf(option);
+    if (choose) {
+      (option || options.find(row => row.getAttribute("aria-selected") === "true") || options[0]).click();
+    } else {
+      const last = options.length - 1;
+      let next = key === "End" ? last : 0;
+      if (key === "ArrowDown") next = Math.min(current + 1, last);
+      if (key === "ArrowUp") next = current < 0 ? last : Math.max(0, current - 1);
+      options[next].focus();
     }
   };
 
@@ -226,6 +262,7 @@ export function RelayHopField({
       {open && !disabled && (
         <div
           id={listID}
+          ref={listRef}
           role="listbox"
           aria-multiselectable="true"
           aria-label={tr("{0}选项", label)}
@@ -243,12 +280,14 @@ export function RelayHopField({
                   <span
                     key={`src:${src.id}`}
                     role="option"
+                    tabIndex={-1}
                     aria-selected={selected}
                     aria-disabled={overCap}
                     className="proxy-hop-option is-source-option"
                     onClick={() => {
                       if (overCap) return;
                       onSelectSource(src.id);
+                      triggerRef.current.focus();
                       setOpen(false);
                     }}
                   >
@@ -284,6 +323,7 @@ export function RelayHopField({
                   <span
                     key={n.id}
                     role="option"
+                    tabIndex={-1}
                     aria-selected={selected}
                     aria-disabled={itemDisabled}
                     className="proxy-hop-option"
@@ -291,7 +331,10 @@ export function RelayHopField({
                       if (itemDisabled) return;
                       const wasEmpty = !isSourceMode && hop.node_ids.length === 0;
                       onToggleNode(n.id);
-                      if (wasEmpty) setOpen(false);
+                      if (wasEmpty) {
+                        triggerRef.current.focus();
+                        setOpen(false);
+                      }
                     }}
                   >
                     <span className="proxy-hop-option-main">
