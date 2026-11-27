@@ -563,7 +563,7 @@ func startControllerExecutable(ctx context.Context, configPath, exe string, extr
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	if err := startDetached(func() *exec.Cmd {
+	if err := startDetached(windowHidden, func() *exec.Cmd {
 		cmd := exec.Command(exe, "log-relay", "controller")
 		cmd.Dir = profile
 		cmd.Env = append(vm.ChildEnv(), cage.ConfigEnv+"="+configPath)
@@ -586,17 +586,24 @@ func startControllerExecutable(ctx context.Context, configPath, exe string, extr
 	}
 }
 
-// startDetached starts a background service that must outlive its caller.
+type windowVisibility bool
+
+const (
+	windowHidden  windowVisibility = false
+	windowVisible windowVisibility = true
+)
+
+// startDetached starts a process that must outlive its caller.
 // Windows first asks to leave the caller's job, which automation shells may
 // close with kill-on-close; a job that forbids leaving refuses the start, so
 // it is retried inside the job with the previous behaviour.
-func startDetached(newCommand func() *exec.Cmd) error {
+func startDetached(visibility windowVisibility, newCommand func() *exec.Cmd) error {
 	cmd := newCommand()
-	cmd.SysProcAttr = detachedProcessAttributes(true)
+	cmd.SysProcAttr = detachedProcessAttributes(true, visibility)
 	err := cmd.Start()
 	if err != nil && breakawayRefused(err) {
 		cmd = newCommand()
-		cmd.SysProcAttr = detachedProcessAttributes(false)
+		cmd.SysProcAttr = detachedProcessAttributes(false, visibility)
 		err = cmd.Start()
 	}
 	if err != nil {

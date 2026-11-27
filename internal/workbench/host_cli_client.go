@@ -136,7 +136,7 @@ func launchHostCLIDesktop(config string, windowOnly bool) error {
 	if _, err = os.Stat(command); err != nil {
 		return errors.New("无法找到随 Cage 安装的桌面窗口")
 	}
-	return startDetached(func() *exec.Cmd {
+	return startDetached(windowVisible, func() *exec.Cmd {
 		cmd := exec.Command(command, args...)
 		cmd.Env = append(os.Environ(), launchEnv...)
 		return cmd
