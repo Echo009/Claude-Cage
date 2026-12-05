@@ -145,8 +145,15 @@ export function installRemoteInput(
     }).catch(() => { if (owner === nativeOwner) { deactivateNative(); nativeFailed = true; } });
   };
   const position = (x, y) => {
-    target.style.left = `${Math.max(0, Math.min(x, window.innerWidth - 1))}px`;
+    const left = Math.max(0, Math.min(x, window.innerWidth - 1));
+    target.style.left = `${left}px`;
     target.style.top = `${Math.max(0, Math.min(y, window.innerHeight - 24))}px`;
+    if (webviewComposition()) {
+      // A 1px textarea scrolls its Pinyin text under the IME candidate window.
+      // Give the invisible control room for preedit without wrapping.
+      target.style.width = `${Math.min(480, window.innerWidth - left)}px`;
+      target.style.whiteSpace = "pre";
+    }
   };
   const showPreedit = () => {
     const allowed = (localPreedit && !caretState?.password) ||
@@ -185,6 +192,9 @@ export function installRemoteInput(
       caretKnown = true;
       if (!value?.available) { showPreedit(); deactivateNative(true); return; }
       if (!value.rect || value.rect[3] <= 0) return;
+      // Guest preedit advances its caret on each keystroke. Keep the WebView2
+      // textarea at the start of the composition so the host IME stays anchored.
+      if (composing && webviewComposition()) { showPreedit(); return; }
       const canvas = surface?.() || container.querySelector("canvas");
       const width = value.width || canvas?.width, imageHeight = value.height || canvas?.height;
       if (!width || !imageHeight) return;
