@@ -279,6 +279,10 @@ func readDialRoute(path string) dialRoute {
 			Type   string `yaml:"type"`
 			Server string `yaml:"server"`
 			Port   any    `yaml:"port"`
+			Peers  []struct {
+				Server string `yaml:"server"`
+				Port   any    `yaml:"port"`
+			} `yaml:"peers"`
 			Dialer string `yaml:"dialer-proxy"`
 		} `yaml:"proxies"`
 		Groups []struct {
@@ -290,20 +294,39 @@ func readDialRoute(path string) dialRoute {
 		return dialRoute{}
 	}
 	type proxyInfo struct {
-		endpoint string
-		dialer   string
-		anyTLS   bool
+		endpoints []string
+		dialer    string
+		anyTLS    bool
 	}
 	proxies := make(map[string]proxyInfo, len(config.Proxies))
 	direct := make(map[string]string)
 	for _, p := range config.Proxies {
-		proxies[p.Name] = proxyInfo{
-			endpoint: net.JoinHostPort(strings.Trim(p.Server, "[]"), fmt.Sprint(p.Port)),
-			dialer:   p.Dialer,
-			anyTLS:   p.Type == "anytls",
+		var endpoints []string
+		seenEndpoints := map[string]bool{}
+		addEndpoint := func(server string, port any) {
+			server = strings.TrimSpace(server)
+			if server == "" {
+				return
+			}
+			endpoint := net.JoinHostPort(strings.Trim(server, "[]"), fmt.Sprint(port))
+			if !seenEndpoints[endpoint] {
+				seenEndpoints[endpoint] = true
+				endpoints = append(endpoints, endpoint)
+			}
 		}
-		if p.Type == "hysteria2" && p.Dialer == "" {
-			direct[p.Name] = proxies[p.Name].endpoint
+		addEndpoint(p.Server, p.Port)
+		if p.Type == "wireguard" {
+			for _, peer := range p.Peers {
+				addEndpoint(peer.Server, peer.Port)
+			}
+		}
+		proxies[p.Name] = proxyInfo{
+			endpoints: endpoints,
+			dialer:    p.Dialer,
+			anyTLS:    p.Type == "anytls",
+		}
+		if p.Type == "hysteria2" && p.Dialer == "" && len(endpoints) > 0 {
+			direct[p.Name] = endpoints[0]
 		}
 	}
 	groups := make(map[string][]string, len(config.Groups))
@@ -322,7 +345,9 @@ func readDialRoute(path string) dialRoute {
 	for name := selected; name != "" && !seen[name]; {
 		seen[name] = true
 		if p, ok := proxies[name]; ok {
-			reversed = append(reversed, []string{p.endpoint})
+			if len(p.endpoints) > 0 {
+				reversed = append(reversed, p.endpoints)
+			}
 			name = p.dialer
 			continue
 		}
@@ -338,7 +363,7 @@ func readDialRoute(path string) dialRoute {
 			if !ok {
 				continue
 			}
-			hopEndpoints = append(hopEndpoints, p.endpoint)
+			hopEndpoints = append(hopEndpoints, p.endpoints...)
 			if !haveNext {
 				next, haveNext = p.dialer, true
 			} else if p.dialer != next {
@@ -360,8 +385,8 @@ func readDialRoute(path string) dialRoute {
 		hops[len(reversed)-1-i] = candidates
 	}
 	route := dialRoute{hops: hops, hysteriaTCP: direct}
-	if p := proxies[selected]; p.anyTLS && p.dialer == "" {
-		route.directAnyTLS = p.endpoint
+	if p := proxies[selected]; p.anyTLS && p.dialer == "" && len(p.endpoints) > 0 {
+		route.directAnyTLS = p.endpoints[0]
 	}
 	return route
 }

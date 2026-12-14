@@ -240,14 +240,19 @@ func runtimeProxyServers(typeName, server string, peers []struct {
 	Server string `yaml:"server"`
 }) []string {
 	var out []string
-	if server != "" {
-		out = append(out, server)
+	seen := map[string]bool{}
+	add := func(host string) {
+		host = strings.TrimSpace(host)
+		if host == "" || seen[host] {
+			return
+		}
+		seen[host] = true
+		out = append(out, host)
 	}
+	add(server)
 	if typeName == "wireguard" {
 		for _, peer := range peers {
-			if peer.Server != "" && peer.Server != server {
-				out = append(out, peer.Server)
-			}
+			add(peer.Server)
 		}
 	}
 	return out
