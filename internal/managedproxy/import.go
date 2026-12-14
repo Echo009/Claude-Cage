@@ -113,6 +113,11 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 		typ, _ := p["type"].(string)
 		server, _ := p["server"].(string)
 		notice := subscriptionNoticeLabel(name, server, p)
+		var peerErr error
+		if notice == "" && presetReasons[i] == "" && keyErrors[i] == nil {
+			peerErr = normalizeWireGuardPeers(typ, p)
+		}
+		servers := nodeServers(p)
 		issue := NodeIssue{Index: i + 1}
 		if notice != "" {
 			issue.Name = notice // Do not copy a subscription URL or token from the notice.
@@ -121,6 +126,13 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 		}
 		if types[typ] {
 			issue.Type = typ
+		}
+		hasLocalServer := false
+		for _, candidate := range servers {
+			if local.contains(candidate) {
+				hasLocalServer = true
+				break
+			}
 		}
 		switch {
 		case presetReasons[i] != "":
@@ -141,9 +153,11 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 			} else if unsupportedCoreTypes[known] != "" {
 				issue.Type, issue.Reason = known, unsupportedCoreTypes[known]
 			}
-		case server == "" || len(server) > 253:
+		case peerErr != nil:
+			issue.Reason = peerErr.Error()
+		case len(server) > 253 || len(servers) == 0 || (typ != "wireguard" && server == ""):
 			issue.Reason = "节点服务器缺失或过长"
-		case local.contains(server):
+		case hasLocalServer:
 			localCount++
 			issue.Reason = ErrLocalProxyNode.Error()
 		default:
@@ -563,6 +577,84 @@ func normalizeWireGuardPrivateKey(typ string, p map[string]any) error {
 		return errors.New("WireGuard 节点的 private-key 必须是内联的 32 字节标准 Base64，不能引用本机文件")
 	}
 	return nil
+}
+
+func normalizeWireGuardPeers(typ string, p map[string]any) error {
+	if typ != "wireguard" {
+		return nil
+	}
+	if err := normalizeImportKeys(p, "peers"); err != nil {
+		return err
+	}
+	raw, exists := p["peers"]
+	if !exists {
+		return nil
+	}
+	var items []map[string]any
+	switch list := raw.(type) {
+	case []any:
+		items = make([]map[string]any, 0, len(list))
+		for _, entry := range list {
+			peer, ok := entry.(map[string]any)
+			if !ok {
+				return errors.New("WireGuard 节点的 peers 项必须为对象")
+			}
+			items = append(items, peer)
+		}
+	case []map[string]any:
+		items = list
+	default:
+		return errors.New("WireGuard 节点的 peers 必须为列表")
+	}
+	for _, peer := range items {
+		if err := normalizeImportKeys(peer, "server"); err != nil {
+			return err
+		}
+		server, ok := peer["server"].(string)
+		if !ok || strings.TrimSpace(server) == "" || len(server) > 253 {
+			return errors.New("WireGuard peer 的 server 缺失或过长")
+		}
+	}
+	return nil
+}
+
+// nodeServers returns every configured upstream endpoint host for a node,
+// including WireGuard peers in addition to the top-level server field.
+func nodeServers(p map[string]any) []string {
+	if p == nil {
+		return nil
+	}
+	var servers []string
+	seen := map[string]bool{}
+	add := func(server string) {
+		if server == "" || seen[server] {
+			return
+		}
+		seen[server] = true
+		servers = append(servers, server)
+	}
+	if server, _ := p["server"].(string); server != "" {
+		add(server)
+	}
+	if typ, _ := p["type"].(string); typ == "wireguard" {
+		var peers []any
+		switch raw := p["peers"].(type) {
+		case []any:
+			peers = raw
+		case []map[string]any:
+			for _, item := range raw {
+				peers = append(peers, item)
+			}
+		}
+		for _, item := range peers {
+			if peer, ok := item.(map[string]any); ok {
+				if server, _ := peer["server"].(string); server != "" {
+					add(server)
+				}
+			}
+		}
+	}
+	return servers
 }
 
 // The core reads private-key as a file path unless the value contains

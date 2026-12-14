@@ -171,18 +171,15 @@ func BindInterface(data []byte, name string) ([]byte, error) {
 			if node, ok := item.(map[string]any); ok {
 				dialerProxy, _ := node["dialer-proxy"].(string)
 				if strings.TrimSpace(dialerProxy) == "" {
-					if server, _ := node["server"].(string); server != "" {
-						directServers = append(directServers, server)
-					}
+					directServers = append(directServers, nodeServers(node)...)
 				}
 			}
 		}
 		prefetchNodeHosts(directServers, name, dnsConfig, &resolver, true)
 		for _, item := range nodes {
 			if node, ok := item.(map[string]any); ok {
-				server, _ := node["server"].(string)
 				dialerProxy, _ := node["dialer-proxy"].(string)
-				if routed, _ := resolveNodeInterface(server, dialerProxy, name, dnsConfig, &resolver, true); routed != "" {
+				if routed, _ := resolveNodeServersInterface(nodeServers(node), dialerProxy, name, dnsConfig, &resolver, true); routed != "" {
 					node["interface-name"] = routed
 				} else if _, bound := node["interface-name"]; bound {
 					node["interface-name"] = name
@@ -215,10 +212,45 @@ type runtimeBindings struct {
 		ProxyServerNameserverPolicy map[string][]string `yaml:"proxy-server-nameserver-policy"`
 	} `yaml:"dns"`
 	Proxies []struct {
-		Server      string     `yaml:"server"`
+		Type        string `yaml:"type"`
+		Server      string `yaml:"server"`
+		Peers       []struct {
+			Server string `yaml:"server"`
+		} `yaml:"peers"`
 		DialerProxy routeField `yaml:"dialer-proxy"`
 		Interface   routeField `yaml:"interface-name"`
 	} `yaml:"proxies"`
+}
+
+func resolveNodeServersInterface(servers []string, dialerProxy, physical string, dnsConfig nodeDNSConfig, resolver **nodeInterfaceResolver, retryFailed bool) (string, bool) {
+	inconclusive := false
+	for _, server := range servers {
+		routed, inc := resolveNodeInterface(server, dialerProxy, physical, dnsConfig, resolver, retryFailed)
+		if routed != "" {
+			return routed, false
+		}
+		if inc {
+			inconclusive = true
+		}
+	}
+	return "", inconclusive
+}
+
+func runtimeProxyServers(typeName, server string, peers []struct {
+	Server string `yaml:"server"`
+}) []string {
+	var out []string
+	if server != "" {
+		out = append(out, server)
+	}
+	if typeName == "wireguard" {
+		for _, peer := range peers {
+			if peer.Server != "" && peer.Server != server {
+				out = append(out, peer.Server)
+			}
+		}
+	}
+	return out
 }
 
 // A service monitors one active runtime. Keep only the routing fields of
@@ -240,8 +272,10 @@ func BoundInterface(path string) (string, error) {
 	}
 	local := newLocalServers()
 	for _, proxy := range config.Proxies {
-		if local.contains(proxy.Server) {
-			return "", ErrLocalProxyNode
+		for _, server := range runtimeProxyServers(proxy.Type, proxy.Server, proxy.Peers) {
+			if local.contains(server) {
+				return "", ErrLocalProxyNode
+			}
 		}
 	}
 	return config.Interface, nil
@@ -261,11 +295,17 @@ func BindingMatches(path, physical string) bool {
 	local := newLocalServers()
 	directServers := make([]string, 0, len(config.Proxies))
 	for _, proxy := range config.Proxies {
-		if proxy.DialerProxy.invalid || proxy.Interface.invalid || local.contains(proxy.Server) {
+		if proxy.DialerProxy.invalid || proxy.Interface.invalid {
 			return false
 		}
+		servers := runtimeProxyServers(proxy.Type, proxy.Server, proxy.Peers)
+		for _, server := range servers {
+			if local.contains(server) {
+				return false
+			}
+		}
 		if strings.TrimSpace(proxy.DialerProxy.value) == "" {
-			directServers = append(directServers, proxy.Server)
+			directServers = append(directServers, servers...)
 		}
 	}
 	var resolver *nodeInterfaceResolver
@@ -277,7 +317,7 @@ func BindingMatches(path, physical string) bool {
 	)
 	prefetchNodeHosts(directServers, physical, dnsConfig, &resolver, false)
 	for _, proxy := range config.Proxies {
-		want, inconclusive := resolveNodeInterface(proxy.Server, proxy.DialerProxy.value, physical, dnsConfig, &resolver, false)
+		want, inconclusive := resolveNodeServersInterface(runtimeProxyServers(proxy.Type, proxy.Server, proxy.Peers), proxy.DialerProxy.value, physical, dnsConfig, &resolver, false)
 		have := proxy.Interface.value
 		if have == physical {
 			have = ""

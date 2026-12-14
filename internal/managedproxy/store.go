@@ -599,13 +599,14 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 
 func routeHasIPv6Server(route []string, nodes map[string]map[string]any) bool {
 	for _, id := range route {
-		server, _ := nodes[id]["server"].(string)
-		server = strings.TrimSpace(server)
-		if strings.HasPrefix(server, "[") && strings.HasSuffix(server, "]") {
-			server = server[1 : len(server)-1]
-		}
-		if addr, err := netip.ParseAddr(server); err == nil && addr.Is6() && !addr.Is4In6() {
-			return true
+		for _, server := range nodeServers(nodes[id]) {
+			server = strings.TrimSpace(server)
+			if strings.HasPrefix(server, "[") && strings.HasSuffix(server, "]") {
+				server = server[1 : len(server)-1]
+			}
+			if addr, err := netip.ParseAddr(server); err == nil && addr.Is6() && !addr.Is4In6() {
+				return true
+			}
 		}
 	}
 	return false
