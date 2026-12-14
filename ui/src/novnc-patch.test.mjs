@@ -53,13 +53,22 @@ async function importRFB() {
 }
 
 function mouse(RFB) {
-  const canvas = { setCapture() {}, getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }) };
+  const captures = [];
+  const canvas = { setCapture() { captures.push(true); }, getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }) };
   const masks = [];
   const rfb = { _canvas: canvas, dragViewport: false, _handleMouseButton: (_x, _y, mask) => masks.push(mask), _handleMouseMove() {} };
-  const send = (type, button, buttons) => RFB.prototype._handleMouse.call(rfb, {
-    type, button, buttons, clientX: 40, clientY: 30, target: canvas, stopPropagation() {}, preventDefault() {},
-  });
-  return { masks, send };
+  // `at` is when the page handles the event; timeStamp mimics WebKit's native
+  // stamp, which for a reordered tap is earlier on the press than the release.
+  const send = (type, button, buttons, at, timeStamp = at) => {
+    const now = performance.now;
+    if (at !== undefined) performance.now = () => at;
+    try {
+      RFB.prototype._handleMouse.call(rfb, {
+        type, button, buttons, timeStamp, clientX: 40, clientY: 30, target: canvas, stopPropagation() {}, preventDefault() {},
+      });
+    } finally { performance.now = now; }
+  };
+  return { masks, send, captures };
 }
 
 test("a click is pressed and released even when WebKit reports stale buttons", async (t) => {
@@ -83,6 +92,44 @@ test("a click is pressed and released even when WebKit reports stale buttons", a
   send("mousedown", 1, 0);
   send("mouseup", 1, 0);
   assert.deepEqual(masks, [4, 0, 2, 0]);
+});
+
+test("a tap that WebKit delivers as mouseup, then mousedown, is completed as a click", async (t) => {
+  const RFB = await loadRFB(t);
+  if (!RFB) return;
+  // WebKit bug 219670: with an input method active, macOS tap to click can
+  // reach the page in reverse order. The late press reads buttons 0 and no
+  // release follows; the guest must not keep the button held.
+  let { masks, send, captures } = mouse(RFB);
+  // Handled 2 ms apart, but the press carries the earlier native stamp.
+  send("mouseup", 0, 0, 1000, 500);
+  send("mousedown", 0, 0, 1002, 499);
+  assert.deepEqual(masks, [0, 1, 0]);
+  assert.equal(captures.length, 0, "no capture is left waiting for a release");
+  // A later ordinary release is harmless.
+  send("mouseup", 0, 0, 1500);
+  assert.deepEqual(masks, [0, 1, 0, 0]);
+
+  // A press that is still physically held is a real press.
+  ({ masks, send, captures } = mouse(RFB));
+  send("mouseup", 0, 0, 1000);
+  send("mousedown", 0, 1, 1002);
+  assert.deepEqual(masks, [0, 1]);
+  assert.equal(captures.length, 1);
+
+  // A quick second tap after a normal gap keeps its own release.
+  ({ masks, send } = mouse(RFB));
+  send("mousedown", 0, 0, 900);
+  send("mouseup", 0, 0, 905);
+  send("mousedown", 0, 0, 1100);
+  send("mouseup", 0, 0, 1106);
+  assert.deepEqual(masks, [1, 0, 1, 0]);
+
+  // Another button's release does not complete a left press.
+  ({ masks, send } = mouse(RFB));
+  send("mouseup", 2, 0, 1000);
+  send("mousedown", 0, 0, 1002);
+  assert.deepEqual(masks, [0, 1]);
 });
 
 test("accurate button state from Chromium and WebView2 is unchanged", async (t) => {
@@ -123,6 +170,27 @@ function paste(RFB) {
 }
 
 const ctrlV = [[0xffe1, false], [0xffe3, true], [0x76, true], [0x76, false], [0xffe3, false], [0xffe1, true]];
+
+test("queued Pinyin keeps the latest unsent preedit without crossing keys or sessions (#1552)", async t => {
+  const RFB = await loadRFB(t);
+  if (!RFB) return;
+  const p = paste(RFB);
+  t.after(p.restore);
+  RFB.messages.clientFence = (_socket, _flags, payload) => queueMicrotask(() => p.fence(payload));
+  const sent = [];
+  p.rfb._cageSendKey = () => sent.push("key");
+  const submit = (session, mode, text) =>
+    p.rfb.cageRunInput(() => sent.push(text), { session, mode });
+  submit("a", "begin", "start");
+  submit("a", "update", "z");
+  submit("a", "update", "zh");
+  p.rfb.sendKey(0xffe1, "ShiftLeft", true);
+  submit("a", "update", "zhong");
+  submit("b", "update", "w");
+  submit("b", "update", "wo");
+  await submit("b", "commit", "我");
+  assert.deepEqual(sent, ["start", "zh", "key", "zhong", "wo", "我"]);
+});
 
 test("Windows Desktop commits to the current field with clipboard sync offline", async (t) => {
   const RFB = await loadRFB(t);

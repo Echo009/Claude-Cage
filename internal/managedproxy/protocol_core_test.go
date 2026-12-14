@@ -205,22 +205,7 @@ func TestCoreCarriesEveryProtocol(t *testing.T) {
 	}
 	s.Selected, s.Port = nodes[protocolCases[0].name], 0
 	prepareCoreSocket(t, profile)
-	raw, err := s.Runtime(profile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The importer refuses nodes on this machine, so only the generated
-	// configuration of this test points the imported name at the local server.
-	var config map[string]any
-	if err := yaml.Unmarshal(raw, &config); err != nil {
-		t.Fatal(err)
-	}
-	for _, proxy := range config["proxies"].([]any) {
-		proxy.(map[string]any)["server"] = "127.0.0.1"
-	}
-	if raw, err = yaml.Marshal(config); err != nil {
-		t.Fatal(err)
-	}
+	raw := localProtocolRuntime(t, s, profile)
 	clientLog := startProtocolCore(t, core, Dir(profile), raw)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -239,6 +224,27 @@ func TestCoreCarriesEveryProtocol(t *testing.T) {
 			}
 		})
 	}
+}
+
+func localProtocolRuntime(t *testing.T, s Store, profile string) []byte {
+	t.Helper()
+	raw, err := s.Runtime(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The importer refuses nodes on this machine, so only the generated
+	// configuration of this test points the imported name at the local server.
+	var config map[string]any
+	if err := yaml.Unmarshal(raw, &config); err != nil {
+		t.Fatal(err)
+	}
+	for _, proxy := range config["proxies"].([]any) {
+		proxy.(map[string]any)["server"] = "127.0.0.1"
+	}
+	if raw, err = yaml.Marshal(config); err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 // startProtocolCore runs the core on a configuration until the test ends and
@@ -333,6 +339,63 @@ func writeProtocolCertificate(t *testing.T, dir string) {
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), pem.EncodeToMemory(block), 0600); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// #1695: a successful single node does not exercise dialer-proxy. Observe
+// the destination at each server so bypassing the relay cannot pass.
+func TestCoreCarriesAnyTLSChain(t *testing.T) {
+	if os.Getenv("CAGE_PROXY_INTEGRATION") != "1" {
+		t.Skip("requires a test binary beside the bundled Mihomo")
+	}
+	core, err := CorePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer target.Close()
+	startNode := func() (int, string) {
+		dir := t.TempDir()
+		writeProtocolCertificate(t, dir)
+		port, release := reserveTestMixedPort(t)
+		server := fmt.Sprintf("listeners: [{name: node, type: anytls, users: {u: %s}, certificate: ./cert.pem, private-key: ./key.pem, listen: 127.0.0.1, port: %d}]\nrules: ['MATCH,DIRECT']\n", protocolPassword, port)
+		release()
+		path := startProtocolCore(t, core, dir, []byte(server))
+		waitForProtocol(t, "AnyTLS listener", func() bool { return strings.Contains(protocolLogTail(path), "[node] proxy listening at") })
+		return port, path
+	}
+	relay, relayLog := startNode()
+	exit, exitLog := startNode()
+	profile := t.TempDir()
+	s, err := Load(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, port := range []int{relay, exit} {
+		name := fmt.Sprintf("node%d", i)
+		link := fmt.Sprintf("anytls://%s@%s:%d?sni=%s&insecure=1#%s", protocolPassword, protocolHost, port, protocolHost, name)
+		if err := s.Import(name, "", []byte(link), name, 0, ""); err != nil {
+			t.Fatal(err)
+		}
+		s.Chain = append(s.Chain, s.Sources[i].Nodes[0].ID)
+	}
+	s.Selected, s.Port = s.Chain[1], 0
+	prepareCoreSocket(t, profile)
+	raw := localProtocolRuntime(t, s, profile)
+	client := startProtocolCore(t, core, Dir(profile), raw)
+	waitForProtocol(t, "AnyTLS route", func() bool { return API(t.Context(), profile, "GET", "/proxies/"+Group, nil, nil) == nil })
+	if _, err := ProbeDelay(t.Context(), profile, Group, target.URL); err != nil {
+		t.Fatalf("%v\n%s", err, protocolLogTail(client))
+	}
+	for _, hop := range []struct{ log, destination string }{
+		{relayLog, fmt.Sprintf("127.0.0.1:%d", exit)},
+		{exitLog, target.Listener.Addr().String()},
+	} {
+		if out := protocolLogTail(hop.log); !strings.Contains(out, " --> "+hop.destination+" ") {
+			t.Errorf("missing hop to %s: %s", hop.destination, out)
 		}
 	}
 }

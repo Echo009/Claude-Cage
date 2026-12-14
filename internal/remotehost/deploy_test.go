@@ -88,6 +88,7 @@ func TestDeploymentErrorMapsExitStatus(t *testing.T) {
 		{62, "cloud_setup_failed", []string{"cgroup v2"}},
 		{77, "cloud_setup_failed", []string{"user@<UID>.service", "Delegate=cpu memory pids", "daemon-reload", "重新登录"}},
 		{78, "cloud_setup_failed", []string{"架构不匹配"}},
+		{79, "cloud_setup_failed", []string{"原安装包", "空的配置目录"}},
 		{99, "server_entry_failed", nil},
 	} {
 		var got *Error

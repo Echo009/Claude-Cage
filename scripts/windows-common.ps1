@@ -9,6 +9,50 @@ function Invoke-BuildTool {
     if ($LASTEXITCODE -ne 0) { throw "$Tool failed with exit code $LASTEXITCODE" }
 }
 
+function Assert-NoCageDataInBuildOutput {
+    param([string]$Directory)
+
+    $dataPath = Join-Path $Directory 'CageData'
+    if (Test-Path -LiteralPath $dataPath) {
+        throw "Build output contains CageData user data at '$dataPath'. Choose a separate -OutputDirectory or move the storage using Cage Settings."
+    }
+}
+
+function Publish-WindowsBuild {
+    param([Parameter(Mandatory)][string]$Candidate, [Parameter(Mandatory)][string]$OutputDirectory)
+
+    # Cage may have initialized storage in the old build while this build was running.
+    Assert-NoCageDataInBuildOutput $OutputDirectory
+    [IO.Directory]::CreateDirectory((Split-Path $OutputDirectory -Parent)) | Out-Null
+    $previousOutput = $null
+    if (Test-Path -LiteralPath $OutputDirectory) {
+        $marker = Join-Path $OutputDirectory 'Cage.install-id'
+        if (-not (Test-Path -LiteralPath $marker) -or (Get-Content -LiteralPath $marker -Raw) -ne 'io.github.lee-xeo.claude-cage') {
+            throw 'Output directory exists and is not a Cage build.'
+        }
+        $previousOutput = $OutputDirectory + '.previous-' + [guid]::NewGuid().ToString('N')
+        [IO.Directory]::Move($OutputDirectory, $previousOutput)
+    }
+    try {
+        # Move-Item falls back to moving individual files when the workbench
+        # still holds a handle. Only retry the intact directory rename.
+        for ($attempt = 0; ; $attempt++) {
+            try { [IO.Directory]::Move($Candidate, $OutputDirectory); break }
+            catch [IO.IOException] {
+                $code = $_.Exception.GetBaseException().HResult -band 0xffff
+                if (-not $IsWindows -or $code -notin @(5, 32) -or $attempt -ge 10) { throw }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+    } catch {
+        if ($previousOutput -and -not (Test-Path -LiteralPath $OutputDirectory)) {
+            [IO.Directory]::Move($previousOutput, $OutputDirectory)
+        }
+        throw
+    }
+    if ($previousOutput) { Remove-Item -LiteralPath $previousOutput -Recurse -Force }
+}
+
 function Get-WindowsWorkbenchTestBase {
     param([switch]$WorkbenchProfile)
     if ($env:RUNNER_TEMP) { return [IO.Path]::GetFullPath($env:RUNNER_TEMP) }
@@ -327,6 +371,38 @@ function Get-BuildCommand {
     if (-not $Optional) { throw "Missing build tool: $($Names -join ' or ')" }
 }
 
+# The dotnet host can run even when Windows rejects the SDK's native Roslyn
+# launcher before compilation (#1714). Probe the pinned SDK, not a csc on PATH.
+function Assert-WindowsCSharpCompiler {
+    param([string]$DotNet, [string]$Sdk)
+    $sdkPattern = '^' + [regex]::Escape($Sdk) + '\s+\[(.+)\]$'
+    $compiler = $null
+    foreach ($line in (& $DotNet --list-sdks)) {
+        if ($line -match $sdkPattern) {
+            $compiler = Join-Path $Matches[1] "$Sdk/Roslyn/bincore/csc.exe"
+            break
+        }
+    }
+    if (-not $compiler -or -not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+        throw "Could not locate Roslyn csc.exe for .NET SDK $Sdk using '$DotNet --list-sdks'. Check the SDK installation."
+    }
+    # Retain stderr and the native exit code even with ErrorActionPreference=Stop.
+    $PSNativeCommandUseErrorActionPreference = $false
+    $output = (& $compiler -version 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) {
+        throw (Get-CSharpCompilerPreflightError $compiler $LASTEXITCODE $output)
+    }
+}
+
+function Get-CSharpCompilerPreflightError {
+    param([string]$Compiler, [int]$ExitCode, [string]$Output)
+    $message = "Roslyn '$Compiler -version' failed before the QEMU build (exit code $ExitCode)."
+    if ($Output -match "Windows doesn't fully support CET") {
+        $message += ' Install the available Windows updates, restart Windows, and rerun the build. See docs/windows.md#windows-源码构建.'
+    }
+    return "$message`n$Output"
+}
+
 function Get-NodeCopyPreflightError {
     param([string]$Node, [string]$Version, [long]$ExitCode, [string]$Directory)
     if ($ExitCode -eq 0) { return $null }
@@ -409,7 +485,7 @@ function Assert-WindowsRepositoryLinks {
     $examples = @($broken | Select-Object -First 3 | ForEach-Object { $_.Path }) -join ', '
     throw ("$($broken.Count) Git symbolic links in the checkout do not match their targets, for example $examples. " +
         'Without symbolic link support Git writes them as text files that contain only the target path, and the Lima templates would be built incorrectly. ' +
-        'Run .\scripts\link-windows.ps1 to restore them with hard links, which needs no administrator rights, or enable Windows Developer Mode and clone again with git clone -c core.symlinks=true. ' +
+        'Run .\scripts\link-windows.ps1 to restore them without administrator rights (using file copies on FAT volumes), or enable Windows Developer Mode and clone again with git clone -c core.symlinks=true. ' +
         'See docs/windows.md#windows-源码构建.')
 }
 
@@ -480,6 +556,20 @@ function Get-VerifiedDependency {
     $actual = (Get-FileHash -LiteralPath $path -Algorithm $Dependency.algorithm).Hash
     if ($actual -ne $Dependency.hash) { throw "Dependency checksum mismatch: $($Dependency.file). Remove the cached file and retry." }
     return $path
+}
+
+function Get-WindowsCloudKitDependencies {
+    param([Parameter(Mandatory)][string]$Node)
+    # Let the bundler select online architectures. Use the same HTTPS fallback
+    # and digest checks as the other Windows build artifacts.
+    $kit = Join-Path $PSScriptRoot 'bundle-cloud-kit.mjs'
+    $cache = Join-Path (Split-Path $PSScriptRoot -Parent) '_output/linux-deps'
+    $assets = Invoke-BuildTool $Node @($kit, '--list-dependencies') | ConvertFrom-Json
+    foreach ($asset in $assets) {
+        $dependency = @{ file = $asset.file; url = $asset.url; hash = $asset.sha256; algorithm = 'SHA256' }
+        $path = Get-VerifiedDependency $dependency $cache
+        Write-Host "Verified cloud kit dependency at $path"
+    }
 }
 
 function Assert-SevenZipFormats {

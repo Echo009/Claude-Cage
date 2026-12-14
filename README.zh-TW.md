@@ -72,7 +72,7 @@ Claude Cage 在一個小型的 Debian 13 環境裡執行官方 Claude Code 和 C
 把這句話發給你的 agent（codex，dsh，workbuddy，反正不會是 claude code😁）
 
 ```markdown
-幫我拉取 https://github.com/Lee-xeo/Claude-Cage 的最新原始碼，打包安裝，將我匯出的上游節點設定 [檔案路徑] 匯入 Cage。若使用代理鏈，請依序設定中繼節點和出口節點。確認對外的公用 IP 為 [預期 IP]。全程盯著，有問題直接修復，必要時順手向專案提交 issue，幫助改善相容性。
+請依照 https://claude-cage.com/agent.md 幫我安裝並設定 Cage。先在本平台預設位置尋找已安裝的 Cage CLI，執行 `agent capabilities` 並核對回傳 JSON 中的 protocol 和 operations；沒有可用的 CLI 時，以官方 Release 安裝檔（校驗 SHA256SUMS）安裝或升級，再重新探測。從原始碼建置前先徵得我的同意。將我匯出的上游節點設定 [檔案路徑] 匯入 Cage。若使用代理鏈，請依序設定中繼節點和出口節點。確認對外的公用 IP 為 [預期 IP]。保留現有帳戶、專案和虛擬機資料。需要系統授權或想向專案提交 issue 時先問我；遇到問題時告訴我原因和建議的處理方式。
 ```
 
 Clash/Mihomo 或 sing-box 在本機監聽的位址（如 `127.0.0.1:7890`）不能作為上游節點。 [遷移現有代理鏈](docs/guide/network.md#把原客户端的代理链迁到-cage)

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
@@ -88,6 +89,7 @@ func TestSuspendBlocksRecoveryAndCancelsInFlightDial(t *testing.T) {
 				dialCanceled <- struct{}{}
 				return nil, ctx.Err()
 			}
+			dialStarted <- struct{}{}
 			return nil, errors.New("dial attempted after resume")
 		},
 	}
@@ -127,7 +129,76 @@ func TestSuspendBlocksRecoveryAndCancelsInFlightDial(t *testing.T) {
 	if !c.Resume() {
 		t.Fatal("Resume returned false with no UI listener")
 	}
-	if got := dials.Load(); got < 2 {
-		t.Fatalf("expected Resume to re-enable recovery dial, got %d dials", got)
+	select {
+	case <-dialStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Resume did not re-enable recovery")
 	}
+}
+
+func TestResumeDoesNotWaitForSuspendedRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		var dials atomic.Int32
+		c := &Client{recoverLink: func(ctx context.Context) (*mobilelink.Client, error) {
+			if dials.Add(1) == 1 {
+				<-ctx.Done()
+				// The cancelled transport can still be unwinding when iOS resumes.
+				<-release
+				return nil, ctx.Err()
+			}
+			return nil, errors.New("relay offline")
+		}}
+		defer c.Close()
+		go c.Do(context.Background(), http.MethodGet, "/api/mobile/cli/projects", nil)
+		synctest.Wait()
+		c.Suspend()
+		time.Sleep(12 * time.Hour)
+		start := time.Now()
+		ok := c.Resume()
+		synctest.Wait()
+		if !ok || dials.Load() != 2 || time.Since(start) > time.Second {
+			t.Fatalf("foreground failed to start a fresh lookup after %s, attempts=%d", time.Since(start), dials.Load())
+		}
+	})
+}
+
+func TestSlowComputerDoesNotBlockForegroundOrNextSuspend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var slowLookups, activeLookups atomic.Int32
+		var canceled atomic.Bool
+		slow := &Client{recoverLink: func(ctx context.Context) (*mobilelink.Client, error) {
+			slowLookups.Add(1)
+			<-ctx.Done()
+			canceled.Store(true)
+			return nil, ctx.Err()
+		}}
+		active := &Client{recoverLink: func(ctx context.Context) (*mobilelink.Client, error) {
+			activeLookups.Add(1)
+			return nil, errors.New("test lookup")
+		}}
+		// Both native shells restore their computers on a single serial queue.
+		for _, c := range []*Client{slow, active} {
+			c.Suspend()
+			defer c.Close()
+			defer c.Suspend()
+		}
+		start := time.Now()
+		for _, c := range []*Client{slow, active} {
+			if !c.Resume() {
+				t.Fatal("local workspace was discarded")
+			}
+		}
+		go slow.Do(t.Context(), http.MethodGet, "/api/mobile/cli/projects", nil)
+		synctest.Wait()
+		if elapsed := time.Since(start); elapsed > time.Second || activeLookups.Load() != 1 || slowLookups.Load() != 1 {
+			t.Fatalf("foreground took %v, selected lookups=%d slow lookups=%d", elapsed, activeLookups.Load(), slowLookups.Load())
+		}
+		slow.Suspend()
+		synctest.Wait()
+		if !canceled.Load() {
+			t.Fatal("backgrounding left the slow lookup running")
+		}
+	})
 }

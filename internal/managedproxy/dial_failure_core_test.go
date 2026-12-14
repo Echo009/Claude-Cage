@@ -38,6 +38,10 @@ func TestCoreLogNamesTheStepADialStoppedAt(t *testing.T) {
 	}
 	web := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(web.Close)
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusFound)
+	}))
+	t.Cleanup(redirect.Close)
 	secure := httptest.NewUnstartedServer(http.NotFoundHandler())
 	secure.Config.ErrorLog = log.New(io.Discard, "", 0) // every handshake here is refused by the core
 	secure.StartTLS()
@@ -93,6 +97,7 @@ func TestCoreLogNamesTheStepADialStoppedAt(t *testing.T) {
 		{"refused", fmt.Sprintf("{type: trojan, server: %s, port: %d, password: x, skip-cert-verify: true}", protocolHost, freeLocalPort(t, false)), DialStageConnect, "refused"},
 		{"certificate", fmt.Sprintf("{type: trojan, server: %s, port: %d, password: x, sni: %s}", protocolHost, port(secure.Listener.Addr()), protocolHost), DialStageHandshake, "certificate"},
 		{"not-tls", fmt.Sprintf("{type: trojan, server: %s, port: %d, password: x, skip-cert-verify: true}", protocolHost, port(web.Listener.Addr())), DialStageHandshake, "not-tls"},
+		{"redirect", fmt.Sprintf("{type: http, server: %s, port: %d}", protocolHost, port(redirect.Listener.Addr())), DialStageHandshake, "http-302"},
 		{"silent", fmt.Sprintf("{type: trojan, server: %s, port: %d, password: x, skip-cert-verify: true}", protocolHost, port(silent.Addr())), DialStageHandshake, "timeout"},
 		{"rejected", fmt.Sprintf("{type: hysteria2, server: %s, port: %d, password: wrong, sni: %s, skip-cert-verify: true}", protocolHost, hysteria, protocolHost), DialStageHandshake, "rejected"},
 		{"not-found", fmt.Sprintf("{type: trojan, server: %s, port: 443, password: x}", missing), DialStageResolve, "not-found"},

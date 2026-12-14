@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,12 +20,17 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 )
 
 func agentTestController(t *testing.T) *Server {
 	t.Helper()
-	s := testServer(t)
+	return serveAgentController(t, testServer(t))
+}
+
+func serveAgentController(t *testing.T, s *Server) *Server {
+	t.Helper()
 	identity, err := currentController()
 	if err != nil {
 		t.Fatal(err)
@@ -626,5 +632,60 @@ func TestAgentReleasesDesktopOnboardingWithoutQuittingWindow(t *testing.T) {
 func TestAgentAuthenticationFailureOpensDesktop(t *testing.T) {
 	if e := agentHTTPError(401); e.Code != "authentication_failed" || e.NextAction != "open_desktop" {
 		t.Fatalf("rejected session points at a controller restart: %+v", e)
+	}
+}
+
+func TestAgentLocationFailureReturnsOnlyMeasuredIPAndKeepsGateClosed(t *testing.T) {
+	s, gate := grantedToolUpdateServer(t)
+	s.setJobForTest(Job{})
+	serveAgentController(t, s)
+	oldStore := diagnostics.Default()
+	store := diagnostics.New(s.profile)
+	diagnostics.SetDefault(store)
+	physical, probe := physicalProxyInterface, probeEnvironmentLocation
+	t.Cleanup(func() {
+		physicalProxyInterface, probeEnvironmentLocation = physical, probe
+		diagnostics.SetDefault(oldStore)
+	})
+	physicalProxyInterface = func(context.Context) (string, error) { return "en0", nil }
+	const ip = "8.8.4.4"
+	probeEnvironmentLocation = func(ctx context.Context, _ cage.Config, _ Preferences) (Location, error) {
+		client := &http.Client{Transport: browserTransport(func(*http.Request) (*http.Response, error) {
+			return locationResponse(429, "private-provider-body"), nil
+		})}
+		_, err := lookupLocation(ctx, client, net.ParseIP(ip), exitpolicy.LookupOptions{})
+		return Location{IP: ip, CheckedAt: time.Now()}, err
+	}
+	body, err := AgentCall(t.Context(), s.configPath, "settings.get", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = AgentCall(t.Context(), s.configPath, "settings.probe", body)
+	var ae *AgentError
+	if !errors.As(err, &ae) || ae.HTTPStatus != 400 || gate.Status().Mode != cage.GateClosed {
+		t.Fatalf("failed location granted access or lost the error: %v %s", err, gate.Status().Mode)
+	}
+	wire, _ := json.Marshal(ae)
+	if ae.Code != "location_rate_limited" || !strings.Contains(string(wire), `"measured_ip":"`+ip+`"`) || !ae.Retryable || strings.Contains(ae.Message, ip) || strings.Contains(ae.Message, "private-provider-body") {
+		t.Fatalf("bad agent failure %s", wire)
+	}
+	w := request(s, "POST", "/api/settings/probe", s.origin, string(body), true)
+	if w.Code != 400 || strings.Contains(w.Body.String(), ip) || !strings.Contains(w.Body.String(), "HTTP 429") {
+		t.Fatalf("UI response %d %s", w.Code, w.Body.String())
+	}
+	events, err := store.EventsSince(time.Now().Add(-time.Minute), "api")
+	if err != nil || len(events) == 0 {
+		t.Fatal("missing diagnostic events", err)
+	}
+	for _, e := range events {
+		if strings.Contains(e.Message, ip) {
+			t.Fatal("measured IP in logs")
+		}
+	}
+	export := request(s, "GET", "/api/diagnostics/export", "", "", true)
+	for file, data := range diagnosticContents(t, export.Body.Bytes()) {
+		if strings.Contains(data, ip) || strings.Contains(data, "private-provider-body") {
+			t.Fatalf("sensitive data in %s", file)
+		}
 	}
 }

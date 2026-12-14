@@ -348,3 +348,18 @@ func TestShareLinkShadowrocketImport(t *testing.T) {
 		t.Fatalf("skip report = %s", report)
 	}
 }
+
+func TestShadowrocketFingerprintAlias(t *testing.T) {
+	for _, scheme := range []string{"vless", "vmess"} {
+		link := srLink(scheme, base64.StdEncoding, "auto:"+srUUID+"@192.0.2.10:443", "remarks=SR&tls=1&fingerprint=safari")
+		for _, extra := range []string{"", "&fp=safari", "&fp="} {
+			nodes, err := Parse([]byte(link+extra), "snapshot")
+			if err != nil || len(nodes) != 1 || nodes[0].Config["client-fingerprint"] != "safari" {
+				t.Errorf("%s %s: %v %v", scheme, extra, nodes, err)
+			}
+		}
+		if nodes, err := Parse([]byte(link+"&fp=chrome"), "snapshot"); err == nil || len(nodes) > 0 || !strings.Contains(err.Error(), "fp/fingerprint") {
+			t.Errorf("%s: expected rejection with conflicting parameter names, got %v", scheme, err)
+		}
+	}
+}

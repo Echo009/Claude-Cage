@@ -62,6 +62,18 @@ func TestExecutionFailureNamesUnmountablePath(t *testing.T) {
 	}
 }
 
+func TestUnmountedShareFailureStaysActionable(t *testing.T) {
+	for _, output := range []string{
+		"错误：虚拟机「proj」的基础共享已脱挂，虚拟机仍在运行。请先保存工作。（代码 share.unmounted）",
+		"Error: the project share is not mounted in VM 'proj'. The VM is still running. Pass --repair to stop it and remount the share.",
+	} {
+		message := executionFailure("启动环境", errors.New("exit status 1"), output).Error()
+		if !strings.Contains(message, "基础共享已脱挂") || !strings.Contains(message, "不会自动重启") || !strings.Contains(message, "share.unmounted") || strings.Contains(message, "Pass --repair") {
+			t.Fatalf("%q", message)
+		}
+	}
+}
+
 func TestDirectoryProbeFailureOffersRetry(t *testing.T) {
 	output := "Error: could not verify directory access in VM 'proj': guest probe exited with status 255. Check the guest connection and retry."
 	message := executionFailure("启动环境", errors.New("exit status 1"), output).Error()
@@ -152,6 +164,25 @@ func TestExecutionFailureNamesLimaSocketPath(t *testing.T) {
 	} {
 		if msg := executionFailure("审核请求", errors.New("exit status 1"), line).Error(); strings.Contains(msg, cage.LimaSocketPathReason) {
 			t.Fatalf("unrelated error reported as a Lima socket failure: %q", msg)
+		}
+	}
+}
+
+// #1569: a rejected signing key must identify the download and the next step,
+// without labelling an unrelated curl failure as a Desktop install problem.
+func TestDesktopSigningKeyDenied(t *testing.T) {
+	for _, line := range []string{
+		"curl: (22) The requested URL returned error: 403",
+		"curl: (56) The requested URL returned error: 403",
+	} {
+		message := executionFailure("安装或更新环境软件", errors.New("exit status 22"), "正在验证 Anthropic 安装源…\n"+line).Error()
+		for _, want := range []string{"签名密钥", "downloads.claude.ai", "HTTP 403", "节点"} {
+			if !strings.Contains(message, want) {
+				t.Fatalf("missing %s: %s", want, message)
+			}
+		}
+		if message := executionFailure("安装或更新环境软件", errors.New("exit status 22"), line).Error(); strings.Contains(message, "签名密钥") {
+			t.Fatal(message)
 		}
 	}
 }

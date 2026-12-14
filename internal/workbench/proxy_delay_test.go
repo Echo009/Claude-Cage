@@ -227,3 +227,27 @@ func TestProxyDelayReplyNamesFallbackTarget(t *testing.T) {
 		t.Fatalf("single reply %d %s, want %s", w.Code, w.Body.String(), want)
 	}
 }
+
+func TestProxyDelayDistinguishesLoadedNodeFailures(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+		text   string
+	}{
+		{404, "unloaded", "节点未载入核心"},
+		{503, "upstream", "连接节点或上游代理时出错"},
+		{504, "timeout", "测速超时"},
+		{500, "", "代理核心返回 HTTP 500"},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			s := testServer(t)
+			p, _ := managedproxy.Load(s.profile)
+			fakeDelayCore(t, s.profile, map[string]int{proxyDelayPrimaryURL: tc.status, proxyDelayFallbackURL: tc.status})
+			single, _ := json.Marshal(proxyInput{NodeID: p.Selected})
+			w := request(s, "POST", "/api/proxy/delay", s.origin, string(single), true)
+			if got := w.Header().Get("X-Cage-Proxy-Delay"); w.Code != http.StatusBadRequest || got != tc.code || !strings.Contains(w.Body.String(), tc.text) {
+				t.Fatalf("single delay status=%d code=%q message=%s", w.Code, got, w.Body.String())
+			}
+		})
+	}
+}

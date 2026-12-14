@@ -18,10 +18,8 @@ func PhoneDesktopProvisionScript() string {
 sudo install -d -m 0755 /usr/local/lib/phone-desktop
 if [ -x /usr/bin/claude-desktop ] && { ! command -v xsettingsd >/dev/null || ! /usr/bin/python3 -c 'from PIL import Image; from Xlib.ext import composite,xtest' 2>/dev/null; }; then
   {
-    sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get \
-      -o 'APT::Update::Pre-Invoke::=find /var/lib/apt/lists -maxdepth 1 -type f -name "*_Packages*" -empty -delete' \
-      -o APT::Update::Error-Mode=any update </dev/null &&
-    sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get install -y --no-install-recommends python3-pil python3-xlib xsettingsd </dev/null
+    cage_apt_get update &&
+    cage_apt_get install -y --no-install-recommends python3-pil python3-xlib xsettingsd
   } ||
     printf '%s\n' '手机 Desktop 组件暂未就绪，可在电脑上修复 Desktop 安装。' >&2
 fi

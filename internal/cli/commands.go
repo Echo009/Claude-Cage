@@ -232,7 +232,12 @@ func SplitRun(args []string) (workdir string, tty, vmOptions bool, command []str
 	}
 	opts := newVMOpts()
 	command, tty, err = opts.split(args)
-	return workdir, tty, opts != newVMOpts(), command, err
+	// --repair only authorizes remounting a lost share by restarting a Lima
+	// VM. A container run has no such restart, so the flag alone is not a
+	// VM option that run must reject.
+	ignored := newVMOpts()
+	ignored.Repair = opts.Repair
+	return workdir, tty, opts != ignored, command, err
 }
 
 // TakeWorkdir removes `--workdir DIR` (or --workdir=DIR) from the options of

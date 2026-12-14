@@ -74,8 +74,10 @@ Claude Cage 在一个小型的 Debian 13 环境里运行官方 Claude Code 和 C
 把这句话发给你的 agent（codex，dsh，workbuddy，反正不会是 claude code😁）
 
 ```markdown
-帮我拉取 https://github.com/Lee-xeo/Claude-Cage 的最新源码，打包安装，将我导出的上游节点配置 [文件路径] 导入 Cage。如果使用代理链，请依次配置中转节点和出口节点。验证公网出口 IP 为 [预期 IP]。全过程你盯着，有问题直接修复，且有必要的话顺手给项目提交 issue 帮助他们优化兼容性。
+请按 https://claude-cage.com/agent.md 帮我安装并配置 Cage。先在本平台默认位置查找已安装的 Cage CLI，运行 `agent capabilities` 并核对返回 JSON 中的 protocol 和 operations；没有可用 CLI 时，用官方 Release 安装包（校验 SHA256SUMS）安装或升级，然后再次探测。从源码构建前先征得我的同意。将我导出的上游节点配置 [文件路径] 导入 Cage。如果使用代理链，请依次配置中转节点和出口节点。验证公网出口 IP 为 [预期 IP]。保留现有账户、项目和虚拟机数据。需要系统授权或想给项目提交 issue 时先问我；遇到问题时告诉我原因和建议的处理方式。
 ```
+
+`cage agent` 在 v0.1.7 系列引入，具体支持哪些操作以 `agent capabilities` 的返回为准。源码构建只作为备选方案。 [Agent 使用指南](docs/guide/agent.md)
 
 Clash/Mihomo 或 sing-box 在本机监听的地址（如 `127.0.0.1:7890`）不能用作上游节点。 [迁移已有代理链](docs/guide/network.md#把原客户端的代理链迁到-cage)
 

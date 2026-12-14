@@ -108,3 +108,16 @@ export function derivePluginDesktopAppState({
     refreshDisabled,
   };
 }
+
+// Desktop plugins and account desktops require the same guest services.
+// Other views from the same plugin still work in a cloud container.
+export function pluginNavigation(pages, selected, status) {
+  const supported = status?.account_desktops_supported !== false;
+  const isApp = page => page.kind === "desktop-app";
+  const items = supported ? pages : pages.map(page => isApp(page) ? { ...page, unsupported: true } : page);
+  return {
+    pages: items,
+    openPage: items.find(page => page.key === selected && !page.unsupported),
+    desktopAppPages: supported ? pages.filter(isApp) : [],
+  };
+}

@@ -213,7 +213,7 @@ func TestBootstrapDNSReplacementPreflightsCandidateCoreAndPreservesIsolation(t *
 		var preflightStarts, preflightCloses, coreRestarts atomic.Int32
 		var preflightBootstrap []string
 		var reloadedBootstrap []string
-		startPreflightProxy = func(_ context.Context, _ string, candidate managedproxy.Store) (*managedproxy.PreflightProxy, error) {
+		startPreflightProxy = func(_ context.Context, _ string, candidate managedproxy.Store, _ string) (*managedproxy.PreflightProxy, error) {
 			preflightStarts.Add(1)
 			preflightBootstrap = append([]string(nil), candidate.BootstrapDNS...)
 			// Simulate PreflightProxy via exported type cannot set unexported cleanup directly;
@@ -302,7 +302,7 @@ func TestBootstrapDNSReplacementPreflightsCandidateCoreAndPreservesIsolation(t *
 
 				oldPreflight, oldProbe := startPreflightProxy, probeEnvironmentLocation
 				t.Cleanup(func() { startPreflightProxy, probeEnvironmentLocation = oldPreflight, oldProbe })
-				startPreflightProxy = func(_ context.Context, _ string, _ managedproxy.Store) (*managedproxy.PreflightProxy, error) {
+				startPreflightProxy = func(_ context.Context, _ string, _ managedproxy.Store, _ string) (*managedproxy.PreflightProxy, error) {
 					return &managedproxy.PreflightProxy{Endpoint: candidateEndpoint}, nil
 				}
 				probeEnvironmentLocation = func(_ context.Context, c cage.Config, _ Preferences) (Location, error) {
@@ -339,7 +339,7 @@ func TestBootstrapDNSReplacementPreflightsCandidateCoreAndPreservesIsolation(t *
 		t.Cleanup(func() { startPreflightProxy, probeEnvironmentLocation = oldPreflight, oldProbe })
 
 		var preflightCalls atomic.Int32
-		startPreflightProxy = func(_ context.Context, _ string, _ managedproxy.Store) (*managedproxy.PreflightProxy, error) {
+		startPreflightProxy = func(_ context.Context, _ string, _ managedproxy.Store, _ string) (*managedproxy.PreflightProxy, error) {
 			preflightCalls.Add(1)
 			return &managedproxy.PreflightProxy{Endpoint: candidateEndpoint}, nil
 		}

@@ -89,30 +89,17 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	case "refresh", "refresh_default":
 		err = s.refreshClaudeUsage(r.Context(), input)
 	case "update", "scheduling":
-		if input.ProxyNodeID != nil {
-			s.op.Lock()
-			defer s.op.Unlock()
-		}
 		m := &s.claudeAccounts
-		m.mu.Lock()
-		list, loadErr := s.loadClaudeAccounts()
-		err = loadErr
-		// Wait for a usage lookup on the previous route, then reload its result.
-		for err == nil && input.ProxyNodeID != nil {
-			a := list.find(input.ID)
-			if a == nil {
-				break
-			}
-			active := m.usageActive[claudeIdentityHash(a.Email, a.Organization)]
-			if active == nil {
-				break
-			}
-			m.mu.Unlock()
-			select {
-			case <-active.done:
-			case <-r.Context().Done():
+		var list claudeAccountList
+		if input.ProxyNodeID != nil {
+			list, err = s.lockAccountRoute(r.Context(), input.ID, false)
+			if err != nil {
+				if r.Context().Err() == nil {
+					http.Error(w, err.Error(), http.StatusConflict)
+				}
 				return
 			}
+		} else {
 			m.mu.Lock()
 			list, err = s.loadClaudeAccounts()
 		}
@@ -152,6 +139,9 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 			err = s.saveClaudeAccounts(list)
 		}
 		m.mu.Unlock()
+		if input.ProxyNodeID != nil {
+			s.op.Unlock()
+		}
 	default:
 		err = errors.New("未知 Claude 账号操作")
 	}
@@ -261,6 +251,46 @@ func (s *Server) discardUnusedClaudeProfile(ctx context.Context, guestID string)
 	}
 }
 
+// lockAccountRoute returns the latest registry with op and the account lock
+// held on success. A lookup on the old route must finish first, but while it
+// runs unrelated operations can proceed. Both locks are released on error.
+func (s *Server) lockAccountRoute(ctx context.Context, id string, try bool) (claudeAccountList, error) {
+	m := &s.claudeAccounts
+	for {
+		if try {
+			if !s.op.TryLock() {
+				return claudeAccountList{}, errors.New("环境正在处理其他操作，请稍后重试")
+			}
+		} else {
+			s.op.Lock()
+		}
+		m.mu.Lock()
+		list, err := s.loadClaudeAccounts()
+		if err == nil {
+			err = ctx.Err()
+		}
+		var active *claudeUsageCall
+		if err == nil {
+			if a := list.find(id); a != nil {
+				active = m.usageActive[claudeIdentityHash(a.Email, a.Organization)]
+			}
+			if active == nil {
+				return list, nil
+			}
+		}
+		m.mu.Unlock()
+		s.op.Unlock()
+		if err != nil {
+			return list, err
+		}
+		select {
+		case <-active.done:
+		case <-ctx.Done():
+			return list, errors.New("账号状态检查尚未结束，请稍后重试")
+		}
+	}
+}
+
 // Removes a Claude account from Cage's registry and scheduling while preserving
 // guest CLI history and files. Refuses while terminals, mobile CLI turns,
 // Desktop services, or network namespace processes are still using it.
@@ -268,39 +298,13 @@ func (s *Server) deleteClaudeAccount(ctx context.Context, id string) (claudeAcco
 	if !validClaudeID(id) {
 		return claudeAccountList{}, errors.New("未找到待删除的账号")
 	}
-	if !s.op.TryLock() {
-		return claudeAccountList{}, errors.New("环境正在处理其他操作，请稍后重试")
-	}
-	defer s.op.Unlock()
-	m := &s.claudeAccounts
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	list, err := s.loadClaudeAccounts()
+	list, err := s.lockAccountRoute(ctx, id, true)
 	if err != nil {
 		return list, err
 	}
-	for {
-		a := list.find(id)
-		if a == nil {
-			return list, nil
-		}
-		active := m.usageActive[claudeIdentityHash(a.Email, a.Organization)]
-		if active == nil {
-			break
-		}
-		m.mu.Unlock()
-		select {
-		case <-active.done:
-		case <-ctx.Done():
-			m.mu.Lock()
-			return list, errors.New("账号状态检查尚未结束，请稍后重试")
-		}
-		m.mu.Lock()
-		list, err = s.loadClaudeAccounts()
-		if err != nil {
-			return list, err
-		}
-	}
+	defer s.op.Unlock()
+	m := &s.claudeAccounts
+	defer m.mu.Unlock()
 	a := list.find(id)
 	if a == nil {
 		return list, nil

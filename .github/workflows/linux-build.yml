@@ -99,6 +99,8 @@ jobs:
           node --test internal/cage/browser-clipboard.test.mjs internal/cage/browser-visibility.test.mjs internal/cage/native-input.test.mjs internal/cage/display-density.test.mjs internal/cage/browser-wheel.test.mjs internal/cage/browser-extensions.test.mjs
           cc -std=c11 -Wall -Wextra -Werror -o "$RUNNER_TEMP/media-plugins-test" desktop/linux/media-plugins-test.c
           (cd "$RUNNER_TEMP" && ./media-plugins-test)
+          cc -std=c11 -Wall -Wextra -Werror -o "$RUNNER_TEMP/shared-clipboard-test" desktop/linux/shared-clipboard-test.c
+          (cd "$RUNNER_TEMP" && ./shared-clipboard-test)
       - name: Linux executable tests as an ordinary user
         env:
           UV_CACHE_DIR: /home/cage/.cache/uv
@@ -119,7 +121,10 @@ jobs:
           runuser -u cage -- uv run --no-project --python 3.11 internal/workbench/cache_maintenance_test.py
           runuser -u cage -- uv run --no-project --python 3.11 internal/workbench/host_tools_config_test.py
           runuser -u cage -- uv run --no-project --python 3.11 scripts/bench-guest-probe.test.py
-          runuser -u cage -- unshare -Urn uv run --offline --no-project --python 3.11 internal/workbench/account_relay_test.py
+          # A fresh network namespace has no active loopback. DNS tests exercise
+          # a real TCP retry on 127.0.0.1 and need no external interfaces.
+          runuser -u cage -- unshare -Urn sh -ec 'ip link set lo up; exec "$@"' -- \
+            uv run --offline --no-project --python 3.11 internal/workbench/account_relay_test.py
       - name: Install, render native workbench, reinstall and remove
         run: |
           runuser -u cage -- bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc --dev /dev -- true

@@ -1,5 +1,6 @@
 """Bounded guest probes. Output contains observations, never file contents."""
 import base64
+import errno
 import ipaddress
 import json
 import locale
@@ -233,6 +234,7 @@ except OSError: print('unknown')
     except (OSError, subprocess.SubprocessError):
         pass
     result["shared_file"] = False
+    result["shared_file_status"] = "missing"
     try:
         fd = os.open(args["shared_file"], os.O_RDWR | os.O_NOFOLLOW)
         with os.fdopen(fd, "r+") as shared:
@@ -242,8 +244,18 @@ except OSError: print('unknown')
                 shared.truncate()
                 shared.flush()
                 result["shared_file"] = True
-    except OSError:
-        pass
+                result["shared_file_status"] = "ok"
+            else:
+                result["shared_file_status"] = "mismatch"
+    except FileNotFoundError:
+        result["shared_file_status"] = "missing"
+    except PermissionError:
+        result["shared_file_status"] = "readonly"
+    except OSError as exc:
+        if exc.errno in (errno.EROFS, errno.EACCES, errno.EPERM):
+            result["shared_file_status"] = "readonly"
+        else:
+            result["shared_file_status"] = "error"
 
 if args["stage"] in ("network", "terminal-egress"):
     result["egress"] = probe("/egress")

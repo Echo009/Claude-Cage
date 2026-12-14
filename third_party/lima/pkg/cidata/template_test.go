@@ -423,9 +423,9 @@ func TestTemplateDependencyAptUpdateSkipsSourcesAndTranslations(t *testing.T) {
 		b, err := io.ReadAll(f.Reader)
 		assert.NilError(t, err)
 		for _, line := range strings.Split(strings.ReplaceAll(string(b), "\\\n", " "), "\n") {
-			if strings.HasPrefix(strings.TrimSpace(line), "apt-get update") {
+			if strings.HasPrefix(strings.TrimSpace(line), "apt_get_progress update") {
 				assert.Equal(t, strings.Join(strings.Fields(line), " "),
-					"apt-get update -o Acquire::IndexTargets::deb-src::Sources::DefaultEnabled=false -o Acquire::Languages=none")
+					"apt_get_progress update -o Acquire::IndexTargets::deb-src::Sources::DefaultEnabled=false -o Acquire::Languages=none")
 				return
 			}
 		}

@@ -20,7 +20,9 @@ if ! test -e "/run/netns/$ns"; then
   trap - ERR
 fi
 install -d -m 0755 "/etc/netns/$ns"
-printf 'nameserver 127.0.0.1\noptions attempts:1 timeout:4\n' >"/etc/netns/$ns/resolv.conf"
+# Allow the 2.5s DoH failover plus a slow backup, and retry once through
+# the same local relay if the first lookup times out.
+printf 'nameserver 127.0.0.1\noptions attempts:2 timeout:5\n' >"/etc/netns/$ns/resolv.conf"
 # Let the workbench browser reach this namespace without exposing a guest TCP
 # listener. The browser controller's group is configured for custom guest users.
 group=$(stat -c %G /etc/workbench/browser-control.json)

@@ -50,7 +50,8 @@ const resourceProbe = `LC_ALL=C; export LC_ALL
 awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ {print $1,$2}' /proc/meminfo
 awk '/^(oom_kill|balloon_inflate|balloon_deflate) / {print $1,$2}' /proc/vmstat
 printf 'page_size '; getconf PAGESIZE
-cat /proc/pressure/memory
+awk 'NR==1 {print "memory_psi", $0}' /proc/pressure/memory 2>/dev/null || true
+awk 'NR==1 {print "io_psi", $0}' /proc/pressure/io 2>/dev/null || true
 head -n 1 /proc/stat
 df -B1 --output=size,used,avail / 2>/dev/null | awk 'NR==2 {print "disk_root",$1,$2,$3}'
 printf 'boot '; cat /proc/sys/kernel/random/boot_id`
@@ -63,11 +64,29 @@ type ResourceSample struct {
 	OOMKills          uint64  `json:"oom_kills"`
 	Balloon           uint64  `json:"balloon_bytes"`
 	Stall             float64 `json:"memory_stall_percent"`
+	MemoryStall300    float64 `json:"memory_stall_300_percent,omitempty"`
+	IOStall           float64 `json:"io_stall_percent,omitempty"`
+	IOStall300        float64 `json:"io_stall_300_percent,omitempty"`
 	DiskTotal         uint64  `json:"disk_total_bytes,omitempty"`
 	DiskUsed          uint64  `json:"disk_used_bytes,omitempty"`
 	DiskAvail         uint64  `json:"disk_avail_bytes,omitempty"`
 	Boot              string  `json:"boot_id"`
 	cpuTotal, cpuIdle uint64
+}
+
+func psiAverage(fields []string, name string) (float64, bool) {
+	prefix := name + "="
+	for _, value := range fields {
+		if !strings.HasPrefix(value, prefix) {
+			continue
+		}
+		v, err := strconv.ParseFloat(strings.TrimPrefix(value, prefix), 64)
+		if err != nil || math.IsNaN(v) || v < 0 || v > 100 {
+			return 0, false
+		}
+		return v, true
+	}
+	return 0, false
 }
 
 func parseResources(data []byte) (ResourceSample, error) {
@@ -113,10 +132,22 @@ func parseResources(data []byte) (ResourceSample, error) {
 				s.OOMKills = n
 			}
 		case "some":
-			for _, value := range f[1:] {
-				if strings.HasPrefix(value, "avg10=") {
-					s.Stall, _ = strconv.ParseFloat(strings.TrimPrefix(value, "avg10="), 64)
-				}
+			if avg, ok := psiAverage(f[1:], "avg10"); ok {
+				s.Stall = avg
+			}
+		case "memory_psi":
+			if avg, ok := psiAverage(f[1:], "avg10"); ok {
+				s.Stall = avg
+			}
+			if avg, ok := psiAverage(f[1:], "avg300"); ok {
+				s.MemoryStall300 = avg
+			}
+		case "io_psi":
+			if avg, ok := psiAverage(f[1:], "avg10"); ok {
+				s.IOStall = avg
+			}
+			if avg, ok := psiAverage(f[1:], "avg300"); ok {
+				s.IOStall300 = avg
 			}
 		case "boot":
 			s.Boot = f[1]

@@ -69,6 +69,33 @@ try {
         }
     }
 
+    # #1705: emulate a volume without hard links. Exercise the real Git index,
+    # hash checks, stale-copy repair and Undo without requiring a removable disk.
+    $copyRepair = Join-Path $plain 'link-windows.ps1'
+    Copy-Item -LiteralPath $repair -Destination $copyRepair
+    $common = Join-Path $plain 'windows-common.ps1'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'windows-common.ps1') -Destination $common
+    @'
+function Get-WindowsBuildFileSystem { return $fixtureFormat }
+function New-Item { throw "Hard links unavailable on $fixtureFormat" }
+'@ | Add-Content -LiteralPath $common
+    foreach ($fixtureFormat in @('exFAT', 'FAT32')) {
+        & $copyRepair -Repository $root
+        Assert-WindowsRepositoryLinks $root
+        [IO.File]::WriteAllText($image, "images: [$fixtureFormat]")
+        Assert-LinksRejected $root 'stale copy'
+        & $copyRepair -Repository $root
+        Assert-WindowsRepositoryLinks $root
+        & $copyRepair -Repository $root -Undo
+        if ([IO.File]::ReadAllText($link) -ne '_images/debian.yaml') { throw 'Failed to undo the copied template.' }
+        if ([IO.File]::ReadAllText($image) -ne "images: [$fixtureFormat]") { throw 'Undo changed the original template.' }
+    }
+
+    $fixtureFormat = 'NTFS'
+    try { & $copyRepair -Repository $root; throw 'Unexpected fallback on NTFS.' }
+    catch { if ($_.Exception.Message -ne 'Hard links unavailable on NTFS') { throw } }
+    if ([IO.File]::ReadAllText($link) -ne '_images/debian.yaml') { throw 'Failed link creation replaced the placeholder.' }
+
     # Junctions exercise the reparse-point branch on Windows without symlink privileges.
     $expected = New-Item -ItemType Directory -Path (Join-Path $plain 'expected')
     $other = New-Item -ItemType Directory -Path (Join-Path $plain 'other')

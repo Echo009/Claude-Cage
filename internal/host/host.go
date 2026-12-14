@@ -14,6 +14,18 @@ import (
 	"github.com/pbnjay/memory"
 )
 
+// Executable returns the path for launching Cage again and locating its
+// bundled resources. On macOS os.Executable can name the install-cli link,
+// which may be removed or repointed while a controller is running. Linux
+// already resolves the executable and Windows adds the app directory to PATH.
+func Executable() (string, error) {
+	exe, err := os.Executable()
+	if err != nil || runtime.GOOS != "darwin" {
+		return exe, err
+	}
+	return paths.Resolve(exe)
+}
+
 // A VM handed more CPU or RAM than the host can spare makes the host
 // unusable while the agent runs, unattended, for a while. So a --cpus or
 // --memory above this host's share is clamped to it, out loud. The share is

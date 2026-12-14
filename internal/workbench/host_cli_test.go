@@ -20,6 +20,26 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+// The opt-in travels only when set, so default requests keep their exact
+// wire form, and it is refused for commands other than cage claude.
+func TestHostCLICloseOnDisconnectRequest(t *testing.T) {
+	plain, err := json.Marshal(hostCLIRequest{Action: "run", Args: []string{"--", "-c"}, TTY: true})
+	if err != nil || bytes.Contains(plain, []byte("CloseOnDisconnect")) {
+		t.Fatalf("default request changed: %s %v", plain, err)
+	}
+	var decoded hostCLIRequest
+	opted, _ := json.Marshal(hostCLIRequest{Action: "run", TTY: true, CloseOnDisconnect: true})
+	if err := json.Unmarshal(opted, &decoded); err != nil || !decoded.CloseOnDisconnect {
+		t.Fatalf("opt-in lost: %s %v", opted, err)
+	}
+	for _, action := range []string{"run-by-name", "start", "status", "login", "account"} {
+		code, err := HostCLIWithOptions(context.Background(), filepath.Join(t.TempDir(), "config.json"), action, nil, HostCLIOptions{CloseOnDisconnect: true}, nil, nil, nil)
+		if code != 2 || err == nil {
+			t.Errorf("%s accepted the option: %d %v", action, code, err)
+		}
+	}
+}
+
 func TestHostCLIAccountNamesAndRenaming(t *testing.T) {
 	s := agentTestController(t)
 	a := claudeAccount{ID: strings.Repeat("a", 24), Number: 3, Label: "old note", Name: "Sarah", Source: "managed", Email: "member@example.test", Status: "ready"}
@@ -406,7 +426,7 @@ func TestHostCLIInitialBufferedStatusIsLive(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		if err := serveHostCLITerminal(r.Context(), &hostCLIConn{Conn: conn}, session); err != nil {
+		if err := serveHostCLITerminal(r.Context(), &hostCLIConn{Conn: conn}, session, false); err != nil {
 			t.Error(err)
 		}
 	}))

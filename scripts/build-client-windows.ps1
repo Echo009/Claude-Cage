@@ -24,7 +24,7 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 Push-Location $repository
 try {
     if (-not $SkipUI) {
-        if (-not (Test-Path -LiteralPath 'ui/node_modules')) { Invoke-BuildTool $npm @('--prefix', 'ui', 'ci', '--no-audit', '--no-fund') }
+        if (-not (Test-Path -LiteralPath 'ui/node_modules')) { Invoke-BuildTool $npm @('--prefix', 'ui', 'ci', '--include=dev', '--no-audit', '--no-fund') }
         Invoke-BuildTool $npm @('--prefix', 'ui', 'run', 'build')
     }
     if (-not (Test-Path -LiteralPath 'internal/workbench/web/index.html')) { throw 'Build the UI before using -SkipUI.' }
@@ -43,6 +43,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $resources 'client-only'), '')
     [IO.File]::WriteAllText((Join-Path $app 'Cage.client-id'), 'io.github.lee-xeo.claude-cage-client')
     [IO.File]::WriteAllText((Join-Path $app 'version.txt'), $version)
+    Get-WindowsCloudKitDependencies $node
     Invoke-BuildTool $node @('scripts/bundle-cloud-kit.mjs', $resources)
     Invoke-BuildTool $node @('scripts/collect-app-licenses.mjs', (Join-Path $resources 'licenses'))
     $assets = Get-Content -LiteralPath 'desktop/windows/obj/project.assets.json' -Raw | ConvertFrom-Json

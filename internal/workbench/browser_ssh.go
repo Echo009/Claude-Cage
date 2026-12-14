@@ -14,9 +14,10 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
-// browserSSHProgram is the OpenSSH client that carries browser control.
-// Tests replace it with a stand-in process.
-var browserSSHProgram = sshExecutable
+// Tests replace the browser SSH command with a stand-in process.
+var browserSSHCommand = func(g *guestLink, ctx context.Context, args ...string) *exec.Cmd {
+	return g.sshReporting(ctx, sshExecutable(), args...)
+}
 
 // Drain stderr, but retain only a bounded prefix for classification.
 const browserSSHStderrLimit = 4 << 10
@@ -24,13 +25,22 @@ const browserSSHStderrLimit = 4 << 10
 // Browser control goes through this instance's authenticated SSH connection.
 // It never relies on a host port that another application or VM can occupy.
 func (s *Server) dialGuestBrowser(ctx context.Context, lifetime context.Context) (net.Conn, error) {
-	if err := ctx.Err(); err != nil {
+	// One browser handshake at a time. The next dial starts when this one
+	// authenticates or the process ends. Other management SSH is not held.
+	release, err := s.link().preauth.begin(ctx, lifetime)
+	if err != nil {
 		return nil, err
 	}
+	handed := false
+	defer func() {
+		if !handed {
+			release()
+		}
+	}()
 	processContext, cancel := context.WithCancel(lifetime)
-	cmd := s.link().sshReporting(processContext, browserSSHProgram(), "-T", "-W", "127.0.0.1:18500", s.sshTarget())
+	cmd := browserSSHCommand(s.link(), processContext, "-T", "-W", "127.0.0.1:18500", s.sshTarget())
 	cmd.WaitDelay = 2 * time.Second
-	stderr := &browserSSHStderr{}
+	stderr := &browserSSHStderr{onAuth: release}
 	cmd.Stderr = stderr
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -44,7 +54,7 @@ func (s *Server) dialGuestBrowser(ctx context.Context, lifetime context.Context)
 		return nil, err
 	}
 	local, remote := net.Pipe()
-	conn := &browserSSHConnection{Conn: local, cancel: cancel, closers: []io.Closer{input, output}}
+	conn := &browserSSHConnection{Conn: local, cancel: cancel, closers: []io.Closer{input, output}, release: release}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	if err := cmd.Start(); err != nil {
@@ -52,6 +62,7 @@ func (s *Server) dialGuestBrowser(ctx context.Context, lifetime context.Context)
 		remote.Close()
 		return nil, err
 	}
+	handed = true
 	written := make(chan struct{})
 	go func() {
 		defer close(written)
@@ -68,7 +79,9 @@ func (s *Server) dialGuestBrowser(ctx context.Context, lifetime context.Context)
 		linger.Stop()
 		cancel()
 		// The reason is in place before the reader sees the end.
-		conn.fail(classifyBrowserSSH(stderr.String(), waitErr))
+		failure := classifyBrowserSSH(stderr.String(), waitErr)
+		conn.fail(failure)
+		release()
 		_ = remote.Close()
 		<-written
 	}()
@@ -84,6 +97,7 @@ type browserSSHConnection struct {
 	cancel  context.CancelFunc
 	closers []io.Closer
 	once    sync.Once
+	release func()
 
 	mu      sync.Mutex
 	closed  bool  // closed by its user: whatever SSH reports later is expected
@@ -114,7 +128,7 @@ func (c *browserSSHConnection) fail(failure *browserSSHFailure) {
 	}
 	c.mu.Unlock()
 	if !closed {
-		diagnostics.Log("warn", "browser", "ssh transport failed code="+failure.code)
+		diagnostics.Log("warn", "browser", "ssh transport failed stage="+sshRefusalStage(failure)+" code="+failure.code)
 	}
 }
 
@@ -134,6 +148,9 @@ func (c *browserSSHConnection) explain(err error) error {
 
 func (c *browserSSHConnection) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
+	if n > 0 && c.release != nil {
+		c.release()
+	}
 	return n, c.explain(err)
 }
 
@@ -146,15 +163,25 @@ func (c *browserSSHConnection) Write(p []byte) (int, error) {
 // matched against known phrases and never shown or recorded: it can name
 // hosts, users, ports and key files.
 type browserSSHStderr struct {
-	mu   sync.Mutex
-	data []byte
+	mu     sync.Mutex
+	data   []byte
+	authed bool
+	onAuth func()
 }
 
 func (w *browserSSHStderr) Write(p []byte) (int, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if room := browserSSHStderrLimit - len(w.data); room > 0 {
 		w.data = append(w.data, p[:min(room, len(p))]...)
+	}
+	notify := !w.authed && sshAuthenticated(string(w.data))
+	if notify {
+		w.authed = true
+	}
+	fn := w.onAuth
+	w.mu.Unlock()
+	if notify && fn != nil {
+		fn()
 	}
 	return len(p), nil
 }

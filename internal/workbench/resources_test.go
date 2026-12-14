@@ -116,6 +116,25 @@ func TestWindowsAutomaticMemoryForStoppedAndRunningVM(t *testing.T) {
 		return data.Error
 	}
 	check(4, false)
+	// #1737: the stopped environment offers manual sizing and explains the risk.
+	host.WindowsAvailableMemory = func() uint64 { return 2560 << 20 }
+	host.WindowsCommitAvailable = func() (uint64, bool) { return 19046 << 20, true }
+	msg := check(cage.MinGuestMemoryGiB, false)
+	for _, part := range []string{"2.5 GiB", "18.6 GiB", "预留 1 GiB", "计算资源", "手动", "内存上限 2 GiB", "卡顿"} {
+		if !strings.Contains(msg, part) {
+			t.Errorf("resource status missing %q in %q", part, msg)
+		}
+	}
+	// Saving the same 2 GiB manually should clear the automatic-mode error.
+	if w := request(s, "POST", "/api/environment/resources", s.origin, `{"allocation":{"automatic":false,"memory_gib":2,"cpus":16}}`, true); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	if msg := check(2, false); msg != "" {
+		t.Fatalf("manual 2 GiB allocation still reports %q", msg)
+	}
+	if w := request(s, "POST", "/api/environment/resources", s.origin, `{"allocation":{"automatic":true}}`, true); w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
 	// Issue #1395: plenty of physical memory, little commit headroom. The
 	// stopped VM's recommendation follows the smaller sample.
 	host.WindowsAvailableMemory = func() uint64 { return 18257 << 20 }

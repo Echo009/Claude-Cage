@@ -67,8 +67,29 @@ replace_once('    clipboardPasteFrom(text) {', '''    // Cage: serialize the cli
         return result;
     }
 
-    cageRunInput(action) {
-        return this._cageQueueInput(() => this._cageRunInput(action));
+    cageRunInput(action, composition) {
+        if (composition?.mode !== 'update' || !composition.session)
+            return this._cageQueueInput(() => this._cageRunInput(action));
+
+        // Preedit messages replace the whole text and selection. While a
+        // fence is pending, only the newest snapshot at the queue tail is
+        // needed. A key, click, new session or started request ends the batch.
+        const pending = this._cagePreedit;
+        if (pending?.session === composition.session && pending.result === this._cageInputChain) {
+            pending.action = action;
+            return pending.result;
+        }
+        const entry = { session: composition.session, action };
+        this._cagePreedit = entry;
+        const clear = () => {
+            if (this._cagePreedit === entry) this._cagePreedit = null;
+        };
+        entry.result = this._cageQueueInput(() => this._cageRunInput(() => {
+            clear();
+            return entry.action();
+        }));
+        entry.result.catch(clear);
+        return entry.result;
     }
 
     async _cageRunInput(action) {
@@ -155,7 +176,14 @@ replace_once('    clipboardPasteFrom(text) {', '''    // Cage: serialize the cli
 replace_once('''    sendKey(keysym, code, down) {
         if (this._rfbConnectionState''', '''    sendKey(keysym, code, down) {
         if (this._cageInputChain) {
-            this._cageQueueInput(() => this._cageSendKey(keysym, code, down));
+            const queued = this._cageQueueInput(() => this._cageSendKey(keysym, code, down));
+            // A failed transfer cancels later input, but the guest may
+            // already be holding a modifier pressed before the transfer.
+            if (down === false && keysym) queued.catch(() => {
+                if (this._cageModifiers?.get(code) === keysym) {
+                    this._cageSendKey(keysym, code, false);
+                }
+            });
             return;
         }
         this._cageSendKey(keysym, code, down);
@@ -183,13 +211,38 @@ replace_once('''        let bmask = RFB._convertButtonMask(ev.buttons);
 
         let down = ev.type == 'mousedown';''', '''        let bmask = RFB._convertButtonMask(ev.buttons);
         const cageButton = [1, 4, 2, 8, 16][ev.button];
+        let cageReorderedTap = false;
         if (cageButton && ev.type === 'mousedown') {
+            // WebKit bug 219670: with an input method active, a trackpad tap
+            // can reach the page as mouseup, then mousedown. That press has
+            // already been released (buttons lacks it) and no mouseup follows,
+            // so the guest would hold the button and turn moves into a drag.
+            // Measure when the page handles the events: WebKit stamps each
+            // with its native time, so the late press has the earlier stamp.
+            const last = this._cageLastMouseUp;
+            const gap = last && last.button === ev.button ? performance.now() - last.time : NaN;
+            cageReorderedTap = !(ev.buttons & cageButton) && gap >= 0 && gap <= 30;
             bmask |= RFB._convertButtonMask(cageButton);
         } else if (cageButton && ev.type === 'mouseup') {
+            this._cageLastMouseUp = { button: ev.button, time: performance.now() };
             bmask &= ~RFB._convertButtonMask(cageButton);
         }
 
         let down = ev.type == 'mousedown';''')
+# Complete a reordered tap as a click. It takes no pointer capture: no mouseup
+# will come to release it, and the capture element would swallow the next press.
+replace_once('''                if (down) {
+                    setCapture(this._canvas);
+                }
+                this._handleMouseButton(pos.x, pos.y, bmask);
+                break;''', '''                if (down && !cageReorderedTap) {
+                    setCapture(this._canvas);
+                }
+                this._handleMouseButton(pos.x, pos.y, bmask);
+                if (cageReorderedTap) {
+                    this._handleMouseButton(pos.x, pos.y, bmask & ~RFB._convertButtonMask(cageButton));
+                }
+                break;''')
 replace_once('''    _sendMouse(x, y, mask) {''', '''    _sendMouse(x, y, mask) {
         if (this._cageInputChain) {
             this._cageQueueInput(() => this._cageSendMouse(x, y, mask));

@@ -1,6 +1,33 @@
 export const desktopTitle = (a) =>
   a.number ? `#${String(a.number).padStart(2, "0")} ${a.label}` : a.label;
 
+export function addDesktopBeside(panes, account, defaultEntry) {
+  const current = panes.length ? panes : defaultEntry ? [defaultEntry] : [];
+  if (current.some((pane) => pane.id === account.id)) return current;
+  if (account.id === "default") return [account, ...current.slice(0, 1)];
+  return current.length ? [current[0], account] : [account];
+}
+
+export function removeDesktopPane(panes, id) {
+  const next = panes.filter((pane) => pane.id !== id);
+  if (next.length === 1 && next[0].id === "default") return [];
+  return next;
+}
+
+export function pasteActiveDesktopPane({ activePaneID, defaultControl, controls, text, onUnavailable }) {
+  const target = activePaneID === "default" ? defaultControl : controls?.get(activePaneID);
+  if (target?.pasteText(text)) return true;
+  onUnavailable?.();
+  return false;
+}
+
+export function activeDesktopPaneID(panes, focusedID = "") {
+  if (!Array.isArray(panes) || !panes.length) return "default";
+  return panes.some((pane) => pane.id === focusedID)
+    ? focusedID
+    : panes[panes.length - 1].id;
+}
+
 export function hasDefaultDesktop(catalog) {
   if (!catalog) return true;
   return !catalog.default_removed && !catalog.redirects?.default;
@@ -57,13 +84,14 @@ export function reconcileAccountDesktopPanes(oldPanes, catalog, viewingDefault =
     const merged = mergedDefaultInstance(catalog);
     return merged && merged.id !== "default" ? [merged] : oldPanes;
   }
-  if (oldPanes.some((p) => catalog.redirects?.[p.id] === "default")) return [];
+  if (oldPanes.length === 1 && catalog.redirects?.[oldPanes[0].id] === "default") return [];
   const seen = new Set();
   const updated = [];
   for (const pane of oldPanes) {
     const id = catalog.redirects?.[pane.id] || pane.id;
-    const item = catalog.instances.find((a) => a.id === id);
-    if (!item || seen.has(id) || id === "default") continue;
+    if (id === "default" && !hasDefaultDesktop(catalog)) continue;
+    const item = catalog.instances.find((a) => a.id === id) || (pane.id === id && id === "default" ? pane : null);
+    if (!item || seen.has(id)) continue;
     seen.add(id);
     updated.push(item);
   }

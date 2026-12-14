@@ -1083,3 +1083,39 @@ func TestMacVortexSharedCacheNotice(t *testing.T) {
 		t.Fatal("macOS cache reported on Windows")
 	}
 }
+
+func TestLocalClashJSONSurrogatePairsInConfigAndCache(t *testing.T) {
+	root := t.TempDir()
+	writeConfig(t, root, "cache.yaml", `{"payload":[{"name":"\ud83e\uddea B","type":"http","server":"b.example","port":443}]}`)
+	data := []byte(`{"proxies":[{"name":"\ud83e\uddea A","type":"http","server":"a.example","port":443}],"proxy-providers":{"p":{"path":"cache.yaml"}}}`)
+	out, warning, err := nodeData(root, "", data)
+	if err != nil || warning != "" {
+		t.Fatal(warning, err)
+	}
+	nodes, err := managedproxy.Parse(out, "test")
+	if err != nil || len(nodes) != 2 || nodes[0].Name != "🧪 A" || nodes[1].Name != "🧪 B" {
+		t.Fatalf("unexpected imported nodes %v, %v", nodes, err)
+	}
+}
+
+func TestScanClashInlineProviderNameOverride(t *testing.T) {
+	root := t.TempDir()
+	writeConfig(t, root, "clash-verge.yaml", `proxy-providers:
+  sg:
+    type: inline
+    override: {additional-prefix: "SG | "}
+    payload: [{name: node, type: http, server: sg.example, port: 443}]
+  filtered:
+    type: inline
+    exclude-filter: blocked
+    payload: [{name: blocked, type: http, server: test.example, port: 80}]
+`)
+	configs := Scan([]Location{{"Clash Verge Rev", root, Verge, ""}}, []byte("session"))
+	if len(configs) != 1 || configs[0].Nodes != 1 || configs[0].Skipped != 1 {
+		t.Fatalf("unexpected preview: %s", mustJSON(t, configs))
+	}
+	nodes, err := managedproxy.Parse(configs[0].Data, "test")
+	if err != nil || len(nodes) != 1 || nodes[0].Name != "SG | node" {
+		t.Fatalf("unexpected nodes %v, %v", nodes, err)
+	}
+}

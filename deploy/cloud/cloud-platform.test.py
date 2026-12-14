@@ -108,6 +108,69 @@ class LifecycleTest(unittest.TestCase):
         result = self.lifecycle("aarch64", "probe")
         self.assertEqual((result.returncode, result.stdout), (0, b"missing:arm64"), result.stderr)
 
+    def interrupted_kit(self, legacy=False):
+        # First installation stopped during the image build. No account has
+        # been created. The existing engine and its units belong to this profile.
+        self.host_root.mkdir(parents=True)
+        (self.host_root / "owner").write_text(str(self.profile))
+        (self.host_root / "kit-id").write_text("1" * 64)
+        tools = self.host_root / "engine/tools"
+        tools.mkdir(parents=True)
+        (tools / ".complete").touch()
+        (self.host_root / "bin").mkdir()
+        (self.host_root / "bin/cage").write_text("old")
+        self.stub("systemctl", 'case "$*" in *" start "*) exit 1;; esac')
+        units = Path(self.environment["HOME"]) / ".config/systemd/user"
+        units.mkdir(parents=True)
+        unit = "cage-cloud-" + hashlib.sha256(str(self.profile).encode()).hexdigest()[:16]
+        self.engine_unit = units / (unit + "-engine.service")
+        amd64 = bytes.fromhex("7f454c4602010100000000000000000002003e00")
+        entries = {"engine-downloads": b"", "cage.gz": gzip.compress(amd64), "mihomo.gz": gzip.compress(amd64)}
+        for name, target in (("cage-container-engine.service", self.engine_unit),
+                             ("cage-server.service", units / (unit + ".service"))):
+            src = Path(__file__).with_name(name).read_text()
+            entries[name] = src.encode()
+            if legacy and target == self.engine_unit:
+                src = "".join(line for line in src.splitlines(True)
+                              if not line.startswith(("#", "Environment=DOCKER_IGNORE_BR_NETFILTER_ERROR=")))
+            target.write_text(src.replace("%h/.claude-cage/container-engine", str(self.host_root / "engine"))
+                              .replace("%h/.claude-cage/config.json", str(self.profile))
+                              .replace("%h/.local/lib/cage", str(self.host_root / "bin"))
+                              .replace("cage-container-engine", unit + "-engine"))
+        payload = self.archive(entries)
+        return hashlib.sha256(payload).hexdigest(), payload
+
+    def test_new_kit_can_resume_interrupted_image_build(self):
+        digest, payload = self.interrupted_kit(legacy=True)
+        original = self.engine_unit.read_bytes()
+        self.assertEqual(self.lifecycle("x86_64", "probe").stdout, b"missing")
+        # The stub stops us at engine startup, before invoking Docker.
+        for _ in range(2):
+            result = self.lifecycle("x86_64", "install", digest, payload=payload)
+            self.assertEqual(result.returncode, 70, result.stderr)
+            self.assertEqual((self.host_root / "kit-id").read_text(), digest)
+            self.assertEqual(self.engine_unit.read_bytes(), original)
+
+    def test_new_kit_does_not_replace_unrelated_service_or_existing_profile(self):
+        digest, payload = self.interrupted_kit()
+        for marker in (self.profile, self.host_root / "image-id", self.host_root / "image-id.new",
+                       self.profile.with_name("control.json")):
+            with self.subTest(marker=marker.name):
+                marker.write_text("preserve")
+                result = self.lifecycle("x86_64", "install", digest, payload=payload)
+                self.assertEqual(result.returncode, 79, result.stderr)
+                self.assertEqual(marker.read_text(), "preserve")
+                marker.unlink()
+        (self.host_root / "owner").write_text("other")
+        self.assertEqual(self.lifecycle("x86_64", "install", digest, payload=payload).returncode, 65)
+        (self.host_root / "owner").write_text(str(self.profile))
+        self.assertEqual(self.lifecycle("x86_64", "install", digest, payload=b"corrupt").returncode, 69)
+        self.engine_unit.write_text("independent")
+        self.assertEqual(self.lifecycle("x86_64", "install", digest, payload=payload).returncode, 65)
+        self.assertEqual(self.engine_unit.read_text(), "independent")
+        self.assertEqual((self.host_root / "kit-id").read_text(), "1" * 64)
+        self.assertEqual((self.host_root / "bin/cage").read_text(), "old")
+
     def test_existing_entry_can_use_an_alternate_config_name(self):
         self.profile.parent.mkdir()
         self.profile.with_name("control.json").write_text("{}", encoding="ascii")

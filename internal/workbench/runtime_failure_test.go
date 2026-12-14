@@ -17,7 +17,8 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
-func TestFirstStartReportsUnreachableProxyBeforeImageSetup(t *testing.T) {
+func firstStartWithIsolatedProxy(t *testing.T) *Server {
+	t.Helper()
 	// The startup path validates Lima's socket length before it reaches the
 	// proxy. Keep the isolated profile short, including on Windows CI where
 	// TMP normally points inside a per-run directory under RUNNER_TEMP.
@@ -46,6 +47,12 @@ func TestFirstStartReportsUnreachableProxyBeforeImageSetup(t *testing.T) {
 	physicalProxyInterface = func(context.Context) (string, error) { return "test-uplink", nil }
 	validateProxyCore = func(context.Context, string, managedproxy.Store) error { return nil }
 	startProxyCore = func(context.Context, string, managedproxy.Store) error { return nil }
+	s.exe = filepath.Join(s.profile, "missing-test-executable")
+	return s
+}
+
+func TestFirstStartReportsUnreachableProxyBeforeImageSetup(t *testing.T) {
+	s := firstStartWithIsolatedProxy(t)
 	if _, err := s.submitJob("start", func() error { return s.startEnvironment(false) }); err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +60,43 @@ func TestFirstStartReportsUnreachableProxyBeforeImageSetup(t *testing.T) {
 	job := s.jobs.snapshot()
 	if job.SetupProgress != nil || !strings.Contains(job.Error, "代理出口预检未通过") || !strings.Contains(job.Error, "首跳状态未确定") || !strings.Contains(job.Error, "代理连接失败") {
 		t.Fatalf("expected a proxy preflight failure before image preparation, got %+v", job)
+	}
+}
+
+func TestFirstStartChecksEncryptedDNSBeforeImageSetup(t *testing.T) {
+	s := firstStartWithIsolatedProxy(t)
+	// A successful exit lookup does not establish that the configured
+	// resolver is reachable. Keep the actual DNS query on a closed local port.
+	old := probeEnvironmentLocation
+	t.Cleanup(func() { probeEnvironmentLocation = old })
+	probeEnvironmentLocation = func(context.Context, cage.Config, Preferences) (Location, error) {
+		return Location{IP: "8.8.8.8", CountryCode: "US"}, nil
+	}
+	if _, err := s.submitJob("start", func() error { return s.startEnvironment(false) }); err != nil {
+		t.Fatal(err)
+	}
+	s.jobs.workers.Wait()
+	job := s.jobs.snapshot()
+	if job.SetupProgress != nil || !strings.Contains(job.Error, "加密 DNS") || !strings.Contains(job.Error, "再测试一次") {
+		t.Fatalf("unreachable DNS should be reported before creating the image: %+v", job)
+	}
+	// A build with a disk can finish from cached packages. The intentionally
+	// missing executable will fail only after image setup has been reached.
+	dir := filepath.Join(s.profile, "state", "lima", baseBuildInstance)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"lima.yaml", "disk"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.submitJob("start", func() error { return s.startEnvironment(false) }); err != nil {
+		t.Fatal(err)
+	}
+	s.jobs.workers.Wait()
+	if job := s.jobs.snapshot(); job.SetupProgress == nil || strings.Contains(job.Error, "加密 DNS") {
+		t.Fatalf("blocked existing build before setup: %+v", job)
 	}
 }
 
@@ -234,6 +278,7 @@ func TestRunCageExplainsCommonFailure(t *testing.T) {
 		{"Error: QEMU 启动失败：cannot set up guest memory 'pc.ram': Cannot allocate memory\nError: Failed to start base VM", "虚拟机内存分配失败。" + guestMemoryFailureHint(runtime.GOOS)},
 		{"qemu[stderr]: cannot set up guest memory 'pc.ram'\nDriver stopped due to error: exit status 1", "虚拟机内存分配失败"},
 		{"Error: " + cage.WindowsStartupMemoryLow, "释放内存后重试"},
+		{"Error: " + (cage.HostMemory{Physical: 2560 << 20, Commit: 19046 << 20, CommitKnown: true}).StartupShortfall().Error(), "内存上限 2 GiB 并保存，但电脑可能会卡顿"},
 		{"Error: " + cage.WindowsCommitLow + "（本次瞬时采样：可用物理内存 17.8 GiB，系统提交余量（提交上限减已提交量）2.1 GiB）", cage.WindowsCommitLow + "。" + windowsCommitLowHint},
 		{"curl: (28) Operation timed out", "超时"},
 		{"E: No space left on device", "空间不足"},

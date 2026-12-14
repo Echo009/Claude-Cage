@@ -16,9 +16,9 @@ keywords: Clash Mihomo YAML VLESS REALITY ML-KEM SOCKS5 SSH 私钥 住宅 IP DNS
 
 Clash/ClashX 的自动查找只覆盖传统配置目录（`~/.config/clash`）。macOS 上从 App Store 安装的 Clash（应用标识 `com.hako.network`，在访达中同样显示为 Clash）不在查找范围内：请在它的“配置库”中打开要使用的配置，用“导出…”保存为 YAML，再在 Cage 中通过“添加来源 → 节点配置”选择这个文件。若导出的文件只引用远程 provider、不含具体节点，请改用包含节点的配置，例如服务商提供的订阅。导出方法见 [Clash Mac 使用指南](https://clash.md/zh/guide/macos#%E7%AE%A1%E7%90%86-profile)。
 
-Cage 会复制节点及认证参数，由内置核心独立连接；原软件的配置、分组、分流规则、系统代理和监听端口保持原样。Clash Verge 的订阅记录如果带有 HTTPS 链接，也会保留，可在 Cage 的“订阅”页手动更新；导入本身读取本地副本，不下载订阅。当前生效配置会包含已缓存的 provider 节点；未缓存或不兼容的节点会提示，Cage 不执行原软件的配置脚本。Clash Neo 的 `nexo` 和 Clash Verge Ninja 的 `ninja` 是这些客户端专用核心的私有协议，随附的标准 Mihomo 核心无法解析，这类节点会在预览和导入结果中列为跳过并说明原因；请向服务商获取同一出口的标准 Mihomo 兼容节点后再导入。
+Cage 会复制节点及认证参数，由内置核心独立连接；原软件的配置、分组、分流规则、系统代理和监听端口保持原样。Clash Verge 的订阅记录如果带有 HTTPS 链接，也会保留，可在 Cage 的“订阅”页手动更新；导入本身读取本地副本，不下载订阅。当前生效配置会包含已缓存的 provider 节点；未缓存或不兼容的节点会提示，Cage 不执行原软件的配置脚本。Clash Neo 的 `nexo` 和 Clash Verge Ninja 的 `ninja` 是这些客户端专用核心的私有协议，随附的标准 Mihomo 核心无法解析，这类节点会在预览和导入结果中列为跳过并说明原因；请向服务商获取同一出口的标准 Mihomo 兼容节点后再导入。若服务商明确支持用 `neo` 参数切换格式，可在原订阅地址中把 `neo=1` 改为 `neo=0`，保留其余参数，再核对可导入的节点数。
 
-Surge 配置读取 `[Proxy]` 和 `[Proxy Group]` 中的节点，跟随同目录下的本地 `#!include`，`underlying-proxy` 会转成代理链。VLESS（含 REALITY 与 `flow`）会转换为对应节点。远程 `#!include` 不会下载，相关节点需在 Surge 中导出完整配置后再导入；WireGuard、Snell v4 及以上、使用钥匙串私钥的 SSH、非 Shadowsocks 的 ShadowTLS、`encryption` 不是 `none` 的 VLESS，以及链到多成员分组的节点，会在预览中列为未导入。
+Surge 配置读取 `[Proxy]` 和 `[Proxy Group]` 中的节点，跟随同目录下的本地 `#!include`，`underlying-proxy` 会转成代理链。VLESS（含 REALITY 与 `flow`）会转换为对应节点。远程 `#!include` 不会下载，相关节点需在 Surge 中导出完整配置后再导入；WireGuard、Snell v4 及以上、使用钥匙串私钥的 SSH、非 Shadowsocks 的 ShadowTLS、`encryption` 不是 `none` 的 VLESS，以及链到多成员分组的节点，会在预览中列为未导入。Clash/Mihomo YAML 里的 `type: wireguard`（含 `amnezia-wg-option`）可以导入，`private-key` 须是内联的 32 字节标准 Base64。
 
 自动查找限于软件常用的数据目录。如果检测到 `FlClash for oixCloud` 等使用 `age` 加密保存的配置文件，Cage 不会解密私有配置，会在列表中标出客户端名称及不可直接导入的原因；请先从原软件或服务商导出含节点的明文 Clash/Mihomo 配置，再通过“添加来源”导入或手动添加节点。Windows 上的 FlClash for oixCloud 也可能装在 `%APPDATA%\com.follow\FlClash for oixCloud`，配置以 `FLEN` 开头的私有加密格式保存，Cage 同样只标出不可直接导入的原因，请从服务商用户中心或客户端的导出入口取得兼容的 Clash/Mihomo 订阅或 YAML。macOS 上，蓝天云和 SakuraCat 可能共用 `~/.config/com.vortex.helper/config.yaml`。Cage 仅检查该文件是否存在，并显示共享目录提示。私有缓存不能直接导入；如服务商提供兼容的明文配置或订阅，请参见[把原客户端的代理链迁到 Cage](#把原客户端的代理链迁到-cage)。Windows 上的 SakuraCat（`%APPDATA%\SakuraCat\SakuraCat`）以私有格式保存配置，Cage 只会在列表中标出它并说明迁移方法：通过 SakuraCat 支持的导出入口或服务商用户中心取得个人 Clash/Mihomo 订阅、YAML 或节点分享链接，再通过“添加来源”导入；它的本机代理端口不能直接作为节点。便携版、自定义目录或其他格式同样可通过“添加来源”导入。远程连接不读取服务器上的代理软件配置；请手动上传要使用的配置。
 
@@ -51,11 +51,11 @@ Surge 配置读取 `[Proxy]` 和 `[Proxy Group]` 中的节点，跟随同目录�
 | TUIC | `tuic://UUID:密码@服务器:端口?congestion_control=…#名称` | TUIC v4 token 链接暂不支持 |
 | AnyTLS | `anytls://密码@服务器:端口?sni=…#名称` | 支持 `insecure`、`fp`、`alpn` |
 
-Shadowrocket 导出的 VLESS 与 VMess 链接以 `remarks` 作为节点名称，支持 `obfs`（`none`、`websocket`、`grpc`、`h2`，VMess 另支持 `http`）、`obfsParam`、`path`、`tls`、`peer`、`allowInsecure`、`alpn`、`fp`、`tfo`、`udp`、VLESS 的 `pbk`/`sid`（与 `tls=1` 一起转换为 REALITY）及 VMess 的 `alterId`；VLESS 的 `xtls=2` 转换为 `flow: xtls-rprx-vision`。开启 `mux`、`xtls` 为其他非 0 取值、`obfsParam` 为 JSON 请求头，或含其他参数的链接会列在跳过原因中，请改用 Clash/Mihomo YAML。
+Shadowrocket 导出的 VLESS 与 VMess 链接以 `remarks` 作为节点名称，支持 `obfs`（`none`、`websocket`、`grpc`、`h2`，VMess 另支持 `http`）、`obfsParam`、`path`、`tls`、`peer`、`allowInsecure`、`alpn`、`fp`（也可写作 `fingerprint`，两者取值冲突时会跳过该节点）、`tfo`、`udp`、VLESS 的 `pbk`/`sid`（与 `tls=1` 一起转换为 REALITY）及 VMess 的 `alterId`；VLESS 的 `xtls=2` 转换为 `flow: xtls-rprx-vision`。开启 `mux`、`xtls` 为其他非 0 取值、`obfsParam` 为 JSON 请求头，或含其他参数的链接会列在跳过原因中，请改用 Clash/Mihomo YAML。
 
 有些订阅把剩余流量、重置时间、套餐到期、客户端推荐或官网链接写成代理节点。名称符合这些提示格式、且地址为 `8.8.8.8:8` 时，Cage 会在导入和刷新时跳过该条目，并在来源的“查看原因”中标为“订阅信息占位节点”。
 
-无法无歧义转换的链接（其他协议、未支持的传输方式或伪装头、缺少端口或凭据等）不会被静默丢弃，会和名称一起列在来源的跳过原因中；跳过原因不包含链接内容或凭据。Xray/v2rayN 原生 JSON 与只引用远程 provider 的配置仍不支持。导入采用支持的节点、代理链及节点域名解析设置，不采用订阅中的主机系统代理、TUN、监听端口或直连规则。同一份配置中 `type: inline` 的 provider 节点会一并导入；设置了 `override` 或过滤规则的 inline provider 会列在跳过原因中。
+无法无歧义转换的链接（其他协议、未支持的传输方式或伪装头、缺少端口或凭据等）不会被静默丢弃，会和名称一起列在来源的跳过原因中；跳过原因不包含链接内容或凭据。Xray/v2rayN 原生 JSON 与只引用远程 provider 的配置仍不支持。导入采用支持的节点、代理链及节点域名解析设置，不采用订阅中的主机系统代理、TUN、监听端口或直连规则。配置中的 `type: inline` 节点会一并导入。若 `override` 只指定了名称前缀 `additional-prefix` 或后缀 `additional-suffix`，导入时会保留前后缀。含其他覆盖项或过滤规则的 inline provider 会列在跳过原因中。
 
 Clash/Mihomo 节点通过 `dialer-proxy` 指定中转。分组只有一个本来源节点时，Cage 使用该节点中转。如果 `url-test` 或 `fallback` 明确列出多个可直接连接的本来源节点，选择出口即可使用整组中转。Cage 使用内置探测设置，按最低延迟选择节点或按原顺序故障转移。
 
@@ -163,7 +163,9 @@ macOS 主机只从 `networksetup` 报告的硬件端口中选择具有可用 IPv
 
 Windows 主机只选择带可用 IPv4 和默认路由的硬件网卡；VPN、TUN、虚拟机 NAT 等虚拟网卡不会被选中。物理网卡桥接到 Hyper-V 外部虚拟交换机时，物理网卡本身没有 IPv4，Cage 改用与它 MAC 地址相同、带 IPv4 默认路由的管理用 `vEthernet` 网卡。若主机没有可用的硬件 IPv4 网卡或同 MAC 孪生网卡（例如物理口直通或独享给 Hyper-V 软路由虚拟机），Cage 会回退接受带有效单播 MAC、首选 IPv4 与默认路由的宿主 Hyper-V 虚拟以太网适配器（`Hyper-V Virtual Ethernet Adapter`）；未配置默认路由的 `Default Switch` 以及 TUN、VPN、TAP 等其他虚拟网卡仍会被排除。
 
-如果直连节点使用 Tailscale 私网地址（`100.64.0.0/10`、`fd7a:115c:a1e0::/48`）或主机另一张网卡直连私网网段中的地址，Cage 会仅将该节点绑定到主机路由所指向的对应网卡（例如 Windows 的 `Tailscale`、macOS 的 `utun*`、Linux 的 `tailscale0`），同时保持 DNS 和公网代理节点继续绑定在物理网卡上。通过 `dialer-proxy` 中转的后跳节点不会改绑本机网卡。
+如果直连节点使用 Tailscale 私网地址（`100.64.0.0/10`、`fd7a:115c:a1e0::/48`）或主机另一张网卡直连私网网段中的地址，Cage 会仅将该节点绑定到主机路由所指向的对应网卡（例如 Windows 的 `Tailscale`、macOS 的 `utun*`、Linux 的 `tailscale0`），同时保持 DNS 和公网代理节点继续绑定在出口网卡上。通过 `dialer-proxy` 中转的后跳节点不会改绑本机网卡。
+
+首次安装的代理配置页和「设置 → 网络与代理」都可以选择出口网卡。默认的「自动」沿用上述各平台的路由规则。多张网卡同时联网时，可以手动指定一张有可用 IPv4 地址的物理网卡。保存后代理核心重新绑定，单独切换网卡无需重启环境。若所选网卡消失、停用或失去 IPv4 地址，外网保持关闭，直到该网卡恢复、改选其他网卡或改回「自动」，并通过联网检查。
 
 出口检测通过所选代理读取公网 IPv4 地址，按顺序覆盖多家独立网络与运营商服务：`https://ipv4.icanhazip.com/`、`https://checkip.amazonaws.com/`、`https://whatismyip.akamai.com/`、`https://1.1.1.1/cdn-cgi/trace`（只读取响应中的 `ip=` 行）、`https://api.ipify.org/` 和 `https://ipv4.geojs.io/v1/ip`。前一个服务失败时立即改用下一个；前一个服务 1 秒内没有结果时，下一个服务同时开始，取第一个有效的公网 IPv4。所有请求都只经所选代理发出，只带 Go 默认的 User-Agent，不附加 Cookie、凭据或其他自定义头。双栈节点使用其 IPv4 出口完成检查；当前所选链路（含前置节点）中有节点的服务器为纯 IPv6 字面量地址时，内置代理核心才在顶层开启 IPv6，以便经主机 IPv6 连接该代理服务器；这一开关作用于整个核心，开启期间域名形式的节点服务器也可能解析到 IPv6 地址并经主机 IPv6 连接。未选用的节点（包括仅供账号专用节点使用的节点）不会开启它，因此纯 IPv6 字面量节点只能在被选为环境出口或位于所选链路上时连接。核心 `dns.ipv6` 始终为 `false`，客机 IPv6 阻断与 IPv4 出口规则不变。宿主、环境终端和浏览器使用相同的检测方式。启动检查无法取得有效地址时，业务外网保持关闭，可稍后重试或检查节点。所有检测服务都超时时，Cage 会再经同一代理请求一次节点延迟测试所用的 `https://www.gstatic.com/generate_204`，只用于区分原因：返回 204 时提示节点出口可能按域名屏蔽了检测服务，可更换节点或请代理服务商放行上述任一检测地址；同样超时时提示节点可能无法连通，需检查节点地址、端口、账号密码和本机到节点的网络。这次请求的结果不会当作出口地址，也不会放开外网。
 
@@ -251,17 +253,20 @@ Windows 主机只选择带可用 IPv4 和默认路由的硬件网卡；VPN、TUN
 | `node.bind.address-unavailable` | 系统拒绝从绑定的网卡发出连接（Windows 上为 Winsock 错误 10049） | 该网卡是否有 IPv4 地址；本机其他代理软件的 TUN、虚拟网卡或过滤驱动是否接管了它；节点域名是否被本机 hosts 或 DNS 解析为 `0.0.0.0`。更换加密 DNS 端点没有帮助。 |
 | `node.bind.refused` | 系统不允许核心使用网卡 | 安全软件或防火墙是否拦截了 Cage 的代理核心。 |
 | `node.resolve.not-found` | 节点域名没有解析到地址 | 域名是否仍有效，先更新订阅；服务商指定了解析用的 DNS 时填写节点 DNS。 |
-| `node.resolve.unavailable` | 解析节点域名的 DNS 都没有应答 | 本机能否访问“节点域名解析”里的 DoH 地址。 |
+| `node.resolve.unavailable` | 代理核心解析节点域名时未收到 DNS 应答 | 检查“节点域名解析”里的 DoH 地址。如果本机能访问这些地址，请检查 VPN 或内容过滤器是否拦截了绑定物理网卡的连接。普通浏览器能访问同一地址时，走的可能是 VPN 隧道。 |
 | `node.connect.refused` | 节点端口没有开放 | 节点地址和端口，节点是否已下线。 |
 | `node.connect.timeout` | 节点端口没有应答 | 本机到节点的网络，节点是否已下线。节点服务器是域名时，提示会说明域名已解析成功、解析到的地址经本机网卡不可达，可在“节点域名解析”中改用能返回可达地址的 DoH。 |
 | `node.connect.unreachable` | 本机没有到节点的路由 | 本机网络；内网或 Tailscale 节点对应的网络是否接通。节点服务器是域名时同上。 |
-| `node.connect.reset` | 连接被对方或途中的设备中断 | 稍后重试或切换节点。 |
+| `node.connect.reset` | 连接被对方或途中的设备中断 | 稍后重试或切换节点。若提示节点域名已解析成功，且相同节点在其他客户端可用，请核对两边的节点 DNS 返回的地址是否一致。 |
 | `node.handshake.reality` | REALITY 认证未通过 | 见下文“VLESS REALITY 握手失败”。 |
 | `node.handshake.ech` | 节点的 ECH 配置不可用或被服务端拒绝 | 向服务商获取有效的 `ech-opts.config`，或关闭该节点的 `ech-opts`。导入时已跳过显式配置中没有任何可用条目（如 `public_name` 为空）的节点。 |
+| `node.handshake.host-key` | SSH 主机公钥校验失败或算法不匹配 | 先通过可信渠道向服务器管理员核对公钥，再检查 `host-key` 与 `host-key-algorithms`。请勿直接信任错误信息中的密钥。 |
 | `node.handshake.certificate` | 节点证书没有通过验证 | `servername`、自签证书的 `skip-cert-verify`、REALITY 的 `public-key`。 |
 | `node.handshake.not-tls` | 节点端口没有按 TLS 应答 | 端口、协议和 `tls` 设置是否与服务端一致。 |
 | `node.handshake.rejected` | 节点拒绝了认证 | 密码、UUID 或用户名；订阅是否到期。 |
+| `node.handshake.http-302` | 与代理节点握手时收到 HTTP 302 重定向，隧道未建立 | 核对节点协议和端口。使用代理链时，只有日志能唯一定位到某一跳，提示才会指明中转节点或最终出口。若最终出口返回重定向，请向服务商确认是否允许从中转节点接入。 |
 | `node.handshake.timeout` | 握手发出后没有应答 | Hysteria2、TUIC 需要 UDP 可达；TLS 或 gRPC 节点见下文“TLS 节点无 client-fingerprint 时握手超时”。 |
+| `node.handshake.session-closed` | 创建代理会话时连接已关闭，无法仅凭此信息判断哪一跳失败 | 分别测试中转节点和最终出口，再检查中转节点能否访问下一跳的地址和端口。 |
 | `node.handshake.closed` | 节点在握手完成前关闭了连接 | 协议、传输方式（ws 或 gRPC 的路径）、密码或 UUID；代理链中则可能是中转到不了这个节点。 |
 | `node.handshake.tls` | 与节点的 TLS 握手失败 | `servername`、`alpn`、`client-fingerprint`。 |
 | `node.forward.closed` | 节点接受了连接，却没有转发数据 | 密码、UUID、加密方式或传输设置是否与服务端一致；REALITY 节点是否缺少 `client-fingerprint`，或 `client-fingerprint`、`public-key`、`short-id` 与服务端不一致；订阅是否到期；节点出口是否提供 IPv4。 |

@@ -45,6 +45,10 @@ const DefaultWatchHostAgentEventsTimeout = 10 * time.Minute
 // use a windows-specific default timeout duration.
 const WinDefaultWatchHostAgentEventsTimeout = 30 * time.Minute
 
+// ErrBootProgressTimeout is specific to idle expiry before the first running
+// event. Provisioning can also stall later, after the kernel has booted.
+var ErrBootProgressTimeout = errors.New("did not receive an event with the `running` status: no boot progress")
+
 type Prepared struct {
 	Driver              driver.Driver
 	GuestAgent          string
@@ -499,7 +503,7 @@ func watchHostAgentEvents(ctx context.Context, inst *limatype.Instance, haStdout
 
 	if !receivedRunningEvent {
 		if idleExpired() {
-			return fmt.Errorf("did not receive an event with the `running` status: no boot progress for %v", watchHostAgentIdleTimeout(ctx))
+			return fmt.Errorf("%w for %v", ErrBootProgressTimeout, watchHostAgentIdleTimeout(ctx))
 		}
 		return errors.New("did not receive an event with the `running` status")
 	}

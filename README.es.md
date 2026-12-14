@@ -72,7 +72,7 @@ Claude Cage reúne terminal, navegador, editor, Claude Desktop oficial y mercado
 Envíe esta solicitud a su agente de IA (codex, dsh, workbuddy; probablemente no Claude Code 😁):
 
 ```markdown
-Obtén el código fuente más reciente de https://github.com/Lee-xeo/Claude-Cage, compílalo, empaquétalo e instálalo. Importa en Cage el nodo que exporté a [ruta del archivo]. Si uso una cadena de proxies, configura primero el nodo intermedio y luego el de salida. Comprueba que la IP pública de salida coincida con [IP esperada]. Supervisa todo el proceso, corrige directamente los problemas y, si es necesario, abre una issue en el proyecto para ayudar a mejorar la compatibilidad.
+Instala y configura Cage siguiendo https://claude-cage.com/agent.md. Primero busca un Cage CLI ya instalado en la ubicación predeterminada de esta plataforma, ejecuta `agent capabilities` y comprueba protocol y operations en el JSON devuelto. Si no hay un CLI utilizable, instala o actualiza con un paquete oficial de Release (verificando SHA256SUMS) y vuelve a comprobarlo. Pídeme permiso antes de compilar desde el código fuente. Importa en Cage el nodo que exporté a [ruta del archivo]. Si uso una cadena de proxies, configura primero el nodo intermedio y luego el de salida. Comprueba que la IP pública de salida coincida con [IP esperada]. Conserva las cuentas, los proyectos y los datos de la máquina virtual existentes. Pregúntame antes de cualquier paso que requiera autorización del sistema o de abrir una issue en el proyecto; si surge un problema, explícame la causa y la solución que propones.
 ```
 
 Cage no admite como nodo la dirección local en la que escucha Clash/Mihomo o sing-box, por ejemplo `127.0.0.1:7890`. [Migrar una cadena de proxies](docs/guide/network.md#把原客户端的代理链迁到-cage)

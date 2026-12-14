@@ -552,6 +552,15 @@ printf '%s\\n' "$@"
         self.assertEqual(denied.stdout, "")
         self.assertEqual(self.run_helper("native", FIRST, "auth", "logout", env=changed).stdout, "auth\0logout\0")
 
+    def test_missing_cli_notice_names_the_recovery_and_keeps_history(self):
+        output = io.StringIO()
+        with patch.object(helper, "main", side_effect=helper.ClaudeCLINotInstalled("x")), contextlib.redirect_stderr(output):
+            self.assertEqual(helper.entrypoint(["run", FIRST]), 1)
+        # The workbench classifies the leading clause; the rest is the recovery.
+        self.assertTrue(output.getvalue().startswith("未找到官方 Claude Code CLI"))
+        self.assertIn("更新环境工具", output.getvalue())
+        self.assertIn("会话历史已保留", output.getvalue())
+
     def test_official_process_receives_no_controller_flags_and_callbacks_still_work(self):
         capture = self.home / "child-environment"
         env = {**self.env, "BROWSER_LANG": "en-US", "WORKBENCH_TERMINAL": "1", "TEST_CAPTURE_ENV": str(capture)}
@@ -579,6 +588,39 @@ printf '%s\\n' "$@"
         result = subprocess.run(runtime["command"](probe), env=runtime["environment"](self.env),
                                 text=True, capture_output=True, check=True)
         self.assertEqual(json.loads(result.stdout), {"flags": [], "subject": self.subject})
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("unshare"), "noexec mounts need a Linux mount namespace")
+    def test_browser_launcher_runs_when_tmp_is_mounted_noexec(self):
+        # Container engines mount /tmp noexec; the login BROWSER launcher must
+        # still run there or the authorization page never opens (#1652).
+        tmp = self.scratch / "tmp"
+        tmp.mkdir()
+        probe = self.scratch / "probe.py"
+        probe.write_text(
+            "import os, runpy, subprocess, sys\n"
+            "runtime = runpy.run_path(sys.argv[1], init_globals={'_controller_context': {}})\n"
+            "launcher = runtime['launcher']('/bin/true', executable=True)\n"
+            "print(subprocess.run([launcher]).returncode, launcher.startswith(sys.argv[2]))\n")
+        script = 'mount -t tmpfs -o noexec tmpfs "$1" && exec "$2" -I "$3" "$4" "$1"'
+        env = {**self.env, "HOME": str(self.home), "TMPDIR": str(tmp)}
+        if subprocess.run(["unshare", "-rm", "sh", "-c", 'mount -t tmpfs -o noexec tmpfs "$1"', "sh", str(tmp)],
+                          capture_output=True).returncode != 0:
+            self.skipTest("unprivileged mount namespaces are unavailable")
+        result = subprocess.run(["unshare", "-rm", "sh", "-c", script, "sh", str(tmp), sys.executable, str(probe),
+                                 str(source.with_name("client_runtime.py"))], env=env, text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split(), ["0", "False"])
+
+    def test_unrunnable_browser_launcher_reports_the_cause(self):
+        runtime = runpy.run_path(source.with_name("client_runtime.py"), init_globals={"_controller_context": self.env})
+        with patch.object(os, "access", return_value=False):
+            with self.assertRaises(runtime["LauncherNotExecutable"]):
+                runtime["launcher"]("/bin/true", executable=True)
+        with patch.object(helper, "main", side_effect=helper._runtime["LauncherNotExecutable"]()):
+            output = io.StringIO()
+            with contextlib.redirect_stderr(output):
+                self.assertEqual(helper.entrypoint(["login", FIRST]), 1)
+        self.assertIn("noexec", output.getvalue())
 
     def test_installed_account_symlink_finds_its_versioned_runtime(self):
         installed = self.home / "version"

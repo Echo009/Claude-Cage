@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/Lee-xeo/Claude-Cage/internal/cliconversation"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
@@ -543,7 +544,7 @@ func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, 
 			return nil, err
 		}
 		s.prepareCLIConnection(session, conversation.ID)
-		s.monitorClaudeAccount(session, conversation.ID)
+		s.monitorClaudeAccount(session)
 		s.notifications.wake()
 	}
 	if err == nil && input.Kind == "claude" && selection.ID != "" {
@@ -615,6 +616,10 @@ func (s *Server) readClaudeReportForSubject(ctx context.Context, id, subject, co
 
 const claudeInstallPendingMessage = "Claude Code 正在安装或更新，请等待完成后重试"
 
+// claudeMissingMessage is shown when the guest has no runnable Claude Code
+// and no installer holds its lock. Saved sessions stay listed and readable.
+const claudeMissingMessage = cliconversation.CLIMissingMessage
+
 func classifyAccountProbeError(err error, stderr string) *accountProbeError {
 	exitCode := -1
 	var exitErr *exec.ExitError
@@ -649,7 +654,7 @@ func classifyAccountProbeError(err error, stderr string) *accountProbeError {
 		strings.Contains(lower, "claude is not installed") ||
 		strings.Contains(lower, "claude: command not found"):
 		return &accountProbeError{
-			message:  "未找到官方 Claude Code CLI，请先在环境中安装后重试",
+			message:  claudeMissingMessage,
 			cause:    err,
 			exitCode: exitCode,
 		}

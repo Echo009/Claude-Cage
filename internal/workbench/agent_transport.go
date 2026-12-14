@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,7 +14,13 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+)
+
+const (
+	measuredIPHeader    = "X-Cage-Measured-IP"
+	locationErrorHeader = "X-Cage-Location-Error"
 )
 
 // AgentTarget separates the desktop's client configuration from its selected
@@ -134,6 +141,19 @@ func AgentRequest(ctx context.Context, configPath string, target AgentTarget, me
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
 		e := agentResponseError(response.StatusCode, result.Recovery)
 		message := strings.TrimSpace(string(body))
+		if method == http.MethodPost && u.Path == "/api/settings/probe" && response.StatusCode == http.StatusBadRequest {
+			code := response.Header.Get(locationErrorHeader)
+			ip, err := netip.ParseAddr(response.Header.Get(measuredIPHeader))
+			if err == nil && ip.Is4() && ip.IsGlobalUnicast() && !ip.IsPrivate() {
+				switch code {
+				case exitpolicy.LocationRateLimited, exitpolicy.LocationTLSFailed, exitpolicy.LocationUnavailable:
+					e.MeasuredIP, e.Code = ip.String(), code
+					e.NextAction, e.Retryable = "settings.probe", code == exitpolicy.LocationRateLimited
+					e.Message = diagnostics.Redact(message)
+					return result, e
+				}
+			}
+		}
 		// Only these controller-generated instructions use bare operation names.
 		// The same words in an upstream error can be private DNS names.
 		clientError := response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusConflict

@@ -57,6 +57,20 @@ type DNSCheckResult struct {
 	NodeFailure string `json:"node_failure,omitempty"`
 }
 
+// CheckSetupDNSTransport uses the installer's normal failover and retry
+// policy. A DNS reply about the official mirror (even a negative one) does
+// not rule out other mirrors. Only an unavailable transport blocks setup.
+func CheckSetupDNSTransport(ctx context.Context, cfg Config) error {
+	e, err := NewEgress(cfg)
+	if err != nil {
+		return err
+	}
+	defer e.client.CloseIdleConnections()
+	q := new(dns.Msg).SetQuestion(dns.Fqdn(DefaultDNSCheckTarget), dns.TypeA)
+	_, err = e.ExchangeDNS(ctx, q)
+	return err
+}
+
 // CheckDNS tests every configured encrypted DNS endpoint in cfg through cfg's
 // proxy-only transport against DefaultDNSCheckTarget. It never uses the host
 // resolver and never modifies saved settings or gate state.

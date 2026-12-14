@@ -41,11 +41,18 @@ cage               Show this command overview
 cage claude [args...]   Run Claude Code with the default account in the current
                    project. Pass Claude prompts, options and subcommands directly.
                    git diff | cage claude -p "Review this diff" --output-format json
+                   --cage-close-on-disconnect, given first, ends this interactive
+                   session when the terminal disconnects instead of keeping it
+                   for the workbench
 cage <name> [args...]   Use the named Cage account for this invocation.
                    Example: cage sarah -p "Review this project"
                    Project invocations share the current folder automatically.
 cage start         Start Cage in the background and wait for its local environment
                    --reset re-clones the VM; files and logins on its disk are lost
+                   A project share that unmounted while the environment is
+                   still running is remounted by restarting that VM: start
+                   asked for a usable environment. cage run does not do this
+                   unless a terminal confirms or --repair is passed.
 cage status        Show the state of the background service and the environment
 cage account list  Show account numbers, stable IDs, names, Claude emails and status
 cage account use SELECTOR|auto    Select a default CLI account or use workbench scheduling
@@ -79,7 +86,11 @@ cage run COMMAND   Execute a command in the shared environment: from the current
                    from the environment directory (with a notice on stderr).
                    --here requires the current directory (asks before sharing
                    it on a terminal, fails otherwise); --workdir DIR runs from
-                   DIR in the environment
+                   DIR in the environment. If the environment is already
+                   running and its project share is not mounted, a terminal
+                   asks before stopping it to remount the share. --repair does
+                   so without asking. With no terminal and without --repair,
+                   the command fails and the environment keeps running
 cage stop          Stop the local environment, its tasks, proxy and background service
 cage list          List this cage profile's VMs
 cage doctor        Diagnose the VM
@@ -254,16 +265,18 @@ func run() int {
 	if namedAccount || slices.Contains([]string{"claude", "account", "start", "up", "status", "restart", "login"}, args[0]) || args[0] == "stop" && len(args) == 1 {
 		action := args[0]
 		parameters := args[1:]
+		var options workbench.HostCLIOptions
 		if namedAccount {
 			action, parameters = "run-by-name", args
 		} else if action == "claude" {
 			action = "run"
+			options, parameters = claudeHostOptions(parameters)
 		} else if action != "account" && action != "start" && action != "login" && len(args) != 1 {
 			return fail(fmt.Errorf("usage: cage %s", action))
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		code, err := workbench.HostCLI(ctx, path, action, parameters, os.Stdin, os.Stdout, os.Stderr)
+		code, err := workbench.HostCLIWithOptions(ctx, path, action, parameters, options, os.Stdin, os.Stdout, os.Stderr)
 		if err != nil {
 			if ctx.Err() != nil {
 				return 130
@@ -731,7 +744,16 @@ func run() int {
 		})
 	}
 	if args[0] == "update-tools" {
-		if result := cli.Main([]string{"run", "true"}, cli.Stdio()); result != 0 {
+		// Same boot as vm-start. The update writes through the project share;
+		// an unmounted share would land those writes on the VM's own disk.
+		// The user asked to change the environment, so remounting by restart
+		// is part of that update. A normal update, with the share still
+		// mounted, does not restart.
+		probe, err := cli.StartArgs(nil)
+		if err != nil {
+			return fail(err)
+		}
+		if result := cli.Main(probe, cli.Stdio()); result != 0 {
 			return result
 		}
 		if err := workbench.RunMaintenanceScript(context.Background(), path, cage.ToolsUpdateScriptFor(os.Getenv(cage.InstallTLS12Env) == "1"), os.Stdout, os.Stderr); err != nil {
@@ -888,7 +910,7 @@ func relay(configPath, kind string) int {
 	var cmd *exec.Cmd
 	source := "controller"
 	if kind == "controller" {
-		exe, err := os.Executable()
+		exe, err := host.Executable()
 		if err != nil {
 			return fail(err)
 		}

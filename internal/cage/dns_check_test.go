@@ -1,6 +1,7 @@
 package cage
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -249,6 +251,47 @@ func TestCheckDNSKeepsQuietAboutTheNodeWhenAnEndpointAnswers(t *testing.T) {
 	}
 	if !result.OK || result.NodeFailure != "" {
 		t.Fatalf("a working endpoint must not be overruled: %+v", result)
+	}
+}
+
+// An endpoint whose handshake stalls through a working node reports "timeout"
+// without a node failure. Together with "tls" for a cut-off handshake, these are
+// the details ui/src/initialization-dns-state.mjs answers with the hint to try
+// another encrypted DNS (issue 1662).
+func TestCheckDNSReportsAStalledHandshakeAsTimeout(t *testing.T) {
+	useDiagnosticStore(t)
+	stalled, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stalled.Close() })
+	go func() {
+		for {
+			conn, err := stalled.Accept()
+			if err != nil {
+				return
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+		}
+	}()
+	p, _ := testProxy(t)
+	cfg := DefaultConfig()
+	cfg.ProxyURL = p.URL
+	cfg.DNSURL = "https://" + stalled.Addr().String() + "/dns-query"
+	e, err := NewEgress(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.client.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	result, err := e.CheckDNSEndpoints(ctx, cfg, DefaultDNSCheckTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.OK || result.NodeFailure != "" || len(result.Endpoints) != 1 ||
+		result.Endpoints[0].Status != DNSCheckConnection || result.Endpoints[0].Detail != "timeout" {
+		t.Fatalf("a stalled handshake must read as an endpoint timeout: %+v", result)
 	}
 }
 

@@ -1,3 +1,4 @@
+import { EgressInterfaceRow } from "./egress-interface";
 import { DNSPreset, SettingsDNSCheck } from "./dns-preset";
 import { MobilePairSettings } from "./mobile-pair-settings";
 import { ArchivedSessions } from "./cli-sessions";
@@ -132,17 +133,16 @@ export function SettingsPanel({
     [jobId, setJobId] = useState(""),
     [submitting, setSubmitting] = useState(false);
   const localMacVM = Boolean(status.local_vm_storage) && !isRemoteClient() && getClientContext().server_platform === "darwin";
-  const changed =
-    JSON.stringify({
-      ...draft,
+  const settingsSnapshot = (value) => {
+    const copy = {
+      ...value,
       browser_home_url: undefined,
-      exit_policy: canonicalExitPolicy(draft.exit_policy),
-    }) !==
-    JSON.stringify({
-      ...current,
-      browser_home_url: undefined,
-      exit_policy: canonicalExitPolicy(current.exit_policy),
-    });
+      exit_policy: canonicalExitPolicy(value.exit_policy),
+    };
+    if (!copy.egress_interface) delete copy.egress_interface;
+    return JSON.stringify(copy);
+  };
+  const changed = settingsSnapshot(draft) !== settingsSnapshot(current);
   const environmentChanged = [
     "dns_url",
     "dns_fallback_urls",
@@ -167,7 +167,10 @@ export function SettingsPanel({
   // Project folders of the other guest systems are always read directly.
   const update = (key, value) => {
     setDraft((p) => ({ ...p, [key]: value }));
-    if (["dns_url", "dns_fallback_urls", "dns_public_fallback"].includes(key)) setProbe(null);
+    if (["dns_url", "dns_fallback_urls", "dns_public_fallback", "egress_interface"].includes(key)) {
+      setProbe(null);
+      setProbeFailed(false);
+    }
     setError("");
   };
   const close = async () => {
@@ -272,7 +275,8 @@ export function SettingsPanel({
   useEffect(() => {
     contentRef.current?.scrollTo(0, 0);
   }, [section]);
-  const currentLoc = probe || status.location;
+  const sameInterface = (draft.egress_interface || "") === (current.egress_interface || "");
+  const currentLoc = probe || (sameInterface ? status.location : null);
   const closeRef = useRef(close);
   closeRef.current = close;
   useEffect(() => {
@@ -357,6 +361,11 @@ export function SettingsPanel({
                   }}
                 />
                 <div className="settings-card settings-exit-card">
+                  <EgressInterfaceRow
+                    value={draft.egress_interface}
+                    onChange={(next) => update("egress_interface", next)}
+                    disabled={busy}
+                  />
                   <div className="settings-row">
                     <div className="settings-row-copy">
                       <strong>
@@ -416,10 +425,10 @@ export function SettingsPanel({
                             </span>
                           </>
                         ) : (
-                          <>
+                          <span className="settings-exit-probe-idle">
                             <Globe2 size={14} />
                             <span>{tr("验证出口")}</span>
-                          </>
+                          </span>
                         )}
                       </button>
                     </div>
@@ -464,7 +473,7 @@ export function SettingsPanel({
                       />
                     </label>
                     <DNSPreset fallback draft={draft} update={update} disabled={busy} />
-                    <SettingsDNSCheck key={JSON.stringify([draft.dns_url, draft.dns_fallback_urls, draft.dns_public_fallback, draft.dns_bootstrap_urls, current.proxy_revision])}
+                    <SettingsDNSCheck key={JSON.stringify([draft.dns_url, draft.dns_fallback_urls, draft.dns_public_fallback, draft.dns_bootstrap_urls, draft.egress_interface, current.proxy_revision])}
                         draft={draft} disabled={busy} />
                     <label>
                       {tr("节点域名解析（每行一个数字 IP 的 DoH，留空使用默认）")}

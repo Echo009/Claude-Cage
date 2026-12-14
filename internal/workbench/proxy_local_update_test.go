@@ -222,3 +222,38 @@ func TestConfirmedRefreshAppliesTheReviewedSubscription(t *testing.T) {
 		t.Fatal("an applied confirmation was reused")
 	}
 }
+
+func TestEditWireGuardPeerPersistsTheDialedAddress(t *testing.T) {
+	s, _ := localUpdateServer(t)
+	p, err := managedproxy.Load(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const data = `proxies:
+ - {name: single, type: wireguard, ip: 10.0.0.3, private-key: "ERERERERERERERERERERERERERERERERERERERERERE=", peers: [{server: 203.0.113.5, port: 51820, public-key: "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=", allowed-ips: ["0.0.0.0/0"]}]}
+ - {name: multi, type: wireguard, ip: 10.0.0.4, private-key: "ERERERERERERERERERERERERERERERERERERERERERE=", peers: [{server: 203.0.113.7, port: 51820}, {server: 203.0.113.8, port: 51820}]}`
+	if err := p.Import("wg", "", []byte(data), "wg", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	nodes := p.Sources[len(p.Sources)-1].Nodes
+	edit := func(index int, server string) error {
+		return s.changeProxy("edit-node", proxyInput{ID: "wg", NodeID: nodes[index].ID, Server: server, ServerPort: 51828}, nil)
+	}
+	if err := edit(0, "198.51.100.8"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := nodeConfig(t, s, "wg", "single")
+	peer := cfg["peers"].([]any)[0].(map[string]any)
+	if peer["server"] != "198.51.100.8" || fmt.Sprint(peer["port"]) != "51828" || cfg["server"] != nil || peer["public-key"] == nil || peer["allowed-ips"] == nil {
+		t.Fatal("edit did not update just the active peer address")
+	}
+	if err := edit(0, "127.0.0.1"); err == nil {
+		t.Error("local peer accepted")
+	}
+	if err := edit(1, "198.51.100.9"); err == nil {
+		t.Error("reported success for ambiguous multi-peer edit")
+	}
+}

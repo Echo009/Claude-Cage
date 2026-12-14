@@ -209,7 +209,10 @@ final class ConnectionModel: ObservableObject {
             }
         }
     }
-    func leaveWorkspace() {showingWorkspace = false}
+    func leaveWorkspace() {
+        workspaceRevision += 1
+        showingWorkspace = false
+    }
     func openArchivedSessions() {
         if let device = selectedDevice {
             selectDevice(device.id)
@@ -220,6 +223,7 @@ final class ConnectionModel: ObservableObject {
     }
     func selectDevice(_ id: String) {
         guard devices.contains(where: {$0.id == id}) else {return}
+        workspaceRevision += 1
         selectedDeviceID = id; showingWorkspace = true
         session = selectedDevice?.connection
         publishDevices()
@@ -282,6 +286,7 @@ final class ConnectionModel: ObservableObject {
         old.webView.configuration.userContentController.removeScriptMessageHandler(forName: "cageDevices")
         devices.removeAll {$0.id == id}; navigationDelegates.removeValue(forKey: id)
         if selectedDeviceID == id {
+            workspaceRevision += 1
             selectedDeviceID = devices.first?.id; session = selectedDevice?.connection
             if selectedDeviceID == nil {showingWorkspace = false}
         }
@@ -299,6 +304,7 @@ final class ConnectionModel: ObservableObject {
     }
     private var didBackground = false
     private var lifecycleGeneration = 0
+    private var workspaceRevision = 0
     private func connectSavedHost(_ host: Host) {
         guard !connecting,
               let directory = Bundle.main.url(forResource: "mobile-ui", withExtension: nil) else {
@@ -306,6 +312,7 @@ final class ConnectionModel: ObservableObject {
         }
         connecting = true; generation += 1
         let attempt = generation
+        let workspace = workspaceRevision
         status = "正在恢复与电脑的连接…"
         linkQueue.async {
             let result = Result {
@@ -318,6 +325,11 @@ final class ConnectionModel: ObservableObject {
                     return
                 }
                 self.connecting = false
+                guard workspace == self.workspaceRevision else {
+                    if case .success(let old) = result { self.linkQueue.async { old.close() } }
+                    self.status = ""
+                    return
+                }
                 switch result {
                 case .success(let session):
                     self.status = ""
@@ -358,26 +370,39 @@ final class ConnectionModel: ObservableObject {
         lifecycleGeneration += 1
         let lifecycle = lifecycleGeneration
         let snapshot = devices
+        let originallySelectedID = showingWorkspace ? selectedDeviceID : nil
         guard !snapshot.isEmpty else {return}
         linkQueue.async {
+            var results: [(ConnectedDevice, CMConnection, Bool)] = []
+            results.reserveCapacity(snapshot.count)
             for device in snapshot {
                 guard let connection = device.connection else {continue}
-                let ok = connection.resume()
-                DispatchQueue.main.async {
-                    guard self.lifecycleGeneration == lifecycle, !self.didBackground else {return}
+                results.append((device, connection, connection.resume()))
+            }
+            DispatchQueue.main.async {
+                guard self.lifecycleGeneration == lifecycle, !self.didBackground else {return}
+                // Removing the selected device can automatically select a different one.
+                let stillSelected = self.showingWorkspace && self.selectedDeviceID == originallySelectedID
+                var reconnectHost: Host?
+                var anyExpired = false
+                for (device, connection, ok) in results {
                     guard let current = self.devices.first(where: {$0.id == device.id}),
-                          current.connection === connection else {return}
+                          current.connection === connection else {continue}
                     if ok {
                         current.webView.evaluateJavaScript("window.dispatchEvent(new Event('online'))")
                     } else {
-                        let wasSelected = (self.selectedDeviceID == device.id && self.showingWorkspace)
-                        self.disconnectDevice(device.id)
-                        if wasSelected, let host = device.host, (try? HostKeychain.read(host: host)) != nil {
-                            self.connectSavedHost(host)
-                        } else {
-                            self.status = "部分设备的连接已失效，请重新连接。"
+                        anyExpired = true
+                        if stillSelected && device.id == originallySelectedID {
+                            reconnectHost = device.host
                         }
+                        self.disconnectDevice(device.id)
                     }
+                }
+                guard !self.connecting else {return}
+                if let host = reconnectHost, (try? HostKeychain.read(host: host)) != nil {
+                    self.connectSavedHost(host)
+                } else if anyExpired {
+                    self.status = "部分设备的连接已失效，请重新连接。"
                 }
             }
         }

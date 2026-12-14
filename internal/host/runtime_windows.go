@@ -109,3 +109,6 @@ func currentBootOptions() (string, error) {
 	options, _, err := key.GetStringValue("SystemStartOptions")
 	return options, err
 }
+
+// SystemTool leaves paths unchanged. Windows never uses Unix system profiles.
+func SystemTool(primary string) string { return primary }

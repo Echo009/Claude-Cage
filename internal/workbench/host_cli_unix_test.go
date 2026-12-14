@@ -16,6 +16,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -44,7 +46,7 @@ func TestHostCLIProtocolRunsNativeArgvAndPipes(t *testing.T) {
 	// The CLI launch, stdin/EOF, two output streams and exit status travel
 	// through the real authenticated controller and the OpenSSH executable.
 	probe := filepath.Join(home, "claude")
-	script := "#!/usr/bin/env python3\nimport sys,os,json\nprint(json.dumps([sys.argv[1:],sys.stdin.read(),os.getcwd()]))\nprint('diagnostic',file=sys.stderr)\nsys.exit(27)\n"
+	script := "#!/usr/bin/env python3\nimport sys,os,json\nprint(json.dumps([sys.argv[1:],sys.stdin.read(),os.getcwd(),os.getenv('COLORTERM','')]))\nprint('diagnostic',file=sys.stderr)\nsys.exit(27)\n"
 	if err := os.WriteFile(probe, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -68,13 +70,17 @@ func TestHostCLIProtocolRunsNativeArgvAndPipes(t *testing.T) {
 	args := []string{"-p", "--output-format", "json", "two words", "中文", "", "a\nb", "--", "login"}
 	var out, errorsOut bytes.Buffer
 	pipe := strings.Repeat("流\n", 50_000)
+	t.Setenv("COLORTERM", "truecolor")
 	code, e := cliExchange(ctx, c, hostCLIRequest{Action: "run", Args: args, Directory: dir}, strings.NewReader(pipe), &out, &errorsOut, nil)
 	if e != nil || code != 27 || errorsOut.String() != "diagnostic\n" {
 		t.Fatalf("code=%d err=%v stdout=%q stderr=%q", code, e, out.String(), errorsOut.String())
 	}
 	var actual []json.RawMessage
-	if e = json.Unmarshal(out.Bytes(), &actual); e != nil || len(actual) != 3 {
+	if e = json.Unmarshal(out.Bytes(), &actual); e != nil || len(actual) != 4 {
 		t.Fatalf("invalid stdout %q", out.String())
+	}
+	if string(actual[3]) != `"truecolor"` {
+		t.Fatalf("CLI did not receive terminal color support: %s", actual[3])
 	}
 	var argv []string
 	var input, cwd string
@@ -497,6 +503,185 @@ func checkDetachedCLI(t *testing.T, name string) {
 	if session.ended() {
 		t.Fatal("locking the viewer killed the terminal")
 	}
+}
+
+// An opt-in interactive run ends only its own guest when its host client goes
+// away, both after a stdin EOF and after a broken connection. The ended
+// session keeps its history. A default run and a workbench terminal running
+// beside it stay alive and reconnectable, and a guest that exits by itself
+// still reports its exit through the unchanged protocol.
+func TestHostCLICloseOnDisconnectEndsOnlyOwnedSession(t *testing.T) {
+	s := agentTestController(t)
+	s.ready = true
+	s.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) {
+		return claudeGuestSnapshot{LoggedIn: true, Email: "fixture@example.test"}, nil
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.projectShares = map[string]*projectShare{dir: {}}
+	// The fake guest Claude reports its PID so the test can see it end.
+	mobileTestSSHRewrite(t, s, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, func(string) string {
+		return `printf 'guest-pid<%s>\n' $$; while read -r line; do test "$line" = quit && exit 0; printf 'guest-saw<%s>\n' "$line"; done`
+	})
+	t.Cleanup(s.terminals.close)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	c, err := agentConnect(ctx, s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.close()
+	dial := func() *websocket.Conn {
+		t.Helper()
+		u, _ := url.Parse(c.origin)
+		headers := http.Header{"Origin": {c.origin}, hostCLIHeader: {hostCLIProof(c.record.Token)}}
+		for _, cookie := range c.client.Jar.Cookies(u) {
+			headers.Add("Cookie", cookie.String())
+		}
+		ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws"+strings.TrimPrefix(c.origin, "http")+"/api/host-cli", headers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ws.Close() })
+		return ws
+	}
+	pidPattern := regexp.MustCompile(`guest-pid<(\d+)>`)
+	start := func(closeOnDisconnect bool) (*websocket.Conn, *terminalSession, int) {
+		t.Helper()
+		before := map[string]bool{}
+		s.terminals.mu.Lock()
+		for id := range s.terminals.sessions {
+			before[id] = true
+		}
+		s.terminals.mu.Unlock()
+		ws := dial()
+		if err := ws.WriteJSON(hostCLIRequest{Action: "run", Directory: dir, TTY: true, Cols: 80, Rows: 24, CloseOnDisconnect: closeOnDisconnect}); err != nil {
+			t.Fatal(err)
+		}
+		_ = ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+		var text string
+		var match []string
+		for match == nil {
+			_, chunk, err := ws.ReadMessage()
+			if err != nil {
+				t.Fatalf("guest did not report its PID: %v output=%q", err, text)
+			}
+			text += string(chunk)
+			match = pidPattern.FindStringSubmatch(text)
+		}
+		pid, _ := strconv.Atoi(match[1])
+		var session *terminalSession
+		s.terminals.mu.Lock()
+		for id, entry := range s.terminals.sessions {
+			if !before[id] {
+				session = entry
+			}
+		}
+		s.terminals.mu.Unlock()
+		if session == nil {
+			t.Fatal("host CLI PTY was not registered")
+		}
+		return ws, session, pid
+	}
+	alive := func(pid int) bool { return syscall.Kill(pid, 0) == nil }
+	awaitGone := func(pid int) {
+		t.Helper()
+		for alive(pid) {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("guest %d outlived its disconnected host client", pid)
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}
+
+	shell, err := s.terminals.start(terminalChildCommand("echo"), "/project", "shell")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, keptSession, keptPID := start(false)
+
+	for _, eof := range []bool{false, true} {
+		ws, session, pid := start(true)
+		if err := ws.WriteMessage(websocket.BinaryMessage, []byte("before-disconnect\r")); err != nil {
+			t.Fatal(err)
+		}
+		readTerminalViewerUntil(t, ws, "guest-saw<before-disconnect>")
+		if eof {
+			if err := ws.WriteJSON(hostCLIEvent{Type: "eof"}); err != nil {
+				t.Fatal(err)
+			}
+			// As before, the server ends the attachment after the eof event.
+			_ = ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+			for {
+				if _, _, err := ws.ReadMessage(); err != nil {
+					break
+				}
+			}
+		} else {
+			_ = ws.Close()
+		}
+		awaitTerminalSignal(t, session.done)
+		awaitGone(pid)
+		if s.terminals.get(session.id) != session {
+			t.Fatalf("eof=%v: closed session left the workbench list", eof)
+		}
+		session.mu.Lock()
+		dismissed, history := session.dismissed, string(session.history)
+		session.mu.Unlock()
+		if dismissed || !strings.Contains(history, "guest-saw<before-disconnect>") {
+			t.Fatalf("eof=%v: closed session lost its history: dismissed=%v history=%q", eof, dismissed, history)
+		}
+	}
+
+	if keptSession.ended() || !alive(keptPID) || shell.ended() {
+		t.Fatal("closing an opt-in session ended an unrelated terminal")
+	}
+	if err := kept.WriteMessage(websocket.BinaryMessage, []byte("still-attached\r")); err != nil {
+		t.Fatal(err)
+	}
+	readTerminalViewerUntil(t, kept, "guest-saw<still-attached>")
+	// The default stays reconnectable after its own client disconnects.
+	_ = kept.Close()
+	for {
+		keptSession.mu.Lock()
+		owned := keptSession.hostInput
+		keptSession.mu.Unlock()
+		if !owned {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("default session was not released to the workbench")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if keptSession.ended() || !alive(keptPID) {
+		t.Fatal("default session ended with its host client")
+	}
+
+	exiting, exitingSession, _ := start(true)
+	if err := exiting.WriteMessage(websocket.BinaryMessage, []byte("quit\r")); err != nil {
+		t.Fatal(err)
+	}
+	_ = exiting.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for {
+		kind, data, err := exiting.ReadMessage()
+		if err != nil {
+			t.Fatalf("no exit event: %v", err)
+		}
+		var e hostCLIEvent
+		if kind == websocket.TextMessage && json.Unmarshal(data, &e) == nil && e.Type == "exit" {
+			if e.Code != 0 {
+				t.Fatalf("exit code %d", e.Code)
+			}
+			break
+		}
+	}
+	awaitTerminalSignal(t, exitingSession.done)
 }
 
 // Set this only to the SSH configuration of a disposable Cage Debian VM.

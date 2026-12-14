@@ -14,24 +14,29 @@ const offlineKits = { amd64: process.env.CAGE_CLOUD_KIT, arm64: process.env.CAGE
 
 function parseArgs(args) {
   let arch = process.env.CAGE_CLOUD_KIT_ARCHES || "amd64";
-  let prefetch = false;
+  let action;
   let destination;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--arch") arch = args[++i];
-    else if (arg === "--prefetch") prefetch = true;
+    else if ((arg === "--prefetch" || arg === "--list-dependencies") && !action) action = arg;
     else if (!arg.startsWith("-") && !destination) destination = arg;
     else throw Error(`Unexpected cloud kit option: ${arg}`);
   }
-  if ((!prefetch && !destination) || (prefetch && destination) || !["all", ...supportedArches].includes(arch)) {
-    throw Error("Usage: node scripts/bundle-cloud-kit.mjs [--arch amd64|arm64|all] (--prefetch | <destination>)");
+  if ((!action && !destination) || (action && destination) || !["all", ...supportedArches].includes(arch)) {
+    throw Error("Usage: node scripts/bundle-cloud-kit.mjs [--arch amd64|arm64|all] (--prefetch | --list-dependencies | <destination>)");
   }
-  return { arches: arch === "all" ? supportedArches : [arch], destination, prefetch };
+  return { arches: arch === "all" ? supportedArches : [arch], destination, action };
+}
+
+function coreAsset(arch) {
+  const mihomo = readPin().assets[`linux-${arch}`];
+  if (!mihomo) throw Error(`No proxy core is pinned for linux-${arch}`);
+  return mihomo;
 }
 
 async function prepareCore(arch) {
-  const mihomo = readPin().assets[`linux-${arch}`];
-  if (!mihomo) throw Error(`No proxy core is pinned for linux-${arch}`);
+  const mihomo = coreAsset(arch);
   const archive = await fetchBuildArtifact(mihomo.url, mihomo.sha256, path.resolve("_output/linux-deps", mihomo.file));
   return { archive, checksum: mihomo.sha256 };
 }
@@ -58,7 +63,8 @@ async function bundleOnline(target, arch) {
     for (const name of ["Dockerfile.guest","restore-apt-sources.sh","build-guest.sh"])
       fs.copyFileSync(path.join("deploy/cloud",name),path.join(recipe,name));
     fs.mkdirSync(path.join(stage,"internal/cage"),{recursive:true});
-    fs.copyFileSync("internal/cage/apt-bootstrap.sh",path.join(stage,"internal/cage/apt-bootstrap.sh"));
+    for (const name of ["apt-lock.sh","apt-bootstrap.sh"])
+      fs.copyFileSync(path.join("internal/cage", name),path.join(stage,"internal/cage", name));
     for (const name of ["cage-server.service","cage-container-engine.service"])
       fs.copyFileSync(path.join("deploy/cloud",name),path.join(stage,name));
     const runtime = JSON.parse(fs.readFileSync("deploy/cloud/runtime-artifacts.json"));
@@ -71,10 +77,14 @@ async function bundleOnline(target, arch) {
   } finally { fs.rmSync(stage,{recursive:true,force:true}); }
 }
 
-const { arches, destination, prefetch } = parseArgs(process.argv.slice(2));
+const { arches, destination, action } = parseArgs(process.argv.slice(2));
 for (const arch of arches) {
   const offline = offlineKits[arch];
-  if (prefetch) {
+  if (action === "--list-dependencies") {
+    if (!offline) console.log(JSON.stringify(coreAsset(arch)));
+    continue;
+  }
+  if (action === "--prefetch") {
     if (!offline) console.log("Verified cloud kit dependency at " + (await prepareCore(arch)).archive);
     continue;
   }

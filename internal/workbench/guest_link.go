@@ -56,6 +56,7 @@ type guestLink struct {
 	place   guestPlace
 	profile string
 	session guestSession
+	preauth sshPreauthGate
 }
 
 var _ Guest = (*guestLink)(nil)
@@ -76,11 +77,13 @@ func (g *guestLink) ssh(ctx context.Context, forwarding bool, args ...string) *e
 	return g.sshProgram(ctx, sshExecutable(), "-q", forwarding, args...)
 }
 
-// sshReporting is ssh for a connection whose caller explains its failure:
-// Some OpenSSH versions report handshake failures at INFO. The caller
-// classifies the bounded output rather than exposing raw diagnostics.
+// sshReporting is ssh for a connection whose caller explains its failure.
+// VERBOSE includes the INFO handshake lines and the "Authenticated to" line
+// Windows OpenSSH prints from ssh_userauth2, so the browser dial can leave
+// the handshake gate without waiting for the process to exit. The caller
+// classifies the bounded output rather than exposing it.
 func (g *guestLink) sshReporting(ctx context.Context, program string, args ...string) *exec.Cmd {
-	return g.sshProgram(ctx, program, "-oLogLevel=INFO", false, args...)
+	return g.sshProgram(ctx, program, "-oLogLevel=VERBOSE", false, args...)
 }
 
 func (g *guestLink) sshProgram(ctx context.Context, program, verbosity string, forwarding bool, args ...string) *exec.Cmd {

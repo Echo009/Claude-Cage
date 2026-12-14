@@ -144,6 +144,30 @@ function Test-InstallerTransaction {
         Check ((Get-Content (Join-Path $target 'program.txt') -Raw) -eq 'fixture') 'NSIS did not publish its text payload.'
         Check (!(Test-Path -LiteralPath ($target + '.cage-installation.json'))) 'NSIS left the first-install receipt unfinished.'
         Check ((Get-ItemProperty $key).InstallLocation -eq $target) 'NSIS registered a different fixture target.'
+        # #1539: with Cage and its VMs stopped, a separate handle still holds a
+        # bundled image. NSIS stops at checking_destination as before, and its
+        # record names only that relative image, never the folder or a process.
+        $busyImage = 'resources\runtime\qemu\qemu-system-x86_64.exe'
+        $busyPath = Join-Path $target $busyImage
+        Write-File $busyPath 'text stand-in held by the test process'
+        $busyReport = "$report.busy.json"
+        $programBefore = Get-Content (Join-Path $target 'program.txt') -Raw
+        $held = [IO.File]::Open($busyPath, 'Open', 'Read', 'Read')
+        try {
+            $process = Start-Process -FilePath $setup -ArgumentList @('/S','/UPDATE','/DESKTOPSHORTCUT=0','/STARTMENUSHORTCUT=0',"/DIAGNOSTICS=`"$busyReport`"","/D=$target") -WorkingDirectory $scenario -PassThru
+            try {
+                if (!$process.WaitForExit(120000)) { $process.Kill($true); throw 'The held-image NSIS fixture exceeded two minutes.' }
+                $busyExit = $process.ExitCode
+            } finally { $process.Dispose() }
+        } finally { $held.Dispose() }
+        $busyText = Get-Content -LiteralPath $busyReport -Raw
+        $busy = $busyText | ConvertFrom-Json
+        Check ($busyExit -eq 2 -and $busy.phase -eq 'checking_destination' -and $busy.status -eq 'failed' -and $busy.helperExit -eq 'application_file_in_use' -and $busy.busyFile -eq $busyImage) ("NSIS did not name the held image: exit $busyExit, $busyText")
+        Check (@($busy.PSObject.Properties).Count -eq 4 -and !$busyText.Contains($scenario.Replace('\', '\\'))) ('The held-image record has more than the relative image: ' + $busyText)
+        Check ((Get-Content (Join-Path $target 'program.txt') -Raw) -eq $programBefore -and (Test-Path -LiteralPath $busyPath) -and !(Test-Path -LiteralPath "$target.cage-installation.json")) 'A held image did not leave the installation untouched.'
+        Remove-Item -LiteralPath $busyPath -Force
+        [IO.Directory]::Delete((Split-Path -Parent $busyPath))
+        [IO.Directory]::Delete((Join-Path $target 'resources\runtime'))
         # The full installer must rescue apps whose old updater never starts it.
         $cancelled = Join-Path $scenario 'cancelled-stage'
         $receipt = "$target.cage-installation.json"

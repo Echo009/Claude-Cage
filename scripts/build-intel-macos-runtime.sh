@@ -21,8 +21,14 @@ download_to() (
     fi
     partial=$(mktemp "$dest_dir/.$name.XXXXXXXX") || return 1
     trap 'rm -f "$partial"' EXIT
-    curl --disable -fLsS --proto '=https' --proto-redir '=https' \
-        --connect-timeout 20 --max-time 300 --retry 2 --retry-all-errors "$url" -o "$partial" || return 1
+    # GNU's redirector may repeatedly send this runner to a dead mirror.
+    # Retry the same path at the origin only on transfer failure.
+    local -a options=(--disable -fLsS --proto '=https' --proto-redir '=https'
+        --connect-timeout 20 --max-time 300 --retry 2 --retry-all-errors)
+    if ! curl "${options[@]}" "$url" -o "$partial"; then
+        [[ $url == https://ftpmirror.gnu.org/gnu/* ]] || return 1
+        curl "${options[@]}" "https://ftp.gnu.org/${url#https://ftpmirror.gnu.org/}" -o "$partial" || return 1
+    fi
     if [[ $(shasum -a 256 "$partial" | cut -d' ' -f1) != "$expected" ]]; then
         printf 'SHA-256 mismatch for %s.\n' "$name" >&2
         return 1
@@ -115,6 +121,46 @@ prepare_qemu_source() {
     rm -rf "${parent:?}/$name" && mv "$stage/$name" "$parent/$name" && rm -rf "$stage"
 }
 
+# The bundled shared PCRE2 failed to load an internal symbol during qemu-img
+# startup on Intel macOS (#1673). Link the pinned archive into private GLib.
+PCRE2_VERSION=10.47
+PCRE2_CONFIGURE_FLAGS=(--disable-shared --enable-static --enable-jit --disable-pcre2grep --disable-pcre2test)
+
+pcre2_build_identity() {
+    printf 'pcre2-%s %s\n' "$PCRE2_VERSION" "${PCRE2_CONFIGURE_FLAGS[*]}"
+}
+
+# Keep the private dependency prefix only when it holds the static PCRE2 of
+# this identity and no shared libpcre2. Otherwise (including any cache from
+# before the stamp existed) discard it with everything linked against it:
+# PCRE2's build, GLib's build and the QEMU build and install prefix.
+reset_stale_pcre2() {
+    local cache=$1 identity=$2 dylib current=false
+    if [[ -f $cache/dependencies/.cage-pcre2 && $(<"$cache/dependencies/.cage-pcre2") == "$identity" &&
+        -f $cache/dependencies/lib/libpcre2-8.a ]]; then
+        current=true
+    fi
+    for dylib in "$cache/dependencies/lib"/libpcre2-*.dylib; do
+        if [[ -e $dylib || -L $dylib ]]; then current=false; fi
+    done
+    $current && return 0
+    rm -rf "${cache:?}/dependencies" "$cache/pcre-build" "$cache/glib-build" "$cache/build" "$cache/prefix"
+}
+
+# Name the archive itself in libpcre2-8.pc, so that no -L directory earlier on
+# GLib's link line (such as a Homebrew prefix with a shared libpcre2) can
+# supply PCRE2 instead.
+pin_static_pcre2_pkgconfig() {
+    local pc=$1 pinned='Libs: ${libdir}/libpcre2-8.a'
+    sed 's#^Libs:.*#'"$pinned"'#' "$pc" > "$pc.tmp" || return 1
+    if ! grep -qxF "$pinned" "$pc.tmp"; then
+        rm -f "$pc.tmp"
+        printf 'No Libs line to pin in %s.\n' "$pc" >&2
+        return 1
+    fi
+    mv -f "$pc.tmp" "$pc"
+}
+
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
     return 0
 fi
@@ -152,25 +198,29 @@ fi
 ffi_pc=$(pkg-config --variable=pcfiledir libffi)/libffi.pc
 sed "s#^homebrew_sdkroot=.*#homebrew_sdkroot=$sdk#" "$ffi_pc" > "$cache/pkgconfig/libffi.pc"
 export PKG_CONFIG_PATH="$cache/pkgconfig:${PKG_CONFIG_PATH:-}"
-if [[ ! -d $cache/source/pcre2-10.47 ]]; then tar -xf "$cache/downloads/pcre2-10.47.tar.bz2" -C "$cache/source"; fi
-if [[ ! -f $cache/dependencies/lib/libpcre2-8.a ]]; then
+if [[ ! -d $cache/source/pcre2-$PCRE2_VERSION ]]; then tar -xf "$cache/downloads/pcre2-$PCRE2_VERSION.tar.bz2" -C "$cache/source"; fi
+pcre2_identity=$(pcre2_build_identity)
+reset_stale_pcre2 "$cache" "$pcre2_identity"
+if [[ ! -f $cache/dependencies/.cage-pcre2 ]]; then
     mkdir -p "$cache/pcre-build"
     (
         cd "$cache/pcre-build"
-        ../source/pcre2-10.47/configure --prefix="$cache/dependencies" --enable-shared --enable-static \
-            --enable-jit --disable-pcre2grep --disable-pcre2test
+        "../source/pcre2-$PCRE2_VERSION/configure" --prefix="$cache/dependencies" "${PCRE2_CONFIGURE_FLAGS[@]}"
         make -j "${CAGE_BUILD_JOBS:-8}"
         make install
     )
+    pin_static_pcre2_pkgconfig "$cache/dependencies/lib/pkgconfig/libpcre2-8.pc"
+    printf '%s\n' "$pcre2_identity" > "$cache/dependencies/.cage-pcre2"
 fi
 export PKG_CONFIG_PATH="$cache/dependencies/lib/pkgconfig:$PKG_CONFIG_PATH"
 if [[ ! -d $cache/source/glib-2.88.3 ]]; then tar -xf "$cache/downloads/glib-2.88.3-source.tar.xz" -C "$cache/source"; fi
-if [[ ! -f $cache/glib-build/.cage-sdk || $(cat "$cache/glib-build/.cage-sdk") != "$sdk pcre2-10.47 shared-static" ]]; then
+glib_identity="$sdk $pcre2_identity"
+if [[ ! -f $cache/glib-build/.cage-sdk || $(<"$cache/glib-build/.cage-sdk") != "$glib_identity" ]]; then
     setup=(meson setup)
     if [[ -f $cache/glib-build/build.ninja ]]; then setup+=(--wipe); fi
     "${setup[@]}" "$cache/glib-build" "$cache/source/glib-2.88.3" --prefix="$cache/dependencies" \
         -Ddefault_library=both -Dintrospection=disabled -Dtests=false -Dinstalled_tests=false -Ddocumentation=false -Dnls=disabled
-    printf '%s\n' "$sdk pcre2-10.47 shared-static" > "$cache/glib-build/.cage-sdk"
+    printf '%s\n' "$glib_identity" > "$cache/glib-build/.cage-sdk"
 fi
 ninja -C "$cache/glib-build" -j "${CAGE_BUILD_JOBS:-8}"
 ninja -C "$cache/glib-build" install

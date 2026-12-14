@@ -53,7 +53,7 @@ func TestGuestServicesInstallAccountBrowserKeyringTools(t *testing.T) {
 			step := guestServices[start : start+end+4]
 			step = strings.ReplaceAll(step, "/usr/sbin/iptables", filepath.Join(bin, "iptables"))
 			step = strings.ReplaceAll(step, "/usr/bin/python3", filepath.Join(bin, "python3"))
-			cmd := exec.Command(bash, "-c", "set -euo pipefail\n"+step)
+			cmd := exec.Command(bash, "-c", "set -euo pipefail\n"+guestTools+"\n"+step)
 			// Only the stand-ins are on PATH, so the host's own tools do not count.
 			cmd.Env = []string{"PATH=" + bin, "FIXTURE=" + bin}
 			if out, err := cmd.CombinedOutput(); err != nil {
@@ -181,6 +181,8 @@ func TestGuestAPTInstallStepsRefreshIndexesAndPreserveStdin(t *testing.T) {
 cat >/dev/null
 [ "${DEBIAN_FRONTEND:-}" = noninteractive ]
 [ "${APT_CONFIG:-}" = "$WANT_APT_CONFIG" ]
+[ "$1" = -o ]
+case "$2" in DPkg::Lock::Timeout=*) ;; *) exit 92;; esac
 action=""
 for arg in "$@"; do
   case "$arg" in
@@ -257,7 +259,7 @@ esac`,
 					}
 				}
 
-				step := sc.raw
+				step := guestTools + "\n" + sc.raw
 				step = strings.ReplaceAll(step, "/var/lib/apt/lists", `"$FIXTURE/lists"`)
 				step = strings.ReplaceAll(step, "/usr/sbin/iptables", `"$FIXTURE/bin/iptables"`)
 				step = strings.ReplaceAll(step, "/usr/bin/python3", `"$FIXTURE/bin/python3"`)
@@ -279,6 +281,9 @@ esac`,
 				requestsBytes, _ := os.ReadFile(filepath.Join(dir, "requests"))
 				requests := strings.TrimSpace(string(requestsBytes))
 
+				if action, failed := strings.CutSuffix(mode, "-failure"); failed && !strings.Contains(string(out), "APT_FAILED exit=100 command=apt-get "+action) {
+					t.Fatalf("missing APT failure marker: %s", out)
+				}
 				switch mode {
 				case "already-installed":
 					if err != nil {

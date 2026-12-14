@@ -133,6 +133,10 @@ func packageInstallFailure(action string, cause error, log string) error {
 		reason, next string
 	}{
 		{[]string{"dpkg was interrupted"}, "上次中断的软件安装未能自动补完，环境的软件包管理器仍停在未完成状态", "请重试一次；仍失败时在设置中导出诊断包。不要手动删除 dpkg 的状态或锁文件。"},
+		// Lock files that cannot be opened at all mean APT ran without root;
+		// waiting or retrying cannot change that.
+		{[]string{"could not open lock file", "are you root"}, "APT 没有取得软件包管理所需的系统权限", "这不是等待可以解决的问题，请导出诊断包反馈。不要手动修改 dpkg 的锁文件。"},
+
 		{[]string{"temporary failure resolving", "could not resolve", "name or service not known", "something wicked happened resolving", "no address associated with hostname"}, "APT 无法解析下载服务器域名", "请在网络与代理设置中检查所选节点和 DNS，再继续安装。"},
 		{[]string{"unexpected eof while reading", "error reading from server"}, "APT 下载连接提前中断", "请检查所选代理并重试安装，已下载的部分可以继续使用。"},
 		{[]string{"connection timed out", "timed out", "could not connect to", "unable to connect to", "connection failed", "connection refused"}, "APT 连接下载服务器失败或超时", "请检查所选代理是否可用，再继续安装。"},
@@ -154,6 +158,9 @@ func packageInstallFailure(action string, cause error, log string) error {
 			break
 		}
 	}
+	if finalPackageLockError(ev.tail) {
+		reason, next = aptLockBusyReason, aptLockBusyNext
+	}
 	pkgs := strings.Join(ev.packages, " ")
 	if m := aptMissingPackage.FindStringSubmatch(tail); m != nil {
 		if pkg := m[1] + m[2]; pkg != "" {
@@ -172,5 +179,46 @@ func packageInstallFailure(action string, cause error, log string) error {
 		detail += "；已保留未完成的下载 " + strconv.FormatInt(ev.partialBytes, 10) + " 字节"
 	}
 	diagnostics.Log("error", "package-install", "reason="+reason+" "+detail)
+	if reason == aptLockBusyReason {
+		// Only a lock held by another live process is known to clear by
+		// itself. The job records it, so an agent can retry after a wait.
+		return &jobRecoveryError{Recovery: PackageManagerBusyRecovery, Err: usererror.Coded(aptLockBusyCode, action, reason, diagnostics.Redact(detail)+"。"+next, cause)}
+	}
 	return usererror.New(action, reason, diagnostics.Redact(detail)+"。"+next, cause)
+}
+
+// The guest already waited (DPkg::Lock::Timeout and the bounded dpkg replay
+// loop) before reporting these, so the other process is long-running.
+const (
+	// PackageManagerBusyRecovery is Job.Recovery for that failure.
+	PackageManagerBusyRecovery = "package-manager-busy"
+	aptLockBusyCode            = "package.lock.busy"
+	aptLockBusyReason          = "环境中另一个软件包管理进程（例如首次开机的系统自动更新）在限定等待时间内仍未释放 APT 或 dpkg 锁"
+	aptLockBusyNext            = "该进程结束后锁会自动释放，请稍等几分钟后重新启动环境；Cage 不会删除锁文件或结束该进程，请不要手动删除。"
+)
+
+// A preceding wait message may remain in the tail after APT acquired the
+// lock and failed for another reason. Only classify the final error.
+func finalPackageLockError(lines []string) bool {
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.ToLower(strings.TrimSpace(lines[i]))
+		if !strings.HasPrefix(line, "e:") && !strings.HasPrefix(line, "dpkg: error:") {
+			continue
+		}
+		// APT appends this summary to both contention and permission errors.
+		// Require the preceding specific lists-lock diagnostic, not a stale wait.
+		if line == "e: unable to lock directory /var/lib/apt/lists/" {
+			for j := i - 1; j >= 0; j-- {
+				line = strings.ToLower(strings.TrimSpace(lines[j]))
+				if strings.HasPrefix(line, "e:") {
+					break
+				}
+			}
+			if !strings.HasPrefix(line, "e: could not get lock /var/lib/apt/lists/lock") {
+				return false
+			}
+		}
+		return strings.Contains(line, "lock") && (strings.Contains(line, "held by process") || strings.Contains(line, "is another process using it") || strings.Contains(line, " lock was locked by ") || strings.Contains(line, "resource temporarily unavailable"))
+	}
+	return false
 }

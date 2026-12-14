@@ -1,3 +1,18 @@
+// SSH can accept the socket but never forward the RFB greeting. Disconnect
+// just that attempt so the existing retry path can open a fresh stream.
+// An established display can stay idle indefinitely.
+export function limitDisplayHandshake(client) {
+  const timer = setTimeout(() => client.disconnect(), 15000);
+  const clear = () => {
+    clearTimeout(timer);
+    client.removeEventListener("connect", clear);
+    client.removeEventListener("disconnect", clear);
+  };
+  client.addEventListener("connect", clear);
+  client.addEventListener("disconnect", clear);
+  return clear;
+}
+
 // The guest reports its running pixel density. Zoom changes its logical workspace size,
 // while noVNC fits the resulting framebuffer into the available CSS area.
 // A guest that follows its viewer is given pixelRatio, the density of the

@@ -183,19 +183,31 @@ test("a slow guest applies the newest size last without concurrent requests", as
   } finally { sync.dispose(); }
 });
 
-test("transient failure recovers without another resize; disconnect cancels scheduled work", async () => {
+test("transient failure recovers without another resize; disconnect cancels scheduled work", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   let requests = 0, recovered = 0;
   const sync = displaySizeSync(async () => {
     if (++requests === 1) throw new Error("guest busy");
   }, { delay: 0, onSuccess: () => recovered++ });
-  sync.update({ width: 1000, height: 700 });
-  await pause(600);
-  assert.equal(requests, 2);
-  assert.equal(recovered, 1);
-  sync.update({ width: 1200, height: 700 });
-  sync.dispose();
-  await pause(20);
-  assert.equal(requests, 2);
+  // The first attempt is immediate and the retry is 500ms later. Real timers
+  // left only a short gap after that retry, so a busy runner could assert
+  // before it ran.
+  const settled = async () => { await Promise.resolve(); await Promise.resolve(); };
+  try {
+    sync.update({ width: 1000, height: 700 });
+    t.mock.timers.tick(0);
+    await settled();
+    assert.equal(requests, 1);
+    t.mock.timers.tick(500);
+    await settled();
+    assert.equal(requests, 2);
+    assert.equal(recovered, 1);
+    sync.update({ width: 1200, height: 700 });
+    sync.dispose();
+    t.mock.timers.tick(1000);
+    await settled();
+    assert.equal(requests, 2);
+  } finally { sync.dispose(); }
 });
 
 test("persistent failure has bounded retries and supports explicit retry", async () => {

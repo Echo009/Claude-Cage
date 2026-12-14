@@ -30,6 +30,7 @@ import (
 	"github.com/lima-vm/lima/v2/pkg/driver/qemu"
 	"github.com/lima-vm/lima/v2/pkg/driverutil"
 	"github.com/lima-vm/lima/v2/pkg/guestidentity"
+	"github.com/lima-vm/lima/v2/pkg/imgutil/nativeimgutil"
 	"github.com/lima-vm/lima/v2/pkg/instance"
 	"github.com/lima-vm/lima/v2/pkg/limatmpl"
 	"github.com/lima-vm/lima/v2/pkg/limatype"
@@ -214,7 +215,21 @@ func (l *Lima) Get(ctx context.Context, name string) (*Instance, error) {
 	if err != nil {
 		return nil, err
 	}
-	return fromLima(inst), nil
+	out := fromLima(inst)
+	if out.Status != Running {
+		out.DiskFormat = diskFormat(inst.Dir)
+	}
+	return out, nil
+}
+
+// diskFormat is the format of the disk in the instance folder dir, empty
+// when there is none yet or it cannot be read.
+func diskFormat(dir string) string {
+	format, err := nativeimgutil.DetectFormat(filepath.Join(dir, filenames.Disk))
+	if err != nil {
+		return ""
+	}
+	return format
 }
 
 func (l *Lima) inspect(ctx context.Context, name string) (*limatype.Instance, error) {
@@ -912,7 +927,8 @@ func (l *Lima) Start(ctx context.Context, name string, log io.Writer) error {
 			ctx = instance.WithWatchHostAgentTimeout(ctx, FirstBootMaxWait)
 			ctx = instance.WithWatchHostAgentIdleTimeout(ctx, FirstBootIdleWait)
 		}
-		return vmStartError(instance.StartWithPaths(ctx, inst, false, progress, "", guestAgent), inst.Dir, started)
+		err := instance.StartWithPaths(ctx, inst, false, progress, "", guestAgent)
+		return vmStartError(err, inst, started)
 	})
 }
 

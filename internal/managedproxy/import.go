@@ -62,7 +62,7 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 		Groups    []map[string]any `yaml:"proxy-groups"`
 		Providers yaml.Node        `yaml:"proxy-providers"`
 	}
-	yamlErr := yaml.Unmarshal(data, &input)
+	yamlErr := UnmarshalClashConfig(data, &input)
 	var proxies []map[string]any
 	var presetReasons []string
 	if yamlErr == nil {
@@ -87,7 +87,10 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 		return nil, nil, errors.New("配置需要包含 1–3000 个 proxies 节点；仅含远程 provider 的配置请改为导入节点订阅链接")
 	}
 	types := map[string]bool{}
-	for _, k := range strings.Fields("http socks5 ss ssr vmess vless trojan hysteria hysteria2 tuic anytls mieru ssh") {
+	// wireguard, including amnezia-wg-option, is parsed by the bundled core.
+	// Surge's [WireGuard] section stays unsupported until that segment can be
+	// converted into one of these inline nodes.
+	for _, k := range strings.Fields("http socks5 ss ssr vmess vless trojan hysteria hysteria2 tuic anytls mieru ssh wireguard") {
 		types[k] = true
 	}
 	counts := map[string]int{}
@@ -110,6 +113,11 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 		typ, _ := p["type"].(string)
 		server, _ := p["server"].(string)
 		notice := subscriptionNoticeLabel(name, server, p)
+		var peerErr error
+		if notice == "" && presetReasons[i] == "" && keyErrors[i] == nil {
+			peerErr = normalizeWireGuardPeers(typ, p)
+		}
+		servers := nodeServers(p)
 		issue := NodeIssue{Index: i + 1}
 		if notice != "" {
 			issue.Name = notice // Do not copy a subscription URL or token from the notice.
@@ -138,9 +146,11 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 			} else if unsupportedCoreTypes[known] != "" {
 				issue.Type, issue.Reason = known, unsupportedCoreTypes[known]
 			}
-		case server == "" || len(server) > 253:
+		case peerErr != nil:
+			issue.Reason = peerErr.Error()
+		case len(server) > 253 || len(servers) == 0 || (typ != "wireguard" && server == ""):
 			issue.Reason = "节点服务器缺失或过长"
-		case local.contains(server):
+		case local.containsNode(server, servers):
 			localCount++
 			issue.Reason = ErrLocalProxyNode.Error()
 		default:
@@ -150,7 +160,9 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 				issue.Reason = err.Error()
 			} else if typ == "ssh" && sshPrivateKeyPath(p) {
 				issue.Reason = "SSH 节点的 private-key 必须直接填写私钥内容，不能引用本机文件"
-			} else if unsafeOption(withoutSSHPrivateKey(p)) {
+			} else if err := normalizeWireGuardPrivateKey(typ, p); err != nil {
+				issue.Reason = err.Error()
+			} else if unsafeOption(withoutProtocolPrivateKey(typ, p)) {
 				issue.Reason = "节点不能引用本机文件、网络接口或额外路由"
 			} else if err := checkECHOptions(p); err != nil {
 				issue.Reason = err.Error()
@@ -181,7 +193,13 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 	byID := map[string]Node{}
 	for _, n := range candidates {
 		p := n.Config
-		p["name"], p["udp"] = n.ID, false
+		// udp selects forwarding inside the core. WireGuard's handshake is UDP,
+		// so an explicit true on that type is kept. Every other protocol stays
+		// TCP-only. Guest public UDP is still blocked by the gate.
+		if n.Type != "wireguard" || p["udp"] != true {
+			p["udp"] = false
+		}
+		p["name"] = n.ID
 		if v, exists := p["dialer-proxy"]; exists {
 			name, _ := v.(string)
 			target := names[name]
@@ -363,9 +381,8 @@ func importDialerGroups(groups []map[string]any, sourceID string, names map[stri
 }
 
 // inlineProviderNodes reads nodes from inline proxy-providers in file order.
-// Remote and file providers are not fetched. An inline provider whose override
-// or filters would rewrite or drop its nodes is reported instead of imported,
-// because Cage would otherwise apply them differently from the source client.
+// Remote and file providers are not fetched. Only name decorations are safe
+// to apply here, before duplicate detection and dialer resolution.
 func inlineProviderNodes(node *yaml.Node) ([]map[string]any, []string) {
 	if node.Kind != yaml.MappingNode {
 		return nil, nil
@@ -381,22 +398,66 @@ func inlineProviderNodes(node *yaml.Node) ([]map[string]any, []string) {
 		if node.Content[i+1].Decode(&provider) != nil || !strings.EqualFold(provider.Type, "inline") {
 			continue
 		}
-		reason := ""
-		for key := range provider.Rest {
-			switch optionKey(key) {
-			case "override", "filter", "exclude-filter", "exclude-type":
-				reason = "inline provider 设置了 override 或过滤规则，暂不支持；请展开为顶层 proxies 后再导入"
-			}
-		}
+		prefix, suffix, ok := providerNameOverrides(provider.Rest)
 		for _, p := range provider.Payload {
 			if p == nil {
 				p = map[string]any{}
+			}
+			reason := ""
+			if !ok {
+				reason = "inline provider 设置了 override 或过滤规则，暂不支持；请展开为顶层 proxies 后再导入"
+			} else if (prefix != "" || suffix != "") && normalizeImportKeys(p, "name", "server") == nil {
+				name, _ := p["name"].(string)
+				server, _ := p["server"].(string)
+				// Keep subscription notices recognizable for redaction, and bound
+				// the expanded size even if one long prefix applies to every node.
+				if strings.TrimSpace(name) != "" && subscriptionNoticeLabel(name, server, p) == "" {
+					if len(prefix)+len(name)+len(suffix) > 240 {
+						reason = "节点名称为空或过长"
+					} else {
+						p["name"] = prefix + name + suffix
+					}
+				}
 			}
 			nodes = append(nodes, p)
 			reasons = append(reasons, reason)
 		}
 	}
 	return nodes, reasons
+}
+
+func providerNameOverrides(options map[string]any) (prefix, suffix string, ok bool) {
+	if normalizeImportKeys(options, "override", "filter", "exclude-filter", "exclude-type") != nil {
+		return "", "", false
+	}
+	for _, key := range []string{"filter", "exclude-filter", "exclude-type"} {
+		if _, found := options[key]; found {
+			return "", "", false
+		}
+	}
+	raw, found := options["override"]
+	if !found {
+		return "", "", true
+	}
+	override, ok := raw.(map[string]any)
+	if !ok || normalizeImportKeys(override, "additional-prefix", "additional-suffix") != nil {
+		return "", "", false
+	}
+	for key, value := range override {
+		text, ok := value.(string)
+		if !ok {
+			return "", "", false
+		}
+		switch key {
+		case "additional-prefix":
+			prefix = text
+		case "additional-suffix":
+			suffix = text
+		default:
+			return "", "", false
+		}
+	}
+	return prefix, suffix, true
 }
 
 // Mihomo's decoder matches keys case-insensitively and treats '_' as '-'.
@@ -496,6 +557,46 @@ func normalizeImportKeys(p map[string]any, keys ...string) error {
 	return nil
 }
 
+// normalizeWireGuardPrivateKey requires an inline 32-byte key and collapses
+// case and underscore spellings of private-key. Other protocols are unchanged.
+func normalizeWireGuardPrivateKey(typ string, p map[string]any) error {
+	if typ != "wireguard" {
+		return nil
+	}
+	if err := normalizeImportKeys(p, "private-key"); err != nil {
+		return err
+	}
+	if !inlineWireGuardPrivateKey(p["private-key"]) {
+		return errors.New("WireGuard 节点的 private-key 必须是内联的 32 字节标准 Base64，不能引用本机文件")
+	}
+	return nil
+}
+
+func normalizeWireGuardPeers(typ string, p map[string]any) error {
+	if typ != "wireguard" {
+		return nil
+	}
+	if err := normalizeImportKeys(p, "peers"); err != nil {
+		return err
+	}
+	items, err := wireGuardPeers(p)
+	if err != nil {
+		return err
+	}
+	for _, peer := range items {
+		if err := normalizeImportKeys(peer, "server", "port"); err != nil {
+			return err
+		}
+		server, ok := peer["server"].(string)
+		server = strings.TrimSpace(server)
+		if !ok || server == "" || len(server) > 253 {
+			return errors.New("WireGuard peer 的 server 缺失或过长")
+		}
+		peer["server"] = server
+	}
+	return nil
+}
+
 // The core reads private-key as a file path unless the value contains
 // "PRIVATE KEY". Only inline key content keeps imports away from local files.
 func sshPrivateKeyPath(p map[string]any) bool {
@@ -510,10 +611,13 @@ func sshPrivateKeyPath(p map[string]any) bool {
 	return !ok || !strings.Contains(key, "PRIVATE KEY")
 }
 
-// withoutSSHPrivateKey exempts only an SSH node's inline top-level key from the
-// file checks; nested options and every other protocol keep the full checks.
-func withoutSSHPrivateKey(p map[string]any) map[string]any {
-	if p["type"] != "ssh" {
+// withoutProtocolPrivateKey exempts only the one inline key a protocol may
+// carry: an SSH PEM, or a WireGuard 32-byte key, both at the top level.
+// Nested keys and every other protocol keep the full checks. The core's TLS
+// loader reads a non-PEM private-key as a file path, so a WireGuard-shaped
+// value is still rejected on those protocols.
+func withoutProtocolPrivateKey(typ string, p map[string]any) map[string]any {
+	if typ != "ssh" && typ != "wireguard" {
 		return p
 	}
 	if _, exists := p["private-key"]; !exists {

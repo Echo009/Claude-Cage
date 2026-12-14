@@ -16,6 +16,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 	"github.com/Lee-xeo/Claude-Cage/internal/mounts"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
@@ -58,6 +59,11 @@ type Preferences struct {
 	// after the five default location providers all fail. Off by default; its
 	// answer counts at country level only.
 	LocationIPInfoFallback bool `json:"location_ipinfo_fallback,omitempty"`
+	// EgressInterface is the host NIC the proxy core binds to. Empty means
+	// automatic selection, which remains the default. A name is used exactly:
+	// if that NIC is missing, down, or has no routable IPv4, egress stays
+	// closed instead of switching to another NIC.
+	EgressInterface string `json:"egress_interface"`
 }
 
 func (p Preferences) locationOptions() exitpolicy.LookupOptions {
@@ -252,6 +258,11 @@ func proposedSettings(input Settings, old cage.Config, profile string) (cage.Con
 		return c, p, errors.New("Claude 终端命令必须为一行，且不超过 4096 字节")
 	}
 	p.ClaudeTerminalCommand = claudeTerminalCommand(p)
+	egress, egressErr := managedproxy.NormalizeEgressInterface(p.EgressInterface)
+	if egressErr != nil {
+		return c, p, egressErr
+	}
+	p.EgressInterface = egress
 	p.BrowserHomeURL = strings.TrimSpace(browserHomeURL(p))
 	home, e := url.Parse(p.BrowserHomeURL)
 	if e != nil || home == nil || (home.Scheme != "https" && home.Scheme != "http") || home.Hostname() == "" || home.User != nil {

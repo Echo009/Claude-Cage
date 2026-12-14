@@ -374,9 +374,26 @@ func stopHostCage(ctx context.Context, config string, interactive bool, stderr i
 	return c.releaseLocal(ctx, view.DesktopLocalStatus, false)
 }
 
+// HostCLIOptions are Cage's own settings for a host CLI invocation. They are
+// never forwarded to the guest program.
+type HostCLIOptions struct {
+	// CloseOnDisconnect ends an interactive `cage claude` session started by
+	// this invocation when the host terminal or client disconnects, instead of
+	// leaving it running for the workbench. Pipe and --print runs already end
+	// with their connection.
+	CloseOnDisconnect bool
+}
+
 // HostCLI is the entry point of the installed local command. Management
 // requests never create a project and the execution socket is pinned locally.
 func HostCLI(ctx context.Context, config, action string, args []string, in, out, errOut *os.File) (int, error) {
+	return HostCLIWithOptions(ctx, config, action, args, HostCLIOptions{}, in, out, errOut)
+}
+
+func HostCLIWithOptions(ctx context.Context, config, action string, args []string, options HostCLIOptions, in, out, errOut *os.File) (int, error) {
+	if options.CloseOnDisconnect && action != "run" {
+		return 2, errors.New("--cage-close-on-disconnect 只能用于 cage claude")
+	}
 	if action == "up" {
 		if err := launchHostCLIDesktop(config, true); err != nil {
 			return 1, err
@@ -560,7 +577,7 @@ func HostCLI(ctx context.Context, config, action string, args []string, in, out,
 			return 1, err
 		}
 	}
-	request := hostCLIRequest{Action: action, Account: selector, Name: name, Args: args, Directory: dir, TTY: tty}
+	request := hostCLIRequest{Action: action, Account: selector, Name: name, Args: args, Directory: dir, TTY: tty, CloseOnDisconnect: tty && options.CloseOnDisconnect}
 	if tty {
 		cols, rows, _ := term.GetSize(int(out.Fd()))
 		request.Cols, request.Rows = uint16(cols), uint16(rows)
@@ -608,6 +625,12 @@ func cliExchange(ctx context.Context, controller *controllerClient, in hostCLIRe
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { ws.Close() })
 	defer stop()
+	// Send only the calling terminal's color capability. The controller can
+	// outlive this terminal and have different environment variables.
+	if in.Action == "run" || in.Action == "run-by-name" {
+		color := os.Getenv("COLORTERM")
+		in.TrueColor = color == "truecolor" || color == "24bit"
+	}
 	if err = ws.WriteJSON(in); err != nil {
 		return 1, err
 	}

@@ -139,12 +139,8 @@ for cage_gpu_pkg in ` + packages + `; do
   # 读完整个查询结果，避免 grep 提前退出使 pipefail 误判缺包。
   if ! dpkg-query -W -f='${Architecture}:${Status}\n' "$cage_gpu_pkg" 2>/dev/null |
     grep -Fx -e "${cage_gpu_arch}:install ok installed" -e 'all:install ok installed' >/dev/null; then
-    sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get \
-      -o DPkg::Lock::Timeout=60 \
-      -o 'APT::Update::Pre-Invoke::=find /var/lib/apt/lists -maxdepth 1 -type f -name "*_Packages*" -empty -delete' \
-      -o APT::Update::Error-Mode=any update </dev/null
-    sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get \
-      -o DPkg::Lock::Timeout=60 install -y --no-install-recommends ` + packages + ` </dev/null
+    cage_apt_get update
+    cage_apt_get install -y --no-install-recommends ` + packages + `
     break
   fi
 done

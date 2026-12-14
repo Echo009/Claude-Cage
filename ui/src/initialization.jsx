@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, LoaderCircle, ShieldCheck } from "lucide-react";
-import { api, native, nativeAvailable } from "./api";
+import { useWorkbenchReady } from "./use-workbench-ready";
+import { api, native } from "./api";
 import { isRemoteClient } from "./client-context.mjs";
 import { useAccount } from "./account";
 import { GuestSystemPicker, validGuestChoice } from "./guest-system-picker";
@@ -151,10 +152,11 @@ function Initialization({ initial, onComplete }) {
     }
     pollNow.current = poll;
     poll();
-    if (nativeAvailable()) native("workbenchReady").catch(() => {});
     window.cageWorkbenchAction = async action => { if (action === "quit") await native("quitNow"); };
     return () => { alive.current = false; clearTimeout(timer); pollNow.current = null; delete window.cageWorkbenchAction; };
   }, [account?.guest_system]);
+
+  useWorkbenchReady(Boolean(status && proxy && !connectionError));
 
   async function run(operation) {
     if (actionPending.current) return;

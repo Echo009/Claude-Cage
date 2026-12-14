@@ -8,6 +8,50 @@ import (
 	"time"
 )
 
+func TestEffectiveSwitchPolicyUsesGlobalWhenUnset(t *testing.T) {
+	if got := effectiveSwitchPolicy("allow", "wait"); got != "allow" {
+		t.Fatal("explicit session policy", got)
+	}
+	if got := effectiveSwitchPolicy("", "allow"); got != "allow" {
+		t.Fatal("empty session policy", got)
+	}
+	if got := effectiveSwitchPolicy("wait", "allow"); got != "wait" {
+		t.Fatal("explicit wait", got)
+	}
+	if got := effectiveSwitchPolicy("", ""); got != "" {
+		t.Fatal("both empty", got)
+	}
+}
+
+func TestInheritedSwitchPolicyKeepsTerminalAuthorization(t *testing.T) {
+	previous := &mobileRecord{mobileSession: mobileSession{SwitchPolicy: "allow", mobileSummary: mobileSummary{ID: "old"}}}
+	terminal := newTerminalSession(nil)
+	terminal.sharedID = "old"
+	sessions := map[string]*mobileRecord{"old": previous}
+	if got := inheritedSwitchPolicy(terminal, sessions, "new"); got != "allow" {
+		t.Fatal(got)
+	}
+	if got := inheritedSwitchPolicy(terminal, sessions, "old"); got != "" {
+		t.Fatal("current session inherited from itself", got)
+	}
+	terminal.sharedID = ""
+	if got := inheritedSwitchPolicy(terminal, sessions, "new"); got != "" {
+		t.Fatal("detached terminal inherited a policy", got)
+	}
+	terminal.sharedID = "missing"
+	if got := inheritedSwitchPolicy(terminal, sessions, "new"); got != "" {
+		t.Fatal("missing session inherited a policy", got)
+	}
+	previous.SwitchPolicy = "nope"
+	terminal.sharedID = "old"
+	if got := inheritedSwitchPolicy(terminal, sessions, "new"); got != "" {
+		t.Fatal("invalid policy was copied", got)
+	}
+	if got := inheritedSwitchPolicy(nil, sessions, "new"); got != "" {
+		t.Fatal("unbound discovery inherited a policy", got)
+	}
+}
+
 func TestClaudeAutomaticSwitchRequiresQuotaAndConsent(t *testing.T) {
 	s, id, _ := metadataFixture(t)
 	s.ready = true

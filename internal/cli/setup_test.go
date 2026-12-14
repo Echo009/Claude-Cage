@@ -9,9 +9,11 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	agentvm "github.com/Lee-xeo/Claude-Cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/state"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
@@ -344,7 +346,8 @@ func TestCageCustomSetupUsesBashRegardlessOfGuestLoginShell(t *testing.T) {
 	if code != 0 {
 		t.Fatal(te.out())
 	}
-	t.Setenv("CLAUDE_CAGE_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+	profile := t.TempDir()
+	t.Setenv("CLAUDE_CAGE_CONFIG", filepath.Join(profile, "config.json"))
 	if err := os.WriteFile(te.state.Path("setup.sh"), []byte("set -euo pipefail\nlocal_marker=ready\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -352,6 +355,12 @@ func TestCageCustomSetupUsesBashRegardlessOfGuestLoginShell(t *testing.T) {
 	te.fake.ShellFunc = func(_ string, options vm.ShellOpts) int {
 		_, _ = io.Copy(io.Discard, options.Stdin)
 		commands = append(commands, strings.Join(options.Args, " "))
+		if len(commands) == 2 {
+			events, err := diagnostics.New(profile).EventsSince(time.Time{}, "setup")
+			if err != nil || len(events) == 0 || events[len(events)-1].Message != "Starting second-stage guest setup" {
+				t.Fatalf("second stage was not recorded before execution: %v %v", events, err)
+			}
+		}
 		return 0
 	}
 	if result := te.setupBase([]string{"setup", "--preinstall=none"}); result != 0 {
@@ -372,6 +381,39 @@ func TestCageSetupResumesExistingBuild(t *testing.T) {
 	log := te.fake.CallLog()
 	if strings.Contains(log, "create base-building") || !strings.Contains(log, "clone base-building base") {
 		t.Fatalf("partial build was recreated instead of resumed: %s", log)
+	}
+}
+
+// #1653: a build the Intel package began on Apple Silicon (QEMU, a qcow2
+// disk) is built again by the Apple Silicon package, whose vz cannot start
+// it; one whose disk fits the driver is still resumed.
+func TestCageSetupRebuildsBuildWhoseDiskTheDriverCannotUse(t *testing.T) {
+	for _, c := range []struct {
+		vmType, format string
+		rebuilt        bool
+	}{
+		{"vz", "qcow2", true},
+		{"qemu", "raw", true},
+		{"vz", "raw", false},
+		{"vz", "asif", false},
+		{"qemu", "qcow2", false},
+		{"vz", "", false},
+	} {
+		t.Run(c.vmType+"-"+c.format, func(t *testing.T) {
+			t.Setenv("CLAUDE_CAGE_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+			te := newTestEnv(t, vmtest.New())
+			te.fake.VMs[building] = &vm.Instance{Name: building, Status: vm.Stopped, VMType: c.vmType, DiskFormat: c.format, CPUs: 2, Memory: 4 << 30, Disk: 24 << 30}
+			if code := te.setupBase([]string{"setup", "--preinstall=none"}); code != 0 {
+				t.Fatalf("setup failed: %s", te.out())
+			}
+			log := te.fake.CallLog()
+			if !strings.Contains(log, "clone base-building base") {
+				t.Fatalf("no base was made: %s", log)
+			}
+			if rebuilt := strings.Contains(log, "delete base-building\ncreate base-building"); rebuilt != c.rebuilt {
+				t.Fatalf("rebuilt=%v, want %v: %s\n%s", rebuilt, c.rebuilt, log, te.out())
+			}
+		})
 	}
 }
 

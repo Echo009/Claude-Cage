@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -593,6 +594,73 @@ type hostMarketCache struct {
 	err     error
 }
 
+type marketStatsCall struct {
+	done    chan struct{}
+	counts  map[string]int64
+	fetched time.Time
+	err     error
+}
+
+// hostMarketStatsCache holds optional download counts independently from
+// hostMarketCache and never holds mu across network I/O.
+type hostMarketStatsCache struct {
+	mu       sync.Mutex
+	counts   map[string]int64
+	fetched  time.Time
+	err      error
+	inFlight *marketStatsCall
+}
+
+func (c *hostMarketStatsCache) snapshot() map[string]int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(c.counts)
+}
+
+func (s *Server) hostMarketStatsEntries(ctx context.Context, refresh bool) (map[string]int64, time.Time, error) {
+	cache := &s.hostMarketStats
+	cache.mu.Lock()
+	if !refresh && !cache.fetched.IsZero() && time.Since(cache.fetched) < hostMarketMaxAge {
+		counts, fetched, err := maps.Clone(cache.counts), cache.fetched, cache.err
+		cache.mu.Unlock()
+		return counts, fetched, err
+	}
+	if !refresh && cache.inFlight != nil {
+		call, counts, fetched := cache.inFlight, maps.Clone(cache.counts), cache.fetched
+		cache.mu.Unlock()
+		select {
+		case <-call.done:
+			return maps.Clone(call.counts), call.fetched, call.err
+		case <-ctx.Done():
+			return counts, fetched, ctx.Err()
+		}
+	}
+	call := &marketStatsCall{done: make(chan struct{})}
+	cache.inFlight = call
+	cache.mu.Unlock()
+
+	// Every caller shares this read and its cached result: the request that
+	// happened to start it going away must not end it. FetchStats has its
+	// own timeout.
+	counts, err := hostbridge.CommunityMarket.FetchStats(context.WithoutCancel(ctx), hostMarketClient())
+
+	cache.mu.Lock()
+	if err == nil {
+		cache.counts = counts
+	}
+	cache.err = err
+	cache.fetched = time.Now()
+	call.counts = maps.Clone(cache.counts)
+	call.fetched = cache.fetched
+	call.err = err
+	if cache.inFlight == call {
+		cache.inFlight = nil
+	}
+	close(call.done)
+	cache.mu.Unlock()
+	return maps.Clone(call.counts), call.fetched, call.err
+}
+
 const hostMarketMaxAge = 5 * time.Minute
 
 // hostMarketClient reaches the list the way the user's own browser would.
@@ -648,6 +716,8 @@ type hostMarketEntryView struct {
 	Platforms []string `json:"platforms,omitempty"`
 	// Source is the open-source project the plugin is built on.
 	Source *hostbridge.Source `json:"source,omitempty"`
+	// Downloads is the cumulative download count from the market stats table.
+	Downloads int64 `json:"downloads,omitempty"`
 }
 
 const (
@@ -693,6 +763,7 @@ func (s *Server) hostPluginIcon(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getHostMarket(w http.ResponseWriter, r *http.Request) {
 	entries, fetched, err := s.hostMarketEntries(r.Context(), r.URL.Query().Get("refresh") == "1")
+	downloads := s.hostMarketStats.snapshot()
 	view := struct {
 		Source  string `json:"source"`
 		Fetched string `json:"fetched"`
@@ -717,7 +788,7 @@ func (s *Server) getHostMarket(w http.ResponseWriter, r *http.Request) {
 		item := hostMarketEntryView{Name: entry.Name, DisplayName: entry.DisplayName, Version: entry.Version, Description: entry.Description, Author: entry.Author, I18n: entry.I18n,
 			Permissions: entry.Permissions, Categories: hostbridge.ShownCategories(entry.Categories), Kind: entry.Kind, Contributes: hostContributes(entry.Contributes), Problem: hostPluginUnavailable(unavailable),
 			Supported: entry.Supported() && unavailable == "", Bytes: entry.Bytes, Icon: entry.Icon != "",
-			Runtime: entry.Runtime, Platforms: platforms, Source: entry.Source}
+			Runtime: entry.Runtime, Platforms: platforms, Source: entry.Source, Downloads: downloads[entry.Name]}
 		if manifest, err := hostbridge.LoadManifest(filepath.Join(s.hostPluginDir(), entry.Name)); err == nil {
 			item.InstalledVersion = manifest.Version
 			item.Update = manifest.Version != entry.Version
@@ -731,6 +802,24 @@ func (s *Server) getHostMarket(w http.ResponseWriter, r *http.Request) {
 		s.refreshGuestMarketCatalogAsync()
 	}
 	jsonReply(w, view)
+}
+
+func (s *Server) getHostMarketStats(w http.ResponseWriter, r *http.Request) {
+	counts, fetched, err := s.hostMarketStatsEntries(r.Context(), r.URL.Query().Get("refresh") == "1")
+	if err != nil {
+		diagnostics.Log("warn", "host-tools", fmt.Sprintf("market stats error=%v", err))
+	}
+	if counts == nil {
+		counts = map[string]int64{}
+	}
+	reply := struct {
+		Fetched   string           `json:"fetched,omitempty"`
+		Downloads map[string]int64 `json:"downloads"`
+	}{Downloads: counts}
+	if !fetched.IsZero() {
+		reply.Fetched = fetched.UTC().Format(time.RFC3339)
+	}
+	jsonReply(w, reply)
 }
 
 // installFromMarket installs the named plugin from the community list. With

@@ -153,6 +153,14 @@ func TestResourcesRejectIncompleteOrImpossibleObservation(t *testing.T) {
 	if err != nil || s.Available != 2000000<<10 || s.OOMKills != 3 || s.Stall != .5 {
 		t.Fatal(s, err)
 	}
+	withIO := valid + "memory_psi some avg10=1.25 avg60=4.00 avg300=40.50 total=9\nio_psi some avg10=12.00 avg60=20.00 avg300=50.00 total=3\n"
+	ioSample, err := parseResources([]byte(withIO))
+	if err != nil || ioSample.Stall != 1.25 || ioSample.MemoryStall300 != 40.5 || ioSample.IOStall != 12 || ioSample.IOStall300 != 50 {
+		t.Fatalf("memory and I/O pressure were not kept: %+v %v", ioSample, err)
+	}
+	if _, err := parseResources([]byte(withIO + "io_psi some avg10=nope avg300=400\n")); err != nil {
+		t.Fatal("optional I/O pressure rejected the memory sample", err)
+	}
 	balloon, err := parseResources([]byte(valid + "balloon_inflate 131072\nballoon_deflate 65536\npage_size 4096\n"))
 	if err != nil || balloon.Balloon != 256<<20 {
 		t.Fatal("balloon acknowledgement lost", balloon, err)
@@ -252,6 +260,27 @@ func TestWindowsStartMemoryAt16VCPUs(t *testing.T) {
 	}
 	if mem, cpu, err := (ResourceAllocation{MemoryGiB: 7, CPUs: 16}).StartLimits(io.Discard); err != nil || mem != 7 || cpu != 16 {
 		t.Fatalf("manual allocation changed: %d GiB / %d vCPU, %v", mem, cpu, err)
+	}
+}
+
+// #1737: a manual retry may use the host reserve, but it must never
+// be offered when the guest itself won't fit or commit headroom is uncertain.
+func TestWindowsManualMemorySuggestion(t *testing.T) {
+	for _, tc := range []struct {
+		physical, commit uint64
+		known, suggest   bool
+	}{
+		{2 << 30, 3 << 30, true, true},
+		{3<<30 - 1, 20 << 30, true, true},
+		{2<<30 - 1, 20 << 30, true, false},
+		{2 << 30, 3<<30 - 1, true, false},
+		{2 << 30, 20 << 30, false, false},
+	} {
+		m := HostMemory{Physical: tc.physical, Commit: tc.commit, CommitKnown: tc.known}
+		err := m.StartupShortfall()
+		if err == nil || !strings.HasPrefix(err.Error(), WindowsStartupMemoryLow) || strings.Contains(err.Error(), "手动") != tc.suggest {
+			t.Errorf("wrong automatic startup advice for %+v: %v", m, err)
+		}
 	}
 }
 

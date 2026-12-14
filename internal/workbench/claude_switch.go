@@ -29,6 +29,15 @@ func validSwitchPolicy(policy string) bool {
 	return policy == "ask" || policy == "allow" || policy == "wait"
 }
 
+// A session can omit switch_policy. Manual inspection and an automatic
+// handoff already treat that as the global scheduling policy.
+func effectiveSwitchPolicy(recordPolicy, globalPolicy string) string {
+	if recordPolicy != "" {
+		return recordPolicy
+	}
+	return globalPolicy
+}
+
 func canSwitchClaudeRecord(record *mobileRecord) bool {
 	if record == nil || record.Archived || record.Deleted || !record.Terminal || record.Account.ID == "" {
 		return false
@@ -137,10 +146,7 @@ func (s *Server) mobileSessionAccount(w http.ResponseWriter, r *http.Request) {
 		record.AccountLabel = a.Label
 	}
 	snapshot := record.snapshot()
-	policy := record.SwitchPolicy
-	if policy == "" {
-		policy = list.Scheduling.SwitchPolicy
-	}
+	policy := effectiveSwitchPolicy(record.SwitchPolicy, list.Scheduling.SwitchPolicy)
 	sourceID := record.CLIID
 	options := switchCandidates(list, record)
 	supported := canSwitchClaudeRecord(record)
@@ -195,10 +201,7 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 	}
 	if record.Switch == nil || record.Switch.ID != input.RequestID {
 		if automatic {
-			policy := record.SwitchPolicy
-			if policy == "" {
-				policy = list.Scheduling.SwitchPolicy
-			}
+			policy := effectiveSwitchPolicy(record.SwitchPolicy, list.Scheduling.SwitchPolicy)
 			a := list.find(record.Account.ID)
 			if policy != "allow" || record.AccountFailure != "rate_limit" || a == nil {
 				return errors.New("当前会话需要手动确认切换")
@@ -395,7 +398,15 @@ func (s *Server) saveClaudeSwitch(record *mobileRecord) error {
 	return writePrivate(mobileRecordPath(s.profile, record.ID), record)
 }
 
-func (s *Server) monitorClaudeAccount(terminal *terminalSession, id string) {
+// Tests shorten this interval. Production checks stay ten seconds apart.
+// Copy it before starting the monitor: another test can change the variable
+// while an earlier terminal's monitor is still starting.
+var claudeAccountMonitorInterval = 10 * time.Second
+
+// /clear keeps the PTY and replaces the CLI session. Follow the session the
+// terminal serves now, not the id captured when the terminal was created.
+func (s *Server) monitorClaudeAccount(terminal *terminalSession) {
+	interval := claudeAccountMonitorInterval
 	ctx, cancel := context.WithCancel(s.lifetimeContext())
 	s.activities.Add(1)
 	go func() {
@@ -403,7 +414,8 @@ func (s *Server) monitorClaudeAccount(terminal *terminalSession, id string) {
 		defer cancel()
 		var lastUsageCheck time.Time
 		var observation codeLoginObservation
-		ticker := time.NewTicker(10 * time.Second)
+		var watched string
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -412,6 +424,18 @@ func (s *Server) monitorClaudeAccount(terminal *terminalSession, id string) {
 			case <-terminal.done:
 				return
 			case <-ticker.C:
+			}
+			terminal.mu.Lock()
+			id := terminal.sharedID
+			terminal.mu.Unlock()
+			// Detach clears the binding. Do not keep acting on the previous session.
+			if id == "" {
+				continue
+			}
+			if id != watched {
+				watched = id
+				lastUsageCheck = time.Time{}
+				observation = codeLoginObservation{}
 			}
 			epoch, ok := s.account.access()
 			if !ok {
@@ -436,7 +460,7 @@ func (s *Server) maybeSwitchClaudeAccount(ctx context.Context, id string, lastUs
 	if err == nil && observation != nil && s.observeCodeLogin(ctx, view, observation) {
 		return
 	}
-	if err != nil || view.Paused || view.AccountFailure != "rate_limit" || view.SwitchPolicy != "allow" || view.AccountSwitch != nil && view.AccountSwitch.Phase != "completed" {
+	if err != nil || view.Paused || view.AccountFailure != "rate_limit" || view.AccountSwitch != nil && view.AccountSwitch.Phase != "completed" {
 		return
 	}
 	s.claudeAccounts.mu.Lock()
@@ -449,6 +473,9 @@ func (s *Server) maybeSwitchClaudeAccount(ctx context.Context, id string, lastUs
 	record, err := s.mobileCLI.record(s.profile, id)
 	s.mobileCLI.mu.Unlock()
 	if err != nil {
+		return
+	}
+	if effectiveSwitchPolicy(record.SwitchPolicy, list.Scheduling.SwitchPolicy) != "allow" {
 		return
 	}
 	options := switchCandidates(list, record)

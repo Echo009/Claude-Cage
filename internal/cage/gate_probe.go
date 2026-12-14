@@ -358,16 +358,28 @@ func coreDialFailure(since time.Time) (failure *managedproxy.DialFailure, onlyTi
 			most = k
 		}
 	}
+	// A refused fallback address cannot explain a confirmed identity failure
+	// on the address where SSH already reached the server.
+	hostKey := kind{managedproxy.DialStageHandshake, "host-key"}
+	if most.stage == managedproxy.DialStageConnect && counts[hostKey] > 0 {
+		most = hostKey
+	}
 	if counts[most] == 0 {
 		return nil, false
 	}
-	failure = &managedproxy.DialFailure{Stage: most.stage, Cause: most.cause, DomainServer: !ips[most]}
+	var hop string
 	if len(hops[most]) == 1 {
-		for hop := range hops[most] {
-			failure.Hop = hop
+		for value := range hops[most] {
+			hop = value
 		}
 	}
-	return failure, onlyTimeouts
+	// A redirect is more specific than a timeout only when both failures
+	// belong to the same confirmed hop in the current route.
+	redirect := kind{managedproxy.DialStageHandshake, "http-302"}
+	if most.cause == "timeout" && hop != "" && len(hops[redirect]) == 1 && hops[redirect][hop] {
+		most = redirect
+	}
+	return &managedproxy.DialFailure{Stage: most.stage, Cause: most.cause, DomainServer: !ips[most], Hop: hop}, onlyTimeouts
 }
 
 // dialFailureError says at which step the core was stopped, in the words of
@@ -407,8 +419,8 @@ func dialFailureError(failure *managedproxy.DialFailure, reported []string, clos
 			reason = node + "的域名没有解析到地址"
 			next = "请核对该节点的服务器域名是否仍然有效，订阅可能已更换地址，可先更新订阅；若该域名只能由服务商指定的 DNS 解析，请为该订阅填写节点 DNS。" + closed
 		} else {
-			reason = "用于解析" + node + "域名的 DNS 均没有应答"
-			next = "请确认本机网络已连接并能访问这些 DNS；Cage 不会改用系统 DNS。若服务商指定了节点 DNS，请核对其地址。" + closed
+			reason = "代理核心解析" + node + "域名时未收到 DNS 应答"
+			next = "请检查网络连接和节点 DNS 地址。若本机能访问这些 DNS，请检查 VPN 或内容过滤器是否拦截了绑定物理网卡的连接。Cage 不会改用系统 DNS。" + closed
 		}
 	case managedproxy.DialStageConnect:
 		action, cause = "连接代理节点", ErrProxyConnectFailed
@@ -422,6 +434,10 @@ func dialFailureError(failure *managedproxy.DialFailure, reported []string, clos
 		case "reset":
 			reason = "到" + node + "的连接被重置"
 			next = "连接被对方或途中的网络设备中断，请稍后重试或切换节点。" + closed
+			if failure.DomainServer && failure.Hop == managedproxy.RouteHopSingle {
+				reason = "节点域名已解析成功，随后" + reason
+				next = "若其他客户端可用，请核对节点 DNS 返回的地址是否一致，或向服务商确认可用的节点地址。" + next
+			}
 		default:
 			reason = "连接" + node + "超时，它的端口没有应答"
 			next = "本机到该节点的网络不通，或节点已下线；请检查本机网络以及该节点的地址和端口，或切换节点。" + closed
@@ -435,6 +451,12 @@ func dialFailureError(failure *managedproxy.DialFailure, reported []string, clos
 	default:
 		action, cause = "与代理节点握手", ErrProxyHandshakeFailed
 		switch failure.Cause {
+		case "http-302":
+			reason = "与" + node + "握手时收到 HTTP 302 重定向，隧道未建立"
+			next = "请核对节点协议和端口。使用代理链时，请向服务商确认是否允许从中转节点连接最终出口。" + closed
+		case "host-key":
+			reason = node + "的 SSH 主机密钥校验失败或算法不匹配，隧道未建立"
+			next = "请通过可信渠道核对服务器公钥和算法，再检查节点的 host-key 和 host-key-algorithms 设置。请勿直接信任报错中返回的密钥。" + closed
 		case "reality":
 			action, cause = "代理节点 REALITY 认证", errors.Join(ErrProxyHandshakeFailed, ErrRealityAuthFailed)
 			reason = "代理核心与" + node + "握手时 REALITY 认证未通过（核心日志：REALITY authentication failed），隧道未建立，检测请求没有到达目标网站"
@@ -458,6 +480,9 @@ func dialFailureError(failure *managedproxy.DialFailure, reported []string, clos
 		case "timeout":
 			reason = "已向" + node + "发出握手，但没有等到应答，隧道未建立"
 			next = "Hysteria2、TUIC 等基于 UDP 的节点，请确认本机网络和该节点端口放行 UDP；未设置 client-fingerprint 的 TLS 或 gRPC 节点，可在节点 YAML 中添加 client-fingerprint: safari 或 firefox 后重新导入并应用；也可切换节点。" + closed
+		case "session-closed":
+			reason = "创建代理会话时连接已关闭，隧道未建立"
+			next = "请检查节点是否可用。使用代理链时，请分别测试中转节点和最终出口，并确认中转节点能连接下一跳的地址和端口。" + closed
 		case "closed":
 			reason = node + "在握手完成前关闭了连接，隧道未建立"
 			next = "常见于该节点的协议、传输方式（如 ws 或 gRPC 的路径）、密码或 UUID 与服务端不一致，或经中转节点到不了它；请核对节点配置后重新导入并应用，或切换节点；" + closed

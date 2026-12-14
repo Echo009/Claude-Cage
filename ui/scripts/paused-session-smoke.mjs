@@ -113,7 +113,11 @@ try {
   // Recoverable connection wait: the draft is editable, sending is not.
   const sendButton = phone.getByRole("button",{name:"发送",exact:true});
   assert.equal(await composer.isDisabled(), false);
-  await composer.fill("可以继续发送");
+  // The visible field extends above and below its one-line text area.
+  const field = await phone.locator(".composer-field").boundingBox();
+  await phone.touchscreen.tap(field.x + field.width / 2, field.y + 6);
+  assert.equal(await composer.evaluate(input => document.activeElement === input), true);
+  await phone.keyboard.insertText("可以继续发送");
   assert.equal(await sendButton.isDisabled(), true);
   await composer.press("Control+Enter");
   Object.assign(view,{can_send:true,revision:3});

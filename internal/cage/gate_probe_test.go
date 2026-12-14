@@ -251,6 +251,11 @@ func TestExitProbePublicIPv4Service(t *testing.T) {
 	if os.Getenv("CAGE_EXIT_PROBE_LIVE") != "1" {
 		t.Skip("requires the public IPv4 service through an isolated local proxy")
 	}
+	// This fixture forwards every connection to one real service. Limit the
+	// probe to it so a slow response cannot start unrelated backup requests.
+	all := exitProbeServices
+	exitProbeServices = all[:1]
+	t.Cleanup(func() { exitProbeServices = all })
 	for _, scheme := range []string{"http", "socks5"} {
 		t.Run(scheme, func(t *testing.T) {
 			proxy, requests := exitProbeProxy(t, scheme, "ipv4.icanhazip.com:443")
@@ -261,8 +266,11 @@ func TestExitProbePublicIPv4Service(t *testing.T) {
 				t.Fatal(err)
 			}
 			address, err := netip.ParseAddr(ip)
-			if err != nil || !address.Is4() || !address.IsGlobalUnicast() || address.IsPrivate() || requests.Load() != 1 {
-				t.Fatal("public service did not return IPv4 through the selected proxy")
+			if err != nil || !address.Is4() || !address.IsGlobalUnicast() || address.IsPrivate() {
+				t.Fatal("public service did not return a public IPv4")
+			}
+			if n := requests.Load(); n != 1 {
+				t.Fatalf("expected exactly one connection through the selected proxy, got %d", n)
 			}
 			t.Log("public endpoint returned a public IPv4 through the isolated proxy")
 		})

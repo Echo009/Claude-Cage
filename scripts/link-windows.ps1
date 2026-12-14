@@ -1,7 +1,8 @@
 #requires -Version 7.0
 # Restores the Git symbolic links of a checkout made without symbolic link
 # support. Hard links (files) and junctions (directories) need neither
-# Developer Mode nor administrator rights. -Undo writes Git's placeholders back.
+# Developer Mode nor administrator rights. FAT volumes use file copies instead.
+# -Undo writes Git's placeholders back.
 [CmdletBinding()]
 param(
     [string]$Repository = (Split-Path $PSScriptRoot -Parent),
@@ -17,6 +18,8 @@ if ($links.Count -eq 0) {
 }
 $git = Get-BuildCommand @('git')
 $backupRoot = $null
+$fileSystem = Get-WindowsBuildFileSystem (Resolve-WindowsBuildDirectory $Repository)
+$copyFiles = $fileSystem -in @('exFAT', 'FAT', 'FAT32')
 $restored = @(foreach ($link in $links) {
     $targetMatches = Test-WindowsRepositoryLink $link
     if ($targetMatches -and -not $Undo) { continue }
@@ -55,11 +58,16 @@ $restored = @(foreach ($link in $links) {
     }
 
     if ($target -is [IO.DirectoryInfo]) {
+        if ($copyFiles) { throw "Cannot create a junction for $($link.Path) on $fileSystem. Use a checkout on NTFS." }
         Remove-Item -LiteralPath $link.Source -Force -ErrorAction SilentlyContinue
         New-Item -ItemType Junction -Path $link.Source -Target $target.FullName | Out-Null
     } else {
         $temporary = $link.Source + '.cage-link-' + [guid]::NewGuid().ToString('N')
-        New-Item -ItemType HardLink -Path $temporary -Target $target.FullName | Out-Null
+        if ($copyFiles) {
+            [IO.File]::Copy($target.FullName, $temporary)
+        } else {
+            New-Item -ItemType HardLink -Path $temporary -Target $target.FullName | Out-Null
+        }
         try { [IO.File]::Move($temporary, $link.Source, $true) }
         finally { Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue }
     }
@@ -74,6 +82,7 @@ if ($restored.Count -eq 0) {
     Write-Host "All $($links.Count) Git symbolic links already match their targets."
     return
 }
-Write-Host "Restored $($restored.Count) of $($links.Count) Git symbolic links with hard links or junctions."
+Write-Host "Restored $($restored.Count) of $($links.Count) Git symbolic links."
+if ($copyFiles) { Write-Host "Used file copies because $fileSystem does not support hard links." }
 Write-Warning ('git status now lists these files as modified. If git pull or a branch switch reports local changes in them, ' +
     'run .\scripts\link-windows.ps1 -Undo first, then run .\scripts\link-windows.ps1 again.')

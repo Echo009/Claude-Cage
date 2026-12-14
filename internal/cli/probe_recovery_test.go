@@ -86,7 +86,7 @@ func TestStartChecksConnectionAfterShareRepair(t *testing.T) {
 		}
 		return se.g.shell(instance, o)
 	}
-	if code := se.run("run", "true"); code == 0 || !strings.Contains(se.out(), "could not verify") || strings.Contains(se.out(), "--reset") {
+	if code := se.run("--repair", "run", "true"); code == 0 || !strings.Contains(se.out(), "could not verify") || strings.Contains(se.out(), "--reset") {
 		t.Fatalf("expected a connection error after repair: %d %s", code, se.out())
 	}
 	if strings.Count(se.fake.CallLog(), "\nstop "+name+"\n") != 1 || se.fake.VMs[name].Status != vm.Running {

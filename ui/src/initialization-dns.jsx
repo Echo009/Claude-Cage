@@ -1,3 +1,4 @@
+import { EgressInterfaceRow } from "./egress-interface";
 import { DNSPreset, DNSCheckResult } from "./dns-preset";
 import React, { useEffect, useRef, useState } from "react";
 import { ChevronDown, LoaderCircle, ShieldCheck } from "lucide-react";
@@ -37,7 +38,8 @@ export function InitializationDNS({
   const dirtyRef = useRef(false);
 
   const proxyApplied = Boolean(proxy?.active && proxy?.running && !proxy?.route_error);
-  const dirty = Boolean(saved && draft && !dnsDraftEqual(saved, draft));
+  const nicDirty = Boolean(saved && draft && (saved.egress_interface || "") !== draft.egress_interface);
+  const dirty = nicDirty || Boolean(saved && draft && !dnsDraftEqual(saved, draft));
   dirtyRef.current = dirty;
 
   useEffect(() => {
@@ -65,6 +67,7 @@ export function InitializationDNS({
         if (!active || !alive.current) return;
         setSaved(next);
         setDraft(current => (current && dirtyRef.current ? current : {
+          egress_interface: next.egress_interface || "",
           dns_url: next.dns_url || "",
           dns_fallback_urls: Array.isArray(next.dns_fallback_urls) ? [...next.dns_fallback_urls] : [],
           dns_public_fallback: Boolean(next.dns_public_fallback),
@@ -115,7 +118,7 @@ export function InitializationDNS({
     }
   }
 
-  async function saveDNS() {
+  async function saveSettings() {
     if (!saved || !draft || testing || saving || busy) return;
     setSaving(true);
     setError("");
@@ -128,11 +131,12 @@ export function InitializationDNS({
       if (!alive.current) return;
       setSaved(reloaded);
       setDraft({
+        egress_interface: reloaded.egress_interface || "",
         dns_url: reloaded.dns_url || "",
         dns_fallback_urls: Array.isArray(reloaded.dns_fallback_urls) ? [...reloaded.dns_fallback_urls] : [],
         dns_public_fallback: Boolean(reloaded.dns_public_fallback),
       });
-      setNotice(tr("已保存加密 DNS，可以继续安装。"));
+      if (!nicDirty) setNotice(tr("已保存加密 DNS，可以继续安装。"));
       onSaved?.(reloaded);
     } catch (err) {
       if (alive.current) setError(err.message);
@@ -144,7 +148,7 @@ export function InitializationDNS({
   const hostSummary = dnsHostSummary(draft?.dns_url);
   const disabled = busy || loading || testing || saving;
 
-  return (
+  const dnsFields = (
     <details
       id="initialization-dns"
       ref={containerRef}
@@ -213,12 +217,12 @@ export function InitializationDNS({
                 {testing ? tr("正在测试加密 DNS…") : tr("测试加密 DNS")}
               </button>
             )}
-            {(dirty || saving) && (
+            {!nicDirty && (dirty || saving) && (
               <button
                 type="button"
                 className="primary"
                 disabled={disabled || !dirty}
-                onClick={saveDNS}
+                onClick={saveSettings}
               >
                 {saving && <LoaderCircle size={14} className="spin" />}
                 {saving ? tr("正在保存加密 DNS…") : tr("保存设置")}
@@ -230,8 +234,31 @@ export function InitializationDNS({
         <DNSCheckResult result={result} />
 
         {notice && <p className="initialization-dns-notice" role="status">{notice}</p>}
-        {error && <p className="initialization-notice" role="alert"><SafetyMessage message={error} /></p>}
       </div>
     </details>
+  );
+
+  return (
+    <>
+      <div className="initialization-egress">
+        <EgressInterfaceRow
+          value={draft?.egress_interface}
+          onChange={(next) => updateField("egress_interface", next)}
+          disabled={disabled || !draft}
+          apiClient={apiClient}
+        />
+        <button
+          type="button"
+          className="primary"
+          disabled={disabled || !nicDirty}
+          style={{ visibility: nicDirty ? "visible" : "hidden" }}
+          onClick={saveSettings}
+        >
+          {tr("保存设置")}
+        </button>
+      </div>
+      {dnsFields}
+      {error && <p className="initialization-notice" role="alert"><SafetyMessage message={error} /></p>}
+    </>
   );
 }

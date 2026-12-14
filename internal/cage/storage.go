@@ -1,7 +1,6 @@
 package cage
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -12,14 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
-	"github.com/lima-vm/lima/v2/pkg/limatype/filenames"
-	"github.com/lima-vm/lima/v2/pkg/store"
 )
 
 type StorageLocation struct {
@@ -27,7 +23,7 @@ type StorageLocation struct {
 	Custom         bool   `json:"custom"`
 	HasEnvironment bool   `json:"has_environment"`
 	Backup         string `json:"backup,omitempty"`
-	// Missing marks a custom directory deleted while its parent remains; the
+	// Missing marks a custom directory deleted on a reachable volume. The
 	// location is then returned together with ErrStorageMissing.
 	Missing bool `json:"missing,omitempty"`
 }
@@ -35,6 +31,13 @@ type StorageLocation struct {
 // ErrStorageMissing lets a new, empty location replace one whose directory
 // was deleted. A disconnected disk keeps the ordinary reconnect error.
 var ErrStorageMissing = errors.New("环境存储目录已不存在")
+
+// ErrStorageAnchorUnresolved reports registered storage that is intact while
+// the profile's state link cannot be followed by the current caller, for
+// example a junction hop that is missing or inaccessible in this logon
+// context. It is neither a disconnected disk nor deleted storage, so it never
+// allows replacing the location.
+var ErrStorageAnchorUnresolved = errors.New("无法通过环境目录链接访问环境存储")
 
 type storageRecord struct {
 	Directory string   `json:"directory"`
@@ -208,6 +211,11 @@ func getStorageLocation(profile string) (StorageLocation, error) {
 				loc.Missing = true
 				return loc, fmt.Errorf("%w：%s。如果它位于外接磁盘，请连接磁盘后重新打开设置；否则请选择新的存储位置，Cage 会在那里重新创建环境，原环境数据无法恢复。", ErrStorageMissing, r.Directory)
 			}
+			// The registered storage itself is present, owned and local; only
+			// the profile link cannot be followed from this process (#1565).
+			if te == nil && me == nil && string(marker) == r.ID && storageAnchorUnresolvable(anchor, err) && localStorageVolume(target) == nil {
+				return loc, fmt.Errorf("%w：%s 无法解析到 %s（%v）。环境存储和原磁盘仍然存在，无需重新连接或选择新的存储位置；请在创建该环境的同一用户和登录会话中打开 Cage，或检查该链接及其指向路径上各级链接的访问权限。", ErrStorageAnchorUnresolved, anchor, filepath.Join(r.Directory, "state"), err)
+			}
 			return loc, fmt.Errorf("环境存储不可用，请重新连接原磁盘：%s", r.Directory)
 		}
 		if err = localStorageVolume(target); err != nil {
@@ -255,13 +263,28 @@ func getStorageLocation(profile string) (StorageLocation, error) {
 }
 
 // storageDeleted requires the anchor to be only a link (or absent) and the
-// directory's parent to still exist, so an unplugged volume is not mistaken
-// for deleted data and nothing real is left behind the anchor.
+// directory's parent to still exist. If the parent too is gone, require
+// its direct parent to be a mounted local volume root (#1649). An ordinary
+// ancestor can still be populated after a disk was unplugged.
 func storageDeleted(anchor, directory string) bool {
 	if _, err := os.Lstat(directory); !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
-	if parent, err := os.Stat(filepath.Dir(directory)); err != nil || !parent.IsDir() {
+	parent := filepath.Dir(directory)
+	if info, err := os.Stat(parent); err == nil {
+		return info.IsDir() && storageAnchorDetached(anchor)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	// A dangling link may point to another volume.
+	if _, err := os.Lstat(parent); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	root := filepath.Dir(parent)
+	if mounted, err := storageMountRoot(root); err != nil || !mounted || localStorageVolume(root) != nil {
+		return false
+	}
+	if _, err := os.Stat(anchor); !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
 	return storageAnchorDetached(anchor)
@@ -301,6 +324,23 @@ func storageAnchorDetached(anchor string) bool {
 	}
 	_, err := os.Lstat(anchor)
 	return errors.Is(err, os.ErrNotExist)
+}
+
+// storageAnchorUnresolvable reports an anchor that exists as a link (or
+// cannot even be inspected by this caller) but whose resolution failed.
+// A real directory at the anchor resolves and is handled by the equality check.
+func storageAnchorUnresolvable(anchor string, resolveErr error) bool {
+	if resolveErr == nil {
+		return false
+	}
+	if _, err := os.Readlink(anchor); err == nil {
+		return true
+	}
+	info, err := os.Lstat(anchor)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	return info.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0
 }
 
 func GetStorageLocation(profile string) (StorageLocation, error) {
@@ -475,47 +515,12 @@ func stoppedStorage(source string) error {
 			continue
 		}
 		dir := filepath.Join(source, "lima", inst.Name())
-		entries, err := os.ReadDir(dir)
+		running, _, err := instanceRunning(dir, true)
 		if err != nil {
-			return err
+			return fmt.Errorf("无法核验虚拟机进程记录 %s：%w", inst.Name(), err)
 		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if !strings.HasSuffix(name, ".pid") && name != "cage-running.json" {
-				continue
-			}
-			if name == filenames.HostAgentStartingPID {
-				// This record also carries the start token; its owner decides
-				// whether the launch it names is still alive.
-				if store.CheckHostAgentLaunch(dir) != nil {
-					return fmt.Errorf("请先停止虚拟机 %s，再迁移环境", inst.Name())
-				}
-				continue
-			}
-			data, err := os.ReadFile(filepath.Join(dir, name))
-			if err != nil {
-				return err
-			}
-			var pid int
-			started := ""
-			if name == "cage-running.json" {
-				if len(bytes.TrimSpace(data)) == 0 || !json.Valid(data) {
-					// Records are replaced atomically after fsync, so an empty or
-					// cut-off file only comes from an interrupted write and names no live VM.
-					continue
-				}
-				var record runningProfile
-				err = json.Unmarshal(data, &record)
-				pid, started = record.PID, record.Started
-			} else {
-				pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
-			}
-			if err != nil || pid < 1 {
-				return fmt.Errorf("无法核验虚拟机进程记录 %s", name)
-			}
-			if profileProcessAlive(pid) && ProcessStartMatches(pid, started) {
-				return fmt.Errorf("请先停止虚拟机 %s，再迁移环境", inst.Name())
-			}
+		if running {
+			return fmt.Errorf("请先停止虚拟机 %s，再迁移环境", inst.Name())
 		}
 	}
 	return nil

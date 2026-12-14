@@ -552,7 +552,7 @@ func (c *controllerClient) exitTimeout() error {
 	return fmt.Errorf("%s（进程 %d）尚未退出，未强制结束进程。请稍后重试更新。", service, c.record.PID)
 }
 func startController(ctx context.Context, configPath string) (*controllerClient, error) {
-	exe, err := os.Executable()
+	exe, err := host.Executable()
 	if err != nil {
 		return nil, err
 	}

@@ -24,7 +24,7 @@ import { sendFiles, shellFilePaths } from "./file-transfer";
 import { installRemoteInput } from "./remote-input";
 import { desktopTextInput } from "./desktop-text-input.mjs";
 import { useWindowVisibility } from "./window-visibility";
-import { followDisplaySize } from "./remote-display.mjs";
+import { followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
 import { guestKeys } from "./guest-keys.mjs";
 import { RefreshCw, Clipboard, ArrowUpRight } from "lucide-react";
 import { PausedSession } from "./paused-session";
@@ -59,9 +59,9 @@ export const RemoteView = forwardRef(function RemoteView(
     return () => clearTimeout(timeout);
   }, [retain, screenVisible]);
   useEffect(() => {
-    if (!screenVisible) input.current?.deactivate();
+    if (!screenVisible || !focused) input.current?.deactivate();
     if (rfb.current) rfb.current.viewOnly = !screenVisible;
-  }, [screenVisible]);
+  }, [screenVisible, focused]);
   useEffect(() => { displayResize.current?.update(); }, [zoom]);
   useEffect(() => { input.current?.cancelCopy(); }, [copyScope]);
   useImperativeHandle(ref, () => ({
@@ -73,7 +73,7 @@ export const RemoteView = forwardRef(function RemoteView(
     copy: () => screenVisible && input.current?.copy(),
     receiveCopy: (value) => screenVisible && input.current?.receiveCopy(value),
     paste: () => screenVisible && input.current?.readAndPaste(),
-    pasteText: (text) => screenVisible && input.current?.paste(text),
+    pasteText: (text) => Boolean(screenVisible && input.current?.paste(text)),
     transfer: () =>
       screenVisible && onFallback(input.current?.text() || "", "可在此使用本机复制、粘贴。"),
   }));
@@ -85,6 +85,7 @@ export const RemoteView = forwardRef(function RemoteView(
       client,
       sizing,
       keys,
+      clearHandshake,
       reconnectTimer;
     setConnection("connecting");
     setSizeError(false);
@@ -98,7 +99,8 @@ export const RemoteView = forwardRef(function RemoteView(
       );
     };
     const desktopPrefix = desktop ? "/claude-desktop" : "";
-    api(`${desktopPrefix}/vnc-credentials`)
+    const credentials = new AbortController();
+    api(`${desktopPrefix}/vnc-credentials`, undefined, "GET", {}, { signal: credentials.signal })
       .then(({ password, display_scale, dynamic_scale, pixel_wheel }) => {
         if (disposed) return;
         client = new RFB(
@@ -113,6 +115,7 @@ export const RemoteView = forwardRef(function RemoteView(
               : undefined,
           },
         );
+        clearHandshake = limitDisplayHandshake(client);
         rfb.current = client;
         // A Linux guest takes key events as sent; see guest-keys.mjs.
         keys = guestKeys(client.sendKey.bind(client));
@@ -122,10 +125,14 @@ export const RemoteView = forwardRef(function RemoteView(
         client.background = "var(--paper)";
         client.qualityLevel = 8;
         client.compressionLevel = 2;
-        client.addEventListener("connect", () => {
+        client.addEventListener("firstframe", () => {
           if (disposed) return;
           failures.current = 0;
           setConnection("connected");
+        });
+        client.addEventListener("connect", () => {
+          if (disposed) return;
+          setConnection("waiting");
           sizing = followDisplaySize({
             client, container, desktop, density: display_scale, follow: dynamic_scale === true,
             zoom: () => current.current.zoom,
@@ -205,7 +212,7 @@ export const RemoteView = forwardRef(function RemoteView(
               if (value.mode !== "cancel" && !result.available)
                 throw new Error("输入位置已失去焦点，请重新输入");
               return result;
-            }),
+            }, value),
             tabId: () => desktop ? "desktop" : current.current.tabId,
             caretRect: async (session) => {
               const id = desktop ? "desktop" : current.current.tabId;
@@ -239,12 +246,14 @@ export const RemoteView = forwardRef(function RemoteView(
       });
     return () => {
       disposed = true;
+      credentials.abort();
       sizing?.dispose();
       displayResize.current = null;
       clearTimeout(reconnectTimer);
       input.current?.dispose();
       input.current = null;
       keys?.stop();
+      clearHandshake?.();
       client?.disconnect();
       rfb.current = null;
     };
@@ -269,12 +278,12 @@ export const RemoteView = forwardRef(function RemoteView(
         // only spin the icon: the title and button stay put instead of
         // swapping with "connecting" on every attempt.
         <div className="view-overlay">
-          <RefreshCw className={connection === "connecting" ? "spin" : ""} />
+          <RefreshCw className={connection !== "disconnected" ? "spin" : ""} />
           <h3>
-            {connection === "connecting" && failures.current === 0 ? translate("正在连接画面") : translate("画面连接已断开")}
+            {connection !== "disconnected" && failures.current === 0 ? translate("正在连接画面") : translate("画面连接已断开")}
           </h3>
           <p>{translate("后台任务不会因画面断开而自动结束。")}</p>
-          {(connection === "disconnected" || failures.current > 0) && (
+          {(connection !== "connecting" || failures.current > 0) && (
             <button
               className="primary"
               onClick={() => setAttempt((v) => v + 1)}

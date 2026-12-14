@@ -14,6 +14,7 @@ ManifestSupportedOS all
 !include x64.nsh
 !include WinVer.nsh
 !include nsDialogs.nsh
+!include "installer-exit-codes.nsh"
 
 !ifndef APP_DIR
   !error "APP_DIR is required"
@@ -77,6 +78,9 @@ Var HelperExit
 Var DiagnosticArguments
 Var InstallerSystemLanguage
 Var BusyImage
+; JSON spelling of $BusyImage. Both only ever hold one of the fixed relative
+; images in ProbeApplicationStopped, never a user-chosen path or process name.
+Var BusyImageJson
 
 !include "CageInstallerLanguages.nsh"
 !include "CageInstallerLanguageSelection.nsh"
@@ -100,7 +104,13 @@ Function WriteInstallDiagnostic
     ClearErrors
     FileOpen $2 "$4" w
     ${IfNot} ${Errors}
-      FileWrite $2 '{"phase":"$InstallPhase","status":"$InstallOutcome","helperExit":"$HelperExit"}$\r$\n'
+      ; busyFile is added only while an application image is in use, so every
+      ; other record keeps exactly its previous three fields.
+      ${If} $BusyImageJson != ""
+        FileWrite $2 '{"phase":"$InstallPhase","status":"$InstallOutcome","helperExit":"$HelperExit","busyFile":"$BusyImageJson"}$\r$\n'
+      ${Else}
+        FileWrite $2 '{"phase":"$InstallPhase","status":"$InstallOutcome","helperExit":"$HelperExit"}$\r$\n'
+      ${EndIf}
       FileClose $2
     ${EndIf}
     ${If} $3 == 1
@@ -129,7 +139,11 @@ Function un.WriteInstallDiagnostic
     ClearErrors
     FileOpen $2 "$DiagnosticFile" w
     ${IfNot} ${Errors}
-      FileWrite $2 '{"phase":"$InstallPhase","status":"$InstallOutcome","helperExit":"$HelperExit"}$\r$\n'
+      ${If} $BusyImageJson != ""
+        FileWrite $2 '{"phase":"$InstallPhase","status":"$InstallOutcome","helperExit":"$HelperExit","busyFile":"$BusyImageJson"}$\r$\n'
+      ${Else}
+        FileWrite $2 '{"phase":"$InstallPhase","status":"$InstallOutcome","helperExit":"$HelperExit"}$\r$\n'
+      ${EndIf}
       FileClose $2
     ${EndIf}
     ${If} $3 == 1
@@ -336,7 +350,14 @@ FunctionEnd
     Pop $2
     Pop $1
     ${If} $0 == -1
+      ; Only the known relative image is reported. A failed exclusive open
+      ; does not identify which process holds it, so none is named.
       StrCpy $BusyImage "${FILE}"
+      ; JSON needs each Windows separator escaped; the fixed names contain no
+      ; quotes or control characters.
+      !searchreplace CAGE_BUSY_IMAGE_JSON "${FILE}" "\" "\\"
+      StrCpy $BusyImageJson "${CAGE_BUSY_IMAGE_JSON}"
+      !undef CAGE_BUSY_IMAGE_JSON
     ${Else}
       System::Call 'kernel32::CloseHandle(p r0)'
     ${EndIf}
@@ -345,9 +366,15 @@ FunctionEnd
 
 !macro CheckStopped FILE
   StrCpy $BusyImage ""
+  StrCpy $BusyImageJson ""
   !insertmacro ProbeStopped "${FILE}"
   ${If} $BusyImage != ""
     StrCpy $HelperExit "application_file_in_use"
+!ifdef __UNINSTALL__
+    ; un.onInit has no failure callback after Abort; record the busy file here.
+    StrCpy $InstallOutcome "failed"
+    Call un.WriteInstallDiagnostic
+!endif
     SetErrorLevel 2
     Abort "$(CageSetupStop)"
   ${EndIf}
@@ -355,6 +382,7 @@ FunctionEnd
 
 !macro ProbeApplicationStopped
   StrCpy $BusyImage ""
+  StrCpy $BusyImageJson ""
   !insertmacro ProbeStopped "Cage.exe"
   !insertmacro ProbeStopped "resources\cage.exe"
   !insertmacro ProbeStopped "resources\mihomo.exe"
@@ -521,9 +549,9 @@ Section "Cage" Main
   CreateDirectory "$0\"
   !insertmacro CreateCageStage "$0\" $StageDir
   ${If} $StageDir == ""
-    StrCpy $HelperExit "cannot_create_staging_directory"
+    StrCpy $HelperExit "cannot_create_staging_directory/$CageStageError"
     SetErrorLevel 2
-    Abort "$(CageSetupStage)"
+    Abort "$(CageSetupStage) ($CageStageError)"
   ${EndIf}
   ClearErrors
   SetOutPath "$StageDir"
@@ -734,6 +762,13 @@ Section "Cage" Main
     ${EndIf}
   ${EndIf}
   !insertmacro InstallPhase "registering_installation"
+  ; WriteRegStr only sets the error flag. Shortcuts and a later helper clear
+  ; it, and the terminal registration exit code used to be discarded. A
+  ; read-only HKCU Uninstall parent (Win32 error 5) then still reached
+  ; .onInstSuccess as completed/success with the file helper's exit code
+  ; (#1617). Re-read InstallLocation, and keep this helper's code separate
+  ; from the language seed below. Published files stay either way.
+  ClearErrors
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Cage"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "Cage contributors"
@@ -743,6 +778,15 @@ Section "Cage" Main
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\Cage.exe,0"
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+  StrCpy $R0 0
+  ${If} ${Errors}
+    StrCpy $R0 1
+  ${EndIf}
+  ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $1 != "$INSTDIR"
+    StrCpy $R0 1
+  ${EndIf}
+  ClearErrors
   SetOutPath "$INSTDIR"
   ${If} $DesktopShortcut == 1
     CreateShortcut "$DESKTOP\Cage.lnk" "$INSTDIR\Cage.exe"
@@ -758,17 +802,67 @@ Section "Cage" Main
     Delete "$SMPROGRAMS\Cage\Uninstall Cage.lnk"
     RMDir "$SMPROGRAMS\Cage"
   ${EndIf}
+  ClearErrors
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "DesktopShortcut" $DesktopShortcut
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "StartMenuShortcuts" $StartMenuShortcuts
+  ; These values are not InstallLocation. A read-only key fails both, and the
+  ; diagnostic names each one that did not stick.
+  StrCpy $R2 0
+  ${If} ${Errors}
+    StrCpy $R2 1
+  ${EndIf}
   File /oname=$PLUGINSDIR\terminal-path.ps1 "..\..\cmd\cage\terminal-path.ps1"
   nsExec::ExecToLog /TIMEOUT=20000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\terminal-path.ps1" -InstallLocation "$INSTDIR" -Action Register'
   Pop $0
-  SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=3000
+  StrCpy $R1 $0
+  ${If} $R1 == 0
+    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=3000
+  ${EndIf}
+  ${If} $R0 == 1
+  ${OrIf} $R2 == 1
+  ${OrIf} $R1 != 0
+    StrCpy $HelperExit ""
+    ${If} $R0 == 1
+      StrCpy $HelperExit "install_location"
+    ${EndIf}
+    ${If} $R2 == 1
+      ${If} $HelperExit == ""
+        StrCpy $HelperExit "shortcut_preferences"
+      ${Else}
+        StrCpy $HelperExit "$HelperExit/shortcut_preferences"
+      ${EndIf}
+    ${EndIf}
+    ${If} $R1 != 0
+      ${If} $HelperExit == ""
+        StrCpy $HelperExit "terminal_path:$R1"
+      ${Else}
+        StrCpy $HelperExit "$HelperExit/terminal_path:$R1"
+      ${EndIf}
+    ${EndIf}
+    StrCpy $InstallOutcome "failed"
+    Call WriteInstallDiagnostic
+    DetailPrint "$(CageSetupRegistration)"
+    !insertmacro ReleaseInstallationMutexes
+    ; /UPDATE has already published the new files. Exit 2 rolls them back.
+    ; Exit 3 does too when the helper is an older installed copy that only
+    ; accepts 0. Return 3 only after that helper passes the shared switch.
+    ${If} $UpdateMode == 1
+      ${If} $RegistrationResultKnown == 1
+        SetErrorLevel ${CAGE_EXIT_REGISTRATION_INCOMPLETE}
+      ${Else}
+        SetErrorLevel 0
+      ${EndIf}
+    ${Else}
+      SetErrorLevel 2
+    ${EndIf}
+    Abort "$(CageSetupRegistration)"
+  ${EndIf}
   ${If} $LANGUAGE != $InstallerSystemLanguage
     ; Seed a fresh profile after a successful interactive installation.
     nsExec::ExecToLog /TIMEOUT=10000 '"$INSTDIR\resources\cage.exe" interface-language --seed-windows-id "$LANGUAGE"'
     Pop $0
   ${EndIf}
+  StrCpy $HelperExit "0"
   !insertmacro InstallPhase "completed"
   ; Release before the finish page: its Run option and the new shortcuts start
   ; Cage, whose launch guard treats a held installation mutex as busy.

@@ -55,6 +55,9 @@ var cliChannelBundle = sync.OnceValue(func() []byte {
 // Exit status of the bootstrap when this helper version is not yet installed.
 const cliChannelMissing = 75
 
+// Exit status of cli_channel.py when the guest has no runnable Claude Code.
+const cliChannelClaudeMissing = 77
+
 // cliChannelTimeout bounds each helper install and each channel attempt. A
 // guest answers within a second or two; tests that run the helper on a loaded
 // host interpreter raise it.
@@ -258,6 +261,12 @@ func (s *Server) runCLIChannel(parent context.Context, mode string, input any, o
 	if exit == 76 { // cli_channel.py could not find Claude while the installer held its lock.
 		return errors.New(claudeInstallPendingMessage)
 	}
+	if exit == cliChannelClaudeMissing {
+		// No installer is running and the CLI is missing.
+		// Lists keep the saved sessions under this notice (#1490).
+		_ = diagnostics.New(s.profile).Record("warn", "cli-channel", fmt.Sprintf("operation=%s failure=claude_missing", mode))
+		return errors.New(claudeMissingMessage)
+	}
 	if err != nil || json.Unmarshal(result.Bytes(), output) != nil {
 		failure := "guest_response"
 		message := "电脑未能读取会话状态，聊天记录已保留。"
@@ -428,6 +437,13 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 			terminal = s.terminals.forConversation(item.Connection)
 			if terminal != nil {
 				next.TerminalID = terminal.id
+				// /clear keeps this PTY and starts a new CLI session. The new
+				// record has no switch_policy; keep the authorization the
+				// terminal was already using. An empty policy still falls
+				// back to the global scheduling policy at handoff time.
+				if next.SwitchPolicy == "" {
+					next.SwitchPolicy = inheritedSwitchPolicy(terminal, byID, next.ID)
+				}
 			}
 		}
 		next.UpdatedAt = time.UnixMilli(int64(item.UpdatedAt * 1000)).UTC()
@@ -484,6 +500,26 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 	m.desktop = desktop
 	completed = true
 	return nil
+}
+
+// inheritedSwitchPolicy is the switch_policy of the session this terminal
+// served before recordID. The same session, a missing record, or a policy
+// that was never set yields an empty result.
+func inheritedSwitchPolicy(terminal *terminalSession, sessions map[string]*mobileRecord, recordID string) string {
+	if terminal == nil {
+		return ""
+	}
+	terminal.mu.Lock()
+	previousID := terminal.sharedID
+	terminal.mu.Unlock()
+	if previousID == "" || previousID == recordID {
+		return ""
+	}
+	previous := sessions[previousID]
+	if previous == nil || !validSwitchPolicy(previous.SwitchPolicy) {
+		return ""
+	}
+	return previous.SwitchPolicy
 }
 
 func (s *Server) terminalConversationView(ctx context.Context, id string) (mobileSession, error) {

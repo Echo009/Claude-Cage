@@ -70,7 +70,7 @@ func DesktopEntry(fullConfig string, opts DesktopOptions) (DesktopResult, error)
 		if err := host.EnsurePrivateDir(profile); err != nil {
 			return err
 		}
-		exe, err := os.Executable()
+		exe, err := host.Executable()
 		if err != nil {
 			return err
 		}

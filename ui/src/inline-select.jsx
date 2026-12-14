@@ -10,6 +10,7 @@ export function InlineSelect({
   children,
   value,
   onValueChange,
+  onOpen,
   disabled,
   editable = false,
   inline = false,
@@ -80,8 +81,9 @@ export function InlineSelect({
     document.addEventListener("click", outside, true);
     return () => document.removeEventListener("click", outside, true);
   }, [open]);
-  const show = () => {
-    setCursor(selected?.value ?? null);
+  const show = (next = selected?.value ?? null) => {
+    if (!open) onOpen?.();
+    setCursor(next);
     setOpen(true);
   };
   const choose = (item) => {
@@ -123,8 +125,7 @@ export function InlineSelect({
               );
       if (!visible && selected && key.startsWith("Arrow"))
         next = enabled.indexOf(selected);
-      setCursor(enabled[next]?.value ?? null);
-      setOpen(true);
+      show(enabled[next]?.value ?? null);
     }
   };
   const common = {
@@ -184,11 +185,10 @@ export function InlineSelect({
           aria-autocomplete="list"
           autoComplete="off"
           value={value}
-          onClick={show}
+          onClick={() => show()}
           onChange={(event) => {
             onValueChange(event.target.value);
-            setCursor(null);
-            setOpen(true);
+            show(null);
           }}
         />
       ) : (

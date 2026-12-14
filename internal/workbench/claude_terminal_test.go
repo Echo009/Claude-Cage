@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +35,62 @@ func TestClaudeTerminalRunsSavedCommandOnceAndReturnsToShell(t *testing.T) {
 	b, err = os.ReadFile(filepath.Join(dir, "shell-result"))
 	if err != nil || string(b) != "shell-returned" {
 		t.Fatalf("terminal did not return to shell: %q, %v", b, err)
+	}
+}
+
+// The guest helper, the account helper and the workbench must agree on the
+// exact notice: the workbench localizes it as one message key.
+func TestMissingCLINoticeIsSharedByGuestHelpers(t *testing.T) {
+	account, err := os.ReadFile("../cage/claude-account.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, source := range map[string]string{"cli_channel.py": cliChannelHelper, "claude-account.py": string(account)} {
+		if !strings.Contains(source, `"`+claudeMissingMessage+`"`) {
+			t.Errorf("%s does not print the shared missing-CLI notice", name)
+		}
+	}
+}
+
+// A guest whose executable an interrupted update removed reports that before
+// binding any identity, so the session resumes after reinstalling.
+func TestMobileTurnReportsMissingCLIWithoutBinding(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the identity launcher checks the CLI on its Linux guest")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	// Only the interpreter's directory is searched besides ~/.local/bin.
+	search := filepath.Dir(python)
+	if _, err := os.Stat(filepath.Join(search, "claude")); err == nil {
+		t.Skip("a system-wide claude shares the interpreter's directory")
+	}
+	session := "00000000-0000-4000-8000-000000000000"
+	for _, prefix := range [][]string{{"claude"}, {"env", "ACCOUNT_SUBJECT=" + strings.Repeat("a", 64), "/usr/local/libexec/claude-account", "run", "default"}} {
+		for _, args := range [][]string{{"--setting-sources", "user", "--session-id", session}, {"--setting-sources", "user", "--resume", session}} {
+			home := t.TempDir()
+			// A dangling link is what an interrupted self-update leaves behind.
+			if err := os.MkdirAll(filepath.Join(home, ".local/bin"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(home, "removed-version"), filepath.Join(home, ".local/bin/claude")); err != nil {
+				t.Fatal(err)
+			}
+			argv := mobileIdentityCommand(prefix, args)
+			cmd := exec.Command(argv[0], argv[1:]...)
+			cmd.Dir = home
+			cmd.Env = []string{"HOME=" + home, "PATH=" + search}
+			out, err := cmd.Output()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 2 || strings.TrimSpace(string(out)) != `{"type": "system", "subtype": "cage_cli_missing"}` {
+				t.Fatalf("%v %v: %q %v", prefix[0], args, out, err)
+			}
+			if _, err := os.Stat(filepath.Join(home, ".local/share/workbench/mobile-cli-identities")); !os.IsNotExist(err) {
+				t.Fatalf("a missing CLI bound the session identity: %v", err)
+			}
+		}
 	}
 }
 

@@ -445,3 +445,40 @@ func TestBackgroundJobIncrementalOffsetReading(t *testing.T) {
 		t.Fatal("negative offset was accepted")
 	}
 }
+
+func TestCommandReportsSurvivingHostProcess(t *testing.T) {
+	dir := t.TempDir()
+	bridge := startBridge(t, dir)
+	in := commandInput{
+		Shell:          "sh",
+		Command:        `nohup /bin/sh -c 'sleep 1; printf done > finished' </dev/null >/dev/null 2>&1 & printf ok; exit 3`,
+		TimeoutSeconds: 10,
+	}
+	if runtime.GOOS == "windows" {
+		in.Shell = "powershell"
+		in.Command = `Start-Process powershell.exe -WorkingDirectory $PWD -WindowStyle Hidden -ArgumentList '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 1; Set-Content finished done"'; [Console]::Write("ok"); exit 3`
+	}
+	out, result := call(t, bridge, in)
+	if result.IsError || out.ExitCode != 3 || out.Output != "ok" || out.Job != "" || out.Running {
+		t.Fatalf("foreground result changed: %+v", out)
+	}
+	if !strings.Contains(out.Warning, "still running") || !strings.Contains(out.Warning, "command_job") || strings.Contains(out.Warning, "finished") {
+		t.Error("missing process warning or exposed command text")
+	}
+	// An unrelated completed command must not report the first command's child.
+	normal, completed := call(t, bridge, commandInput{Shell: in.Shell, Command: "exit 0"})
+	if completed.IsError || normal.Warning != "" {
+		t.Error("completed command reported another command's process")
+	}
+	until := time.Now().Add(8 * time.Second)
+	for {
+		data, _ := os.ReadFile(filepath.Join(dir, "finished"))
+		if strings.TrimSpace(string(data)) == "done" {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("the command's background process did not finish on its own")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}

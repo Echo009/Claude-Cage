@@ -159,6 +159,15 @@ sys.exit(subprocess.call([str(compiler), *arguments]))
     } else {
         Write-Warning 'Skipping the MSYS2 compiler environment check: run on Windows with CAGE_MSYS2_ROOT set.'
     }
+    # Issue #1714: the SDK host may run even though Windows rejects csc.exe.
+    $cet = Get-CSharpCompilerPreflightError 'C:\SDK path\csc.exe' (-2146233082) "Fatal error.`nYour Windows doesn't fully support CET."
+    if ($cet -notlike '*csc.exe -version*Windows updates*support CET*') {
+        throw 'The CET failure must include the failing launcher, Windows update guidance and original error.'
+    }
+    $other = Get-CSharpCompilerPreflightError 'csc.exe' 1 'Missing runtime'
+    if ($other -notlike '*exit code 1*Missing runtime*' -or $other -like '*Windows updates*') {
+        throw 'Other compiler failures must preserve the original error without CET advice.'
+    }
     # Issue #1525: the selected Node must copy licenses under a non-ASCII path before QEMU.
     $crash = Get-NodeCopyPreflightError 'C:\node\node.exe' 'v24.14.0' (-1073740791) 'D:\源码\licenses'
     if ($crash -notlike '*v24.14.0*0xC0000409*fs.cpSync*Node.js 24*' -or (Get-NodeCopyPreflightError 'node' 'v24.23.0' 0 'x')) {

@@ -159,6 +159,18 @@ func TestDeletedStorageDirectoryCanBeReplaced(t *testing.T) {
 		if err := json.Unmarshal(r.Body.Bytes(), &status); err != nil {
 			t.Fatalf("decode status: %v (%s)", err, r.Body.String())
 		}
+		// #1649: the transfer folder in environment_directory is not the
+		// missing VM storage. Report the latter only while it is unavailable.
+		raw, err := AgentCall(t.Context(), s.configPath, "status", nil)
+		var agent struct {
+			Directory string `json:"storage_missing_directory"`
+		}
+		if err != nil || json.Unmarshal(raw, &agent) != nil {
+			t.Fatalf("read agent status: %v", err)
+		}
+		if status.Missing && agent.Directory != moved.Directory || !status.Missing && agent.Directory != "" {
+			t.Fatalf("missing=%t, agent reports storage %q, old location %q", status.Missing, agent.Directory, moved.Directory)
+		}
 		return status.Missing
 	}
 	s.cacheDeletedStorage()

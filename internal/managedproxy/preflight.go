@@ -123,17 +123,17 @@ func reserveMixedUDP(tcp net.Listener) (int, func(), error) {
 }
 
 // StartPreflight starts an isolated Mihomo instance for s's route with
-// candidate DNS resolvers, a fresh loopback port, and one-time credentials.
+// candidate DNS resolvers and NIC, a fresh loopback port, and one-time credentials.
 // The active profile's proxy configuration, control socket, and running core
 // are never modified.
-func StartPreflight(ctx context.Context, profile string, s Store) (*PreflightProxy, error) {
+func StartPreflight(ctx context.Context, profile string, s Store, selected string) (*PreflightProxy, error) {
 	if _, err := s.Route(); err != nil {
 		return nil, err
 	}
 	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" && runtime.GOOS != "linux" {
 		return nil, errors.New("内置代理不支持当前系统")
 	}
-	iface, err := preflightPhysicalInterface(ctx)
+	iface, err := ChooseEgressInterface(ctx, selected, preflightPhysicalInterface)
 	if err != nil {
 		return nil, err
 	}
@@ -204,21 +204,9 @@ func StartPreflight(ctx context.Context, profile string, s Store) (*PreflightPro
 		return nil, err
 	}
 
-	valCtx, valCancel := context.WithTimeout(ctx, 15*time.Second)
-	valCmd := exec.CommandContext(valCtx, core, "-t", "-d", workDir, "-f", configPath)
-	host.HideCommandWindow(valCmd)
-	valCmd.Env = coreEnvironment(workDir)
-	valOut := diagnostics.New(profile).Stream("proxy-validation", "error")
-	valCmd.Stdout, valCmd.Stderr = valOut, valOut
-	valErr := valCmd.Run()
-	valCancel()
-	_ = valOut.Close()
-	if valErr != nil {
+	if err := validateCoreConfig(ctx, profile, core, workDir, configPath); err != nil {
 		cleanupFiles()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("随附的 Mihomo 核心未通过配置校验，请核对节点协议和参数；可在设置的“日志与诊断”中导出诊断包查看校验记录；原配置已保留")
+		return nil, err
 	}
 
 	_ = os.Remove(sockPath)

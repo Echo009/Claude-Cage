@@ -100,6 +100,10 @@ func testGraphicsSetup(t *testing.T, backend string, packages []string) {
 		t.Fatalf("%s setup block not rendered: %s", backend, rendered)
 	}
 
+	apt, err := os.ReadFile("../cage/guest-apt.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
 	hostTools := []string{"cat", "env", "find", "grep", "sh", "sleep", "test"}
 	hostPaths := make(map[string]string, len(hostTools))
 	for _, name := range hostTools {
@@ -222,7 +226,7 @@ for arg in "$@"; do
 done
 printf '%s:%s\n' "$action" "$*" >> "$FIXTURE/requests"
 case " $* " in
-  *' -o DPkg::Lock::Timeout=60 '*) ;;
+  *' -o DPkg::Lock::Timeout='[0-3]' '*) ;;
   *) exit 94;;
 esac
 case "$action" in
@@ -273,7 +277,7 @@ esac`,
 				}
 			}
 
-			script := setup
+			script := "cage_apt_lock_wait=3\n" + string(apt) + "\n" + setup
 			script = strings.ReplaceAll(script, "/usr/bin/Xtigervnc", `"$FIXTURE/bin/Xtigervnc"`)
 			script = strings.ReplaceAll(script, "/dev/dri/renderD128", "/dev/null")
 			script = strings.ReplaceAll(script, "/dev/dri/renderD*", `"$FIXTURE"/renderD*`)

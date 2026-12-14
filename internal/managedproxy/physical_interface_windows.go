@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"runtime"
 	"time"
 	"unsafe"
@@ -146,4 +147,21 @@ func selectWindowsPhysicalInterface(adapters map[uint32]windowsPhysicalAdapter, 
 	}
 	name, _ := bestUplink(candidates)
 	return name
+}
+
+// Manual selection is limited to hardware. The automatic Hyper-V fallback
+// remains subject to its original MAC and default-route checks.
+func physicalNames(ctx context.Context, ifaces []net.Interface) (map[string]bool, error) {
+	names := make(map[string]bool)
+	for _, iface := range ifaces {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		row := windows.MibIfRow2{InterfaceIndex: uint32(iface.Index)}
+		if windows.GetIfEntry2Ex(windows.MibIfEntryNormalWithoutStatistics, &row) == nil &&
+			row.InterfaceAndOperStatusFlags&windowsHardwareInterface != 0 {
+			names[iface.Name] = true
+		}
+	}
+	return names, nil
 }

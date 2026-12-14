@@ -1,5 +1,28 @@
 using Cage.Windows;
 
+if (args is ["--install-update"])
+{
+    Environment.ExitCode = await UpdateInstaller.Run();
+    return;
+}
+
+// Exercise the process and JSON boundary, including output that must never be displayed.
+if (args is ["desktop", "--json", var fixture])
+{
+    Console.Error.WriteLine("private stderr");
+    if (fixture == "failed") { Console.WriteLine("private stdout"); Environment.Exit(23); }
+    if (fixture == "empty") Environment.Exit(17);
+    if (fixture == "invalid") Console.WriteLine("private stdout");
+    if (fixture == "ready") Console.WriteLine("""{"status":"ready","url":"http://localhost:6060/#test"}""");
+    if (fixture == "spoof") { Console.WriteLine("""{"message":"private stdout"}"""); Environment.Exit(11); }
+    if (fixture == "structured")
+    {
+        Console.WriteLine("""{"status":"error","message":"Keep this message"}""");
+        Environment.Exit(7);
+    }
+    return;
+}
+
 if (args is ["smoke-wait", var smokeRelease])
 {
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -30,12 +53,38 @@ if (args is ["prepare-update", "--json", "--stop"])
     return;
 }
 
+if (InstallerExit.RegistrationIncomplete is 0 or 2
+    || !InstallerExit.RegistrationSwitch.StartsWith('/')
+    || InstallerExit.RegistrationSwitch.Contains(' '))
+    throw new Exception("registration exit contract is invalid");
+foreach (var (kind, expected) in new[] { ("failed", "exit=23"), ("empty", "exit=17"), ("spoof", "exit=11"),
+    ("invalid", "stdout=invalid-json"), ("blank", "stdout=empty") })
+{
+    try { await Backend.JsonAt(Environment.ProcessPath!, ["desktop", "--json", kind]); }
+    catch (Backend.DesktopFailure error) when (error.Message == expected) { continue; }
+    throw new Exception("Missing startup error for " + kind);
+}
+var structured = await Backend.JsonAt(Environment.ProcessPath!, ["desktop", "--json", "structured"]);
+if (structured.Exit != 7 || structured.Data.Text("message") != "Keep this message")
+    throw new Exception("Structured startup error lost");
+var ready = await Backend.JsonAt(Environment.ProcessPath!, ["desktop", "--json", "ready"]);
+if (ready.Exit != 0 || ready.Data.Text("url") != "http://localhost:6060/#test")
+    throw new Exception("Valid desktop entry lost");
+try
+{
+    await Backend.JsonAt(Path.Combine(AppContext.BaseDirectory, "private-路径", "missing.exe"), ["desktop", "--json"]);
+    throw new Exception("Missing backend unexpectedly started");
+}
+catch (Backend.DesktopFailure error) when (error.Message.StartsWith("launch=") && int.TryParse(error.Message[7..], out _)) { }
+Console.WriteLine("Desktop startup: process exits, malformed output, launch failures, structured errors and ready entry passed.");
 await AppUpdaterTests.Run();
 await CliUpdateTests.Run();
+InstallerDiagnosticTests.Run();
 if (args is ["--updater-tests"]) return;
 if (args is ["--app-updater-only"]) return;
 
 #if WINDOWS
+WebMessageReplyTests.Run();
 NativeInputTests.Run();
 TrayMenuTests.Run();
 await SingleInstanceTests.Run();
@@ -51,6 +100,40 @@ using (var preview = new System.Drawing.Bitmap(2, 2))
     if (SharedClipboard.RichText(data) != "A\tB\r\n1\t2") throw new Exception("Spreadsheet preview took priority over cells without RTF");
     data.SetData(DataFormats.UnicodeText, false, "");
     if (SharedClipboard.RichText(data) != "") throw new Exception("Empty formatted cell fell back to its preview");
+    if (!SharedClipboard.IsHostEcho(data, "")) throw new Exception("Empty echo replaced an empty formatted cell");
+}
+{
+    var cells = new DataObject();
+    cells.SetData("Biff12", false, new MemoryStream());
+    cells.SetText("A\tB\r\n1\t2");
+    if (!SharedClipboard.IsHostEcho(cells, "A\tB\n1\t2")) throw new Exception("LF echo replaced the host spreadsheet cells");
+    if (SharedClipboard.IsHostEcho(cells, "new guest text")) throw new Exception("New guest text could not replace spreadsheet cells");
+}
+{
+    // Figma: CF_HTML plus UnicodeText. An echo of that text must keep the layers.
+    var figma = new DataObject();
+    figma.SetData(DataFormats.Html, false, "Version:0.9\r\nStartHTML:0\r\n<html><body><!--StartFragment--><span data-metadata=\"figma\">Layer</span><!--EndFragment--></body></html>");
+    figma.SetText("Title\r\nBody");
+    if (SharedClipboard.RichText(figma) != null) throw new Exception("HTML changed the read-side rich-text rule");
+    if (!SharedClipboard.IsHostEcho(figma, "Title\r\nBody")) throw new Exception("Same-text echo replaced host HTML");
+    if (!SharedClipboard.IsHostEcho(figma, "Title\nBody")) throw new Exception("LF echo replaced host HTML");
+    if (SharedClipboard.IsHostEcho(figma, "Other text")) throw new Exception("New guest text could not replace host HTML");
+    var htmlOnly = new DataObject();
+    htmlOnly.SetData(DataFormats.Html, false, "<b>x</b>");
+    if (SharedClipboard.IsHostEcho(htmlOnly, "")) throw new Exception("Empty guest text could not clear HTML without text");
+    var plain = new DataObject();
+    plain.SetText("Title");
+    if (SharedClipboard.PreservedText(plain) != null) throw new Exception("Plain text was treated as native host data");
+}
+using (var picture = new System.Drawing.Bitmap(2, 2))
+{
+    // Browsers copy an image as PNG/DIB, HTML and its URL; the image keeps priority.
+    var browser = new DataObject();
+    browser.SetImage(picture);
+    browser.SetData("PNG", false, new MemoryStream([0x89, 0x50, 0x4E, 0x47]));
+    browser.SetData(DataFormats.Html, false, "<img src=\"https://example.com/image.png\">");
+    browser.SetText("https://example.com/image.png");
+    if (SharedClipboard.RichText(browser) != null) throw new Exception("Browser image with HTML and a URL lost its image priority");
 }
 #endif
 
@@ -188,6 +271,61 @@ try
         if (broken) File.WriteAllText(Path.Combine(resources, "broken-backend"), "cannot start");
     }
     InstallFixture(backup, false); InstallFixture(candidate, true);
+    // A damaged installation must fail before READY without stopping the running app.
+    Directory.CreateDirectory(AppUpdater.Root);
+    var lastResult = Path.Combine(AppUpdater.Root, "last-result.json");
+    var missingMarker = new InstallPlan("unused", "unused", "99.0.0", "unused", candidate, 1, 2, Guid.NewGuid().ToString());
+    using var preparation = new AppUpdater(_ => {}, () => {}, () => {});
+    void CheckPreparationError(string? response, string expected)
+    {
+        try { preparation.RequireReady(response); }
+        catch (IOException error) when (error.Message.Contains(expected) && !error.Message.Contains(candidate)) { return; }
+        throw new Exception("update continued without READY");
+    }
+    preparation.RequireReady("READY");
+    CheckPreparationError("BUSY", "另一个配置");
+    CheckPreparationError(candidate, "准备失败");
+    foreach (var report in new[] { false, true })
+    {
+        var plan = System.Text.Json.JsonSerializer.SerializeToNode(missingMarker)!;
+        if (report) plan["ReportPreparationFailure"] = true;
+        else plan.AsObject().Remove("ReportPreparationFailure");
+        var start = Backend.StartInfo(Environment.ProcessPath!, "--install-update");
+        start.RedirectStandardInput = true;
+        using var helper = System.Diagnostics.Process.Start(start)!;
+        await helper.StandardInput.WriteLineAsync(plan.ToJsonString());
+        helper.StandardInput.Close();
+        await helper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        var response = await helper.StandardOutput.ReadLineAsync();
+        Check(helper.ExitCode == 1, "broken installation reached commit");
+        CheckPreparationError(response, report ? "完整安装包" : "准备失败");
+        Check(File.Exists(lastResult) == !report, "preparation failure was lost or reported twice");
+        File.Delete(lastResult);
+    }
+    if (OperatingSystem.IsWindows())
+    {
+        // The test apphost needs its DLLs beside the copied helper. The released
+        // single-file build does not. Force deletion to fail after preparation fails.
+        foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory))
+            File.Copy(file, Path.Combine(AppUpdater.Root, Path.GetFileName(file)));
+        string? held = null;
+        using var retry = new AppUpdater(_ => {}, () => throw new Exception("unexpected quit"), () => {
+            held = Directory.EnumerateFiles(AppUpdater.Root, "helper-*.exe").Single();
+            File.SetAttributes(held, FileAttributes.ReadOnly);
+        });
+        var plan = missingMarker with { Publisher = Authenticode.OfficialPublisherKey, UnsignedSource = true };
+        typeof(AppUpdater).GetField("prepared", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(retry, plan);
+        try
+        {
+            using var confirm = new MemoryStream("INSTALL\n"u8.ToArray());
+            Check(await retry.RunCLI(confirm, Stream.Null, new(null)) == 1 && held != null, "expected helper preparation failure");
+            Check(retry.Handle("install")["phase"] as string == "ready", "helper cleanup blocked retry");
+        }
+        finally
+        {
+            if (held != null && File.Exists(held)) File.SetAttributes(held, FileAttributes.Normal);
+        }
+    }
     var snapshotSource = Path.Combine(integration, "snapshot source");
     var snapshotTarget = Path.Combine(integration, "snapshot target");
     Directory.CreateDirectory(Path.Combine(snapshotSource, "my-project"));

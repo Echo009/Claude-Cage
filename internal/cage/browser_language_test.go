@@ -19,7 +19,7 @@ func TestBrowserLanguagePackageMigration(t *testing.T) {
 	if end < 0 {
 		t.Fatal("unterminated migration")
 	}
-	script := "set -euo pipefail\n" + guestStart[start:start+end+4] + "\nprintf continued\n"
+	script := "set -euo pipefail\n" + guestTools + "\n" + guestStart[start:start+end+4] + "\nprintf continued\n"
 	script = strings.ReplaceAll(script, "/var/lib/apt/lists", `"$FIXTURE/lists"`)
 	for _, mode := range []string{"installed", "missing", "update-failure", "install-failure"} {
 		t.Run(mode, func(t *testing.T) {
@@ -45,6 +45,9 @@ set -eu
 [ "$DEBIAN_FRONTEND" = noninteractive ]
 [ "$APT_CONFIG" = "$FIXTURE/apt.conf" ]
 printf '%s\n' "$*" >> "$FIXTURE/requests"
+[ "$1" = -o ]
+case "$2" in DPkg::Lock::Timeout=*) ;; *) exit 92;; esac
+shift 2
 case "$1" in
  -o)
   [ "$#" = 5 ]

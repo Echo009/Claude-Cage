@@ -40,6 +40,8 @@ func (s *Server) browser(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusConflict
 		case errors.As(err, &inputError):
 			status = http.StatusBadRequest
+		case browserControlUnavailable(err):
+			status = http.StatusServiceUnavailable
 		}
 		http.Error(w, err.Error(), status)
 		return

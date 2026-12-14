@@ -5,7 +5,7 @@ const runFile = promisify(execFile);
 import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, constants } from "node:fs";
 import { open } from "node:fs/promises";
 import http from "node:http";
-import { auditBrowser } from "./browser-audit.mjs";
+import { auditBrowser, classifyAuditFailure, waitUntilTabOpenSettles } from "./browser-audit.mjs";
 import { saveHomepage } from "./browser-homepage.mjs";
 import { BrowserVault } from "./browser-vault.mjs";
 import { LoginBrowser, formatCDPDiagnostic, isClaudeSignIn } from "./browser-login.mjs";
@@ -958,7 +958,18 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.url === "/audit") {
-      if (typeof input.timezone !== "string" || input.timezone.length > 128) throw new Error("诊断时区无效");
+      if (typeof input?.timezone !== "string" || !input.timezone || input.timezone.length > 128)
+        throw new Error("诊断时区无效");
+      // Settings-only monitoring reads the profile. It does not need to run
+      // while a user tab is still being created; that race is what times the
+      // sample out and looks like a timezone failure.
+      if (input.network !== true) {
+        const stillOpening = await waitUntilTabOpenSettles(
+          () => openingTargets > 0,
+          (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        );
+        if (stillOpening) throw Object.assign(new Error("tab open"), { code: "browser_busy" });
+      }
       res.end(JSON.stringify(await auditBrowser(auditCDP, auditExclusions, input.network === true, input.timezone, input.device === true)));
       return;
     }
@@ -1150,6 +1161,14 @@ const server = http.createServer(async (req, res) => {
     if (req.url === "/homepage" && error.code === "ENOSPC") {
       res.writeHead(507);
       res.end(JSON.stringify({ code: "disk_full" }));
+      return;
+    }
+    // Readiness and body parsing can fail before the audit route is reached.
+    // Do not echo JSON parse errors: they may quote part of the request.
+    const failure = classifyAuditFailure(error);
+    if (req.url === "/audit" || (req.url === "/health" && !ready) || failure.code === "cdp_timeout") {
+      res.writeHead(failure.status);
+      res.end(JSON.stringify({ error: failure.error, stage: failure.stage, code: failure.code }));
       return;
     }
     res.writeHead(400);

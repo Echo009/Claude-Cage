@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	pathpkg "path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -107,7 +108,7 @@ func resolveDownloadDirFilePath(guest, envDir string) (string, bool, error) {
 	return "", false, nil
 }
 
-func safeDownloadOpenTarget(target string) (string, string, error) {
+func safeOpenTarget(target string) (string, string, error) {
 	info, err := os.Stat(target)
 	if err != nil || (!info.Mode().IsRegular() && !info.IsDir()) {
 		return "", "", errors.New("文件已移动、删除或无法访问")
@@ -115,8 +116,9 @@ func safeDownloadOpenTarget(target string) (string, string, error) {
 	if info.IsDir() {
 		return target, "open", nil
 	}
-	// Never let a guest-initiated open execute a downloaded file on the host;
-	// reveal it in the host file manager instead.
+	// Never let a guest-initiated open execute a regular file on the host.
+	// Reveal it in the host file manager instead; the user can then open it
+	// deliberately. This applies to downloads and shared project files alike.
 	return target, "reveal", nil
 }
 
@@ -147,7 +149,34 @@ func (s *Server) resolveDesktopDownloadOpen(downloadID, guest string, directory 
 	if !matched {
 		return "", "", errors.New("文件已移动、删除或无法访问")
 	}
-	return safeDownloadOpenTarget(target)
+	return safeOpenTarget(target)
+}
+
+// resolveGuestOpenAction decides the host action from the guest's open claim.
+// Kept separate from the HTTP handler so the project branch is testable with
+// the real download and project resolution logic.
+func (s *Server) resolveGuestOpenAction(guest, action, downloadID string, directory bool, projects []string) (string, string, error) {
+	if action != "open" && action != "reveal" {
+		return "", "", errors.New("文件打开操作无效")
+	}
+	if downloadID != "" {
+		return s.resolveDesktopDownloadOpen(downloadID, guest, directory)
+	}
+	if resolved, matched, err := resolveDownloadDirFilePath(guest, s.environmentDir()); matched {
+		if err != nil {
+			return "", "", err
+		}
+		return safeOpenTarget(resolved)
+	}
+	target, err := resolveProjectFilePath(guest, projects)
+	if err != nil {
+		return "", "", err
+	}
+	// The guest may request action=open, but a project directory is
+	// guest-writable: any regular file in it could be a script placed there
+	// by the agent. Only directories may be opened; regular files are
+	// revealed for the host user to open deliberately.
+	return safeOpenTarget(target)
 }
 
 func (s *Server) desktopFileOpenAction(w http.ResponseWriter, r *http.Request) {
@@ -187,20 +216,13 @@ func (s *Server) desktopFileOpenAction(w http.ResponseWriter, r *http.Request) {
 	var target string
 	if message, _ := result["error"].(string); message != "" {
 		err = errors.New(message)
-	} else if action != "open" && action != "reveal" {
-		err = errors.New("文件打开操作无效")
-	} else if downloadID != "" {
-		target, action, err = s.resolveDesktopDownloadOpen(downloadID, guest, directory)
-	} else if resolved, matched, resolveErr := resolveDownloadDirFilePath(guest, s.environmentDir()); matched {
-		target, err = resolved, resolveErr
-		if err == nil {
-			target, action, err = safeDownloadOpenTarget(target)
-		}
 	} else {
 		var projects []string
-		projects, err = s.projectPaths()
+		if downloadID == "" {
+			projects, err = s.projectPaths()
+		}
 		if err == nil {
-			target, err = resolveProjectFilePath(guest, projects)
+			target, action, err = s.resolveGuestOpenAction(guest, action, downloadID, directory, projects)
 		}
 	}
 	if err != nil {
@@ -304,15 +326,41 @@ func hostOpenCommand(ctx context.Context, platform, path string, directory bool)
 	}
 }
 
-func openHostFile(path, action string) error {
-	info, err := os.Stat(path)
+// hostOpenAction revalidates the target at the point of use. The controller
+// decided the action earlier, but a shared project directory is guest-writable:
+// the path can become a symlink or a script between that decision and here.
+func hostOpenAction(path, action, platform string) (string, error) {
+	info, err := os.Lstat(path)
 	if err != nil || (!info.Mode().IsRegular() && !info.IsDir()) {
-		return errors.New("文件已移动、删除或无法访问")
+		return "", errors.New("文件已移动、删除或无法访问")
+	}
+	if action == "reveal" {
+		return "reveal", nil
+	}
+	// Only a real directory may be opened, never a symlink or a regular file.
+	// os.Stat would follow the symlink and could launch a script substituted
+	// after safeOpenTarget classified the path as a directory.
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return "", errors.New("只能打开 Cage 项目中的文件夹")
+	}
+	// On macOS a directory with an extension is a bundle (for example .app).
+	// /usr/bin/open would launch its Contents/MacOS executable; files copied
+	// through the guest share have no quarantine attribute to stop it.
+	if platform == "darwin" && filepath.Ext(path) != "" {
+		return "reveal", nil
+	}
+	return "open", nil
+}
+
+func openHostFile(path, action string) error {
+	effective, err := hostOpenAction(path, action, runtime.GOOS)
+	if err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if action == "reveal" {
+	if effective == "reveal" {
 		return revealHostFile(ctx, path)
 	}
-	return launchHostFile(ctx, path, info.IsDir())
+	return launchHostFile(ctx, path, true)
 }

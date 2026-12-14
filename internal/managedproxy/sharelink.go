@@ -382,7 +382,7 @@ var errShadowrocketParam = errors.New("Shadowrocket 分享链接含有暂不支�
 // may change how the node connects.
 var shadowrocketParams = map[string]bool{
 	"remarks": true, "obfs": true, "obfsParam": true, "path": true, "tls": true, "peer": true,
-	"allowInsecure": true, "alpn": true, "fp": true, "udp": true, "tfo": true, "mux": true, "xtls": true,
+	"allowInsecure": true, "alpn": true, "fp": true, "fingerprint": true, "udp": true, "tfo": true, "mux": true, "xtls": true,
 }
 
 // shadowrocketLink is the scheme://Base64(method:id@server:port)?params form
@@ -467,6 +467,13 @@ func (l *shadowrocketLink) apply(allowHTTP bool) error {
 		return errShadowrocketParam
 	}
 	p, q := l.p, l.q
+	fp := strings.TrimSpace(q.Get("fp"))
+	if alias := strings.TrimSpace(q.Get("fingerprint")); alias != "" {
+		if fp != "" && fp != alias {
+			return errors.New("节点字段 fp/fingerprint 存在重复写法，请仅保留一种")
+		}
+		fp = alias
+	}
 	// xtls=2 is Shadowrocket's XTLS Vision; its other XTLS modes have no
 	// Mihomo equivalent. pbk and sid are accepted for VLESS alone.
 	switch q.Get("xtls") {
@@ -491,7 +498,7 @@ func (l *shadowrocketLink) apply(allowHTTP bool) error {
 		if alpn := commaList(q.Get("alpn")); len(alpn) > 0 {
 			p["alpn"] = alpn
 		}
-		setString(p, "client-fingerprint", q.Get("fp"))
+		setString(p, "client-fingerprint", fp)
 		if q.Has("pbk") || q.Has("sid") {
 			if err := applyReality(p, q.Get("pbk"), q.Get("sid")); err != nil {
 				return err

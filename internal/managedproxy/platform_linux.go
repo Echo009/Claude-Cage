@@ -180,7 +180,7 @@ func stopLinuxCore(profile string) error {
 }
 
 func startLinuxCore(ctx context.Context, profile string, s Store) error {
-	name, err := PhysicalInterface(ctx)
+	name, err := EgressInterface(ctx, profile)
 	if err != nil {
 		return err
 	}
@@ -249,29 +249,18 @@ func startLinuxCore(ctx context.Context, profile string, s Store) error {
 		}
 		close(exited)
 	}()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	timeout := time.NewTimer(15 * time.Second)
-	defer timeout.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			_ = stopLinuxCore(profile)
-			return ctx.Err()
-		case <-exited:
-			_ = stopLinuxCore(profile)
-			return errors.New("代理核心启动失败，请查看私有代理日志")
-		case <-timeout.C:
-			_ = stopLinuxCore(profile)
-			return errors.New("代理核心启动超时，请查看私有代理日志")
-		case <-ticker.C:
-			if Running(ctx, profile, s) {
-				if err := host.ProtectFile(Socket(profile)); err != nil {
-					_ = stopLinuxCore(profile)
-					return err
-				}
-				return nil
-			}
+	if err := waitForCoreReady(ctx, exited, coreReadyTimeout, func() error {
+		if Running(ctx, profile, s) {
+			return nil
 		}
+		return errCoreNotReady
+	}); err != nil {
+		_ = stopLinuxCore(profile)
+		return err
 	}
+	if err := host.ProtectFile(Socket(profile)); err != nil {
+		_ = stopLinuxCore(profile)
+		return err
+	}
+	return nil
 }

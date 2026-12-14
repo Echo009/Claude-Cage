@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -37,6 +38,61 @@ func TestPackageInstallFailureClassification(t *testing.T) {
 				t.Fatalf("unredacted address: %v", err)
 			}
 		})
+	}
+}
+
+// Issue #1448: only a package-manager lock held by another live process is recoverable by
+// waiting. Interrupted or broken package state and missing permissions keep the
+// plain, non-retryable failure.
+func TestPackageInstallFailureLockBusyIsRecoverable(t *testing.T) {
+	const services = "APT_FAILED exit=100 command=apt-get install -y --no-install-recommends tigervnc-standalone-server xdg-utils\n"
+	const update = "APT_FAILED exit=100 command=apt-get update\n"
+	const replay = "APT_FAILED exit=2 command=dpkg --configure -a\n"
+	for _, tc := range []struct {
+		name, log, reason string
+		busy              bool
+	}{
+		{"lists-lock", "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 812 (apt-get)\nN: Be aware that removing the lock file is not a solution and may break your system.\nE: Unable to lock directory /var/lib/apt/lists/\n" + update, aptLockBusyReason, true},
+		{"lists-permission", "E: Could not open lock file /var/lib/apt/lists/lock - open (13: Permission denied)\nE: Unable to lock directory /var/lib/apt/lists/\n" + update, "没有取得软件包管理所需的系统权限", false},
+		{"frontend-lock", "Waiting for cache lock: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 812 (unattended-upgr)\nE: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 812 (unattended-upgr)\nN: Be aware that removing the lock file is not a solution and may break your system.\nE: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), is another process using it?\n" + services, aptLockBusyReason, true},
+		{"old-wait-then-missing", "Waiting for cache lock: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 812\nE: Unable to locate package fixture\n" + services, "软件源中找不到", false},
+		{"legacy-lock", "E: Could not get lock /var/lib/dpkg/lock-frontend - open (11: Resource temporarily unavailable)\n" + services, aptLockBusyReason, true},
+		{"dpkg-replay-lock", "dpkg: error: dpkg frontend lock was locked by another process with pid 812\nNote: removing the lock file is always wrong, can damage the locked area\n" + replay, aptLockBusyReason, true},
+		{"dpkg-named-holder", "dpkg: error: dpkg frontend lock was locked by /usr/bin/python3.13 process with pid 2\n" + replay, aptLockBusyReason, true},
+		{"permission", "E: Could not open lock file /var/lib/dpkg/lock-frontend - open (13: Permission denied)\nE: Unable to acquire the dpkg frontend lock (/var/lib/dpkg/lock-frontend), are you root?\n" + services, "没有取得软件包管理所需的系统权限", false},
+		{"interrupted", "E: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.\n" + services, "上次中断的软件安装未能自动补完", false},
+		{"broken", "The following packages have unmet dependencies:\n openbox : Depends: libobt2v5 but it is not going to be installed\nE: Unable to correct problems, you have held broken packages.\n" + services, "没有可识别的原因", false},
+		{"replay-fails", "dpkg: error processing package openbox (--configure):\n installed openbox package post-installation script subprocess returned error exit status 1\n" + replay, "没有可识别的原因", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := packageInstallFailure("配置桌面服务", errors.New("exit status 1"), tc.log)
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Fatalf("reason %q missing: %v", tc.reason, err)
+			}
+			var recovery *jobRecoveryError
+			busy := errors.As(err, &recovery) && recovery.Recovery == PackageManagerBusyRecovery
+			if busy != tc.busy {
+				t.Fatalf("busy = %t, want %t: %v", busy, tc.busy, err)
+			}
+			if tc.busy && (!strings.Contains(err.Error(), "package.lock.busy") || !strings.Contains(err.Error(), "不会删除锁文件")) {
+				t.Fatalf("busy failure lacks code or safe next step: %v", err)
+			}
+		})
+	}
+}
+
+func TestPackageManagerBusyReachesJobRecovery(t *testing.T) {
+	var manager jobManager
+	defer manager.close()
+	log := "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 812 (apt-get)\nAPT_FAILED exit=100 command=apt-get install -y xdg-utils\n"
+	if _, err := manager.submit(&sync.Mutex{}, "start", 0, nil, nil, func() error {
+		return packageInstallFailure("配置桌面服务", errors.New("exit status 100"), log)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job := awaitJobIdle(t, &manager)
+	if job.Recovery != PackageManagerBusyRecovery || !strings.Contains(job.Error, aptLockBusyReason) {
+		t.Fatalf("job = %+v", job)
 	}
 }
 

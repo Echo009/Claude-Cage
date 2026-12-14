@@ -101,14 +101,31 @@ Get-Content .\third_party\lima\pkg\cidata\cloud-config.yaml -TotalCount 1
 
 最后一条命令应输出 `#cloud-config`。若输出 `cidata.TEMPLATE.d/user-data`，说明 Git 将链接检出为只含目标路径的文本文件。用 Windows 自带的 `tar.exe` 解压 GitHub 的 **Code → Download ZIP** 也可能因无法创建链接而报错，即使其他文件已解压，源码仍不完整。遇到这两种情况时，确认链接权限后，在新的目录按上述命令重新克隆。
 
-把 MSYS2 安装到简短、只含 ASCII 且无空格的本地路径，例如 `C:\msys64`。打开 **MSYS2 UCRT64**，运行 `pacman -Syu` 更新。国内网络下若默认镜像 `mirror.msys2.org` 频繁返回 503 或超时，可将 `/etc/pacman.d/mirrorlist.*` 切换至国内镜像站（如 USTC 或 TUNA），并注意 `pacman.conf` 中各 MinGW 仓库共用 `mirrorlist.mingw`（含 `$repo` 变量）。若更新时终端关闭，重新打开 UCRT64 再运行一次。若 `pacman` 长时间没有进度，日志反复出现 `gpg: waiting for lock` 或 `starting migration from earlier GnuPG versions`，可能是 gpg-agent 无法建立本机套接字（目前见于部分 Windows 11 预览版本）。结束 MSYS2 中残留的 `gpg`、`gpg-agent`、`dirmngr` 和 `pacman` 进程，删除 `/etc/pacman.d/gnupg/` 下的 `.#lk*`、`*.lock` 和 `S.gpg-agent*` 后重试；仍然卡住时先排查 Windows 更新或安全软件对 AF_UNIX 套接字的影响，不建议关闭软件包签名校验。更新完成后安装下列依赖，包清单与 CI 一致。[Windows CI 工具配置](../.github/actions/windows-toolchain/action.yml)
+把 MSYS2 安装到简短、只含 ASCII 且无空格的本地路径，例如 `C:\msys64`。打开 **MSYS2 UCRT64**，运行 `pacman -Syu` 更新。若更新时终端关闭，重新打开 UCRT64 再运行一次。
+
+更新或安装依赖时，若 `pacman` 反复报告 `SSL routines::unexpected eof while reading`，说明 TLS 连接提前中断。使用 TUN 或代理时也可能遇到这种情况，仅凭这条报错无法判断原因。若默认镜像 `mirror.msys2.org` 持续出现这类错误、HTTP 503 或超时，可按以下步骤切换镜像。
+
+1. 备份 `/etc/pacman.d/mirrorlist.msys` 和 `/etc/pacman.d/mirrorlist.mingw`。前者用于 MSYS，后者供 UCRT64 等 MinGW 仓库共用。
+2. 分别将可用镜像站（如 USTC 或 TUNA）对应的 HTTPS `Server` 行移到列表首位。列表中没有该站点时，按镜像站的 MSYS2 使用说明添加相应条目。保留各自原有的路径和变量，包括 `mirrorlist.mingw` 中的 `$repo`。保持 TLS 证书和软件包签名校验开启。
+3. 在 UCRT64 里重新运行 `pacman -Syu`，更新成功后再执行下方的依赖安装命令。如果仍然失败，检查代理到镜像站的连接。需要恢复时用备份还原两份列表。
+
+若 `pacman` 长时间没有进度，日志反复出现 `gpg: waiting for lock` 或 `starting migration from earlier GnuPG versions`，可能是 gpg-agent 无法建立本机套接字（目前见于部分 Windows 11 预览版本）。结束 MSYS2 中残留的 `gpg`、`gpg-agent`、`dirmngr` 和 `pacman` 进程，删除 `/etc/pacman.d/gnupg/` 下的 `.#lk*`、`*.lock` 和 `S.gpg-agent*` 后重试；仍然卡住时先排查 Windows 更新或安全软件对 AF_UNIX 套接字的影响，不建议关闭软件包签名校验。
+
+较早的 MSYS2 安装包（含官方 base 包）早于 `gcc-libs` 拆分为 `libgcc` 与 `cc-libs`，`pacman -Syu` 可能提示 `mingw-w64-ucrt-x86_64-libgcc` 与 `mingw-w64-ucrt-x86_64-gcc-libs` 冲突后失败，随后安装依赖时报无法满足 `mingw-w64-ucrt-x86_64-cc-libs`。下面的命令会跳过依赖检查并允许降级，仅适用于刚解压的独立构建环境。已有开发环境请保留原目录，在新的空目录中准备 MSYS2。确认使用的是新环境后，移除冲突包并完成升级。
+
+```bash
+pacman -Rdd mingw-w64-ucrt-x86_64-gcc-libs
+pacman -Suu
+```
+
+更新完成后安装下列依赖，包清单与 CI 一致。[Windows CI 工具配置](../.github/actions/windows-toolchain/action.yml)
 
 ```bash
 pacman -S --needed make patch diffutils git tar gzip findutils curl \
   mingw-w64-ucrt-x86_64-{gcc,glib2,pixman,libslirp,dtc,ninja,python,pkgconf}
 ```
 
-仓库中的 Lima 模板包含 Git 符号链接。Windows 上的 Git 未启用 `core.symlinks`，或当前账户不能创建符号链接时，这些条目会检出为只含目标路径的文本文件，例如 `third_party/lima/pkg/cidata/cloud-config.yaml` 只有一行 `cidata.TEMPLATE.d/user-data`。构建开始时会逐项核对，条目未还原时在编译 QEMU 之前停止。可以启用 Windows 开发者模式后用 `git clone -c core.symlinks=true` 重新克隆；受管电脑无法启用时，在仓库根目录运行 `.\scripts\link-windows.ps1`，脚本以普通用户权限用硬链接还原这些条目，目录条目使用目录联接。还原后 `git status` 会把这些文件列为已修改。拉取或切换分支时若 Git 提示它们有本地修改，先运行 `.\scripts\link-windows.ps1 -Undo`，完成后再运行一次 `.\scripts\link-windows.ps1`。链接目标更新后硬链接不会跟随，构建检查会提示重新运行脚本。还原和撤销时，若普通文件含有本地编辑或旧模板内容，脚本会先在 Git 目录的 `cage-link-backups` 下保留副本，并打印备份路径。已有符号链接或目录联接指向其他位置时，脚本会停下并显示路径；手动移开该链接后可再运行同一命令。
+仓库中的 Lima 模板包含 Git 符号链接。Windows 上的 Git 未启用 `core.symlinks`，或当前账户不能创建符号链接时，这些条目会检出为只含目标路径的文本文件，例如 `third_party/lima/pkg/cidata/cloud-config.yaml` 只有一行 `cidata.TEMPLATE.d/user-data`。构建开始时会逐项核对，条目未还原时在编译 QEMU 之前停止。可以启用 Windows 开发者模式后用 `git clone -c core.symlinks=true` 重新克隆；受管电脑无法启用时，在仓库根目录运行 `.\scripts\link-windows.ps1`，脚本以普通用户权限创建文件硬链接和目录联接。exFAT、FAT32 等分区不支持硬链接，脚本会复制文件，并在构建前核对内容。目录联接仍需支持它的文件系统，构建自检也仍需把 `RUNNER_TEMP` 指向 NTFS 分区。还原后 `git status` 会把这些文件列为已修改。拉取或切换分支时若 Git 提示它们有本地修改，先运行 `.\scripts\link-windows.ps1 -Undo`，完成后再运行一次 `.\scripts\link-windows.ps1`。链接目标被 Git 替换后，旧硬链接和副本不会跟随更新，构建检查会提示重新运行脚本。还原和撤销时，若普通文件含有本地编辑或旧模板内容，脚本会先在 Git 目录的 `cage-link-backups` 下保留副本，并打印备份路径。已有符号链接或目录联接指向其他位置时，脚本会停下并显示路径；手动移开该链接后可再运行同一命令。
 回到普通用户的 PowerShell 7，从仓库根目录构建。按实际安装位置设置 `CAGE_MSYS2_ROOT`。
 
 ```powershell
@@ -152,6 +169,7 @@ Start-ScheduledTask CageBuildOnce   # 完成后 Unregister-ScheduledTask CageBui
 
 源码构建常见主机环境问题排查：
 
+- **`Your Windows doesn't fully support CET`**。部分补丁较旧的 Windows 10 22H2 可以运行 `dotnet --version`，但无法启动 SDK 的原生 C# 编译器或打包后的 `Cage.exe`。构建脚本会在编译 QEMU 之前运行所选 SDK 的 `Roslyn\bincore\csc.exe -version`。遇到此错误时，先安装可用的 Windows 更新，重启后重试构建。[#1714](https://github.com/Lee-xeo/Claude-Cage/issues/1714)
 - **Go 编译进程（`compile.exe`）停在 0% CPU 且无报错挂起**：通常是第三方企业/高校同步盘（如 AnyShare 文件监控服务）或安全软件向子进程注入了 Hook DLL。可在 PowerShell 运行 `(Get-Process compile).Modules` 查看加载的非系统 DLL，并将 `go.exe`、`compile.exe`、`link.exe`、`vet.exe`、`asm.exe`、`cgo.exe`（以及运行期使用的 `cage.exe`、`Cage.exe`、`mihomo.exe`、`qemu-system-x86_64.exe`、`qemu-img.exe`、`ssh.exe`）加入其排除列表，或构建期间暂停该服务。
 - **低完整性（Low Mandatory Level / Low IL）检出目录导致 `verify-vm-assets` 报 `mkdir %TEMP%\cage-vm-assets-*: Access is denied`**：部分自动化 Agent 沙箱创建的目录带有 `Low Mandatory Level` 标签，从该目录启动的可执行文件继承低完整性级别，无法写入中等完整性的 `%TEMP%`。`build-windows.ps1` 会在开始前调用 `icacls` 与 `whoami /groups` 预检并提示。遇到此情况请将仓库复制到不带低完整性标签的普通本地目录（如 `C:\src\Claude-Cage`）再构建；若仅因默认 `%TEMP%` 对构建子进程不可写，也可在构建前设置 `$env:CAGE_TEMP`（或 `TEMP`/`TMP`）指向可写临时目录。
 
@@ -172,4 +190,8 @@ $env:Path = "$(Join-Path $tools 'nsis-3.13');$env:Path"
 
 静默安装可同时传入 `/DESKTOPSHORTCUT=0|1` 和 `/STARTMENUSHORTCUT=0|1`。若指定安装目录，`/D=` 必须是最后一项，只出现一次。目录要用绝对盘符和反斜杠，路径中有空格也无需加引号。未提供快捷方式参数的静默更新沿用上次选择。
 
-`/DIAGNOSTICS=` 后面跟一个可写的 JSON 路径时，安装器记下当前阶段、结果和 `helperExit`。`/S` 或 `/UPDATE` 没有这个参数时，同一条记录写到临时目录的 `Cage-setup-diagnostics.json`。解包应用时阶段仍是 `unpacking_application`，`helperExit` 为 `unpack_files`；写出 `Uninstall.exe` 时阶段是 `writing_uninstaller`，`helperExit` 为 `write_uninstaller`。安装器进程在进入自己的脚本之前就退出时，这个文件不会出现。
+`/DIAGNOSTICS=` 后面跟一个可写的 JSON 路径时，安装器记下当前阶段、结果和 `helperExit`。`/S` 或 `/UPDATE` 没有这个参数时，同一条记录写到临时目录的 `Cage-setup-diagnostics.json`。解包应用时阶段仍是 `unpacking_application`，`helperExit` 为 `unpack_files`；写出 `Uninstall.exe` 时阶段是 `writing_uninstaller`，`helperExit` 为 `write_uninstaller`。注册卸载项和用户 PATH 时，安装器回读 `InstallLocation`，并单独查看终端注册 helper 的退出码。回读与安装目录不一致，快捷方式登记值没有写上，或该退出码不是 0 时，阶段停在 `registering_installation`，`status` 为 `failed`。`helperExit` 为 `install_location`、`shortcut_preferences`、`terminal_path:<退出码>` 中实际失败的项，多项以 `/` 连接。首次安装以退出码 2 结束。已经安装的旧版更新助手只接受退出码 0，所以单独的 `/UPDATE` 在注册失败时仍退出 0，诊断保持 `failed`，程序文件留在安装目录。新助手会额外带上 `installer-exit-codes.nsh` 里的 `CAGE_UPDATE_REGISTRATION_SWITCH`；安装器这时才用 `CAGE_EXIT_REGISTRATION_INCOMPLETE`（退出码 3）。自动更新看到 3 就保留新版本，不把这次注册失败当成整次安装失败。两种情况下都可以从安装目录启动，或在普通用户会话中重新注册。安装器进程在进入自己的脚本之前就退出时，这个文件不会出现。
+
+若安装在 `creating_staging_directory` 阶段失败，请查看 `helperExit`。例如 `cannot_create_staging_directory/gettempfilename:5` 表示创建临时文件时被拒绝访问。`deletefile` 表示删除临时文件失败，`createdirectory` 表示创建暂存目录失败，末尾数字是 Windows 错误码。错误码 5 不能单独确定原因。请检查安装位置的父目录是否允许当前用户创建和删除文件、创建目录，并查看安全软件在失败时刻的拦截记录。即使其他程序能正常写入，安装器也可能受单独的策略限制。
+
+安装或卸载前，安装器会以独占方式打开 `Cage.exe`、`resources\cage.exe`、`resources\mihomo.exe` 和 `resources\runtime\qemu\qemu-system-x86_64.exe` 来确认它们未被使用。阶段 `checking_destination`、更新中的 `rechecking_running_application` 或卸载的 `checking_stopped_processes` 中，任一文件仍被打开时，`helperExit` 为 `application_file_in_use`，记录会多一个 `busyFile` 字段，值为该文件相对安装目录的路径，例如 `{"phase":"checking_destination","status":"failed","helperExit":"application_file_in_use","busyFile":"resources\\runtime\\qemu\\qemu-system-x86_64.exe"}`。其他记录仍只有前三个字段。安装器无法可靠判断是哪个进程打开了文件，因此不会记录或结束任何进程。Cage 的环境已停止时，请关闭仍在使用该文件的程序（例如另开的 QEMU、杀毒软件扫描或调试工具）再重试。自动更新失败时，更新结果也会给出这个文件。

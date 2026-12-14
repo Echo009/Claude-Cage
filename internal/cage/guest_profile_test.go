@@ -1,10 +1,12 @@
 package cage
 
 import (
-	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 )
 
 func TestConfiguredGuestScripts(t *testing.T) {
@@ -46,10 +48,23 @@ func TestVirGLProvisioningAndCustomHomes(t *testing.T) {
 		t.Fatal("initial browser account does not use the selected home")
 	}
 	for name, script := range map[string]string{"setup": c.SetupScript(), "start": c.StartScript()} {
-		dependencies := strings.Index(script, "apt-get install -y --no-install-recommends tigervnc")
-		dri := strings.Index(script, "# CAGE_VIRGL_SETUP")
-		if dependencies < 0 || dri <= dependencies {
-			t.Fatalf("%s checks DRI3 before installing TigerVNC", name)
+		beforeDRI, _, found := strings.Cut(script, "# CAGE_VIRGL_SETUP")
+		if !found {
+			t.Fatalf("%s is missing the DRI3 check", name)
+		}
+		// Match the desktop services installation by its package and action.
+		// A declaration of the package list or a diagnostic is not an install.
+		installed := false
+		for line := range strings.SplitSeq(beforeDRI, "\n") {
+			args := strings.Fields(line)
+			if len(args) > 0 && (args[0] == "cage_apt_get" || args[0] == "apt-get" || (args[0] == "sudo" && slices.Contains(args, "apt-get"))) &&
+				slices.Contains(args, "install") && slices.Contains(args, "tigervnc-standalone-server") {
+				installed = true
+				break
+			}
+		}
+		if !installed {
+			t.Fatalf("%s has no TigerVNC installation before the DRI3 check", name)
 		}
 		for _, want := range []string{"/home/projects", "/home/browsing", "--use-angle=gl", "/usr/bin/Xtigervnc :77 -rendernode /dev/dri/renderD128"} {
 			if !strings.Contains(script, want) {
@@ -89,6 +104,10 @@ func TestVenusProvisioningGrantsBrowserRenderAccess(t *testing.T) {
 		t.Fatal("setup must create the browser account before configuring its GPU")
 	}
 	for name, script := range map[string]string{"setup": setup, "start": c.StartScript()} {
+		helper := strings.Index(script, "cage_apt_get() {")
+		if helper < 0 || helper >= strings.Index(script, "# CAGE_VENUS_SETUP") || strings.Count(script, "cage_apt_get() {") != 1 {
+			t.Fatalf("%s must define the shared APT helper once before configuring Venus", name)
+		}
 		for _, want := range []string{`usermod -a -G "$cage_render_group" web`, `"--use-angle=vulkan"`} {
 			if !strings.Contains(script, want) {
 				t.Fatalf("%s misses %q", name, want)

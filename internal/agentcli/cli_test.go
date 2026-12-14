@@ -245,3 +245,35 @@ func TestAgentDoctorAndCallPointAtRunnableCommands(t *testing.T) {
 		t.Fatalf("capabilities do not explain call names: %v", capabilities["data"])
 	}
 }
+
+func TestLocalFileErrorsBeforeAgentRequest(t *testing.T) {
+	dir := t.TempDir()
+	private := filepath.Join(dir, "private-value")
+	if err := os.WriteFile(private, []byte("preserve"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"call", "status", "--input", private + "-missing"}, "not found"},
+		{[]string{"call", "status", "--input", dir}, "directory"},
+		{[]string{"request", "POST", "/api/status", "--input", private + "-missing"}, "not found"},
+		{[]string{"request", "POST", "/api/status", "--input", dir}, "directory"},
+		{[]string{"request", "GET", "/api/status", "--output", filepath.Join(private, "response")}, "not a directory"},
+		{[]string{"diagnostics", "--output", filepath.Join(private+"-missing", "out.zip")}, "not found"},
+		{[]string{"diagnostics", "--output", private}, "preserved"},
+	} {
+		var buf bytes.Buffer
+		code := Main(append(tc.args, "--config", filepath.Join(dir, "config.json")), strings.NewReader(""), &buf)
+		var reply agentReply
+		if err := json.Unmarshal(buf.Bytes(), &reply); err != nil || code != 2 || reply.Error == nil ||
+			reply.Profile != filepath.Join(dir, "config.json") || reply.Error.Code != "invalid_input" || !strings.Contains(reply.Error.Message, tc.want) ||
+			strings.Contains(reply.Error.Message, dir) || strings.Contains(buf.String(), "private-value") {
+			t.Errorf("%v returned %d %s", tc.args, code, buf.String())
+		}
+	}
+	if b, err := os.ReadFile(private); err != nil || string(b) != "preserve" {
+		t.Fatal("existing file was changed")
+	}
+}

@@ -29,6 +29,8 @@ Intel 运行时在固定的 `qemu-11.1.3.tar.xz` 上应用 `patches/qemu-intel-m
 
 构建脚本把归档摘要与各补丁的 SHA-256 写入 `_output/intel-runtime/source/qemu-11.1.3/.cage-qemu-patches`，并在配置时写入构建目录。补丁集变化时源码树整体重新解压并打补丁（从不在已打补丁的树上重复应用），构建目录与安装前缀一并丢弃后重新配置；CI 缓存键同时包含补丁目录。打包时核对两处标记与随附补丁一致，补丁复制到运行时 `licenses/sources/patches/qemu-intel-macos/` 并记入 `provenance.json`。
 
+PCRE2 只构建静态库（`--disable-shared`），`libpcre2-8.pc` 直接指向 `libpcre2-8.a`，静态链接进私有构建的 GLib 共享库，运行时中不带 `libpcre2` 动态库（#1673：旧缓存中的共享 PCRE2 导致 `qemu-img --version` 在 dyld 加载时缺少 `_pcre2_default_compile_context_8`）。`_output/intel-runtime/dependencies/.cage-pcre2` 记录 PCRE2 版本与配置；标记不符、缺少静态库或仍有 `libpcre2-*.dylib` 时，私有依赖前缀与 PCRE2、GLib、QEMU 的构建目录和安装前缀一并丢弃重建，已校验的下载与源码树照常复用。打包时拒绝收入 `libpcre2` 动态库或非私有构建的 GLib，核对改写后的每个非系统依赖都位于 `runtime/lib`，随后按启动器的方式（`runtime/bin` 置于 `PATH` 前端、不设置 `DYLD_*` 变量）在打包好的目录结构中运行随包 `qemu-img --version` 与 `qemu-system-x86_64 --version`，加载错误在构建时即失败。
+
 从安装包重建 Intel 运行时时，将 `Cage.app/Contents/Resources/intel-macos/licenses/sources/` 整个复制到可写目录。进入该目录后，将随包源码归档放入 `_output/intel-runtime/downloads/` 可复用已下载的文件。准备好上文列出的 Intel Mac 构建依赖后，运行 `bash scripts/build-intel-macos-runtime.sh "$PWD/rebuilt-runtime"`，输出目录须为尚不存在的路径。
 
 受控回归（不使用 Hypervisor.framework，不启动客体）：

@@ -283,7 +283,22 @@ func TestLocationDistinguishesTLSHandshakeEOF(t *testing.T) {
 	}
 	defer transport.CloseIdleConnections()
 	_, err = Lookup(context.Background(), &http.Client{Transport: transport, Timeout: 2 * time.Second}, net.ParseIP("8.8.8.8"))
-	if err == nil || !strings.Contains(err.Error(), "TLS 握手失败（EOF）") {
+	var lookup *LocationLookupError
+	if !errors.As(err, &lookup) || lookup.Code != LocationTLSFailed || !strings.Contains(err.Error(), "TLS 握手失败（EOF）") {
 		t.Fatalf("expected TLS handshake EOF classification, got %v", err)
+	}
+}
+
+func TestMixedLocationFailuresDoNotBlameOnlyRateLimit(t *testing.T) {
+	client := &http.Client{Transport: locationTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "ipwho.is" {
+			return nil, errors.New("private transport detail")
+		}
+		return &http.Response{StatusCode: 429, Body: http.NoBody}, nil
+	})}
+	_, err := Lookup(t.Context(), client, net.ParseIP("8.8.4.4"))
+	var failure *LocationLookupError
+	if !errors.As(err, &failure) || failure.Code != LocationUnavailable || !strings.Contains(err.Error(), "HTTP 429") || strings.Contains(err.Error(), "private transport detail") {
+		t.Fatalf("unexpected mixed diagnosis: %v", err)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -87,16 +88,24 @@ func isVirtualMACInterface(name string) bool {
 	return macVirtualInterface.MatchString(name)
 }
 
+func darwinHardwareNames(hardware string) map[string]bool {
+	names := map[string]bool{}
+	for _, line := range strings.Split(hardware, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "Device:" && !isVirtualMACInterface(fields[1]) {
+			names[fields[1]] = true
+		}
+	}
+	return names
+}
+
 func selectPhysicalInterface(route, hardware, nwi string, usable map[string]bool) (string, error) {
 	if strings.TrimSpace(nwi) == "" {
 		return "", errors.New("无法读取系统网络状态，请检查主机网络或重启 Cage 后重试")
 	}
 	candidates := map[string]*uplink{}
-	for _, line := range strings.Split(hardware, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) == 2 && fields[0] == "Device:" {
-			candidates[fields[1]] = &uplink{Name: fields[1], Physical: !isVirtualMACInterface(fields[1]), IPv4: usable[fields[1]]}
-		}
+	for name := range darwinHardwareNames(hardware) {
+		candidates[name] = &uplink{Name: name, Physical: true, IPv4: usable[name]}
 	}
 	// scutil lists interfaces in network priority order. Only its reachable
 	// IPv4 section is relevant to the proxy's IPv4 infrastructure transport.
@@ -162,18 +171,15 @@ func BindInterface(data []byte, name string) ([]byte, error) {
 			if node, ok := item.(map[string]any); ok {
 				dialerProxy, _ := node["dialer-proxy"].(string)
 				if strings.TrimSpace(dialerProxy) == "" {
-					if server, _ := node["server"].(string); server != "" {
-						directServers = append(directServers, server)
-					}
+					directServers = append(directServers, nodeServers(node)...)
 				}
 			}
 		}
 		prefetchNodeHosts(directServers, name, dnsConfig, &resolver, true)
 		for _, item := range nodes {
 			if node, ok := item.(map[string]any); ok {
-				server, _ := node["server"].(string)
 				dialerProxy, _ := node["dialer-proxy"].(string)
-				if routed, _ := resolveNodeInterface(server, dialerProxy, name, dnsConfig, &resolver, true); routed != "" {
+				if routed, _ := resolveNodeServersInterface(nodeServers(node), dialerProxy, name, dnsConfig, &resolver, true); routed != "" {
 					node["interface-name"] = routed
 				} else if _, bound := node["interface-name"]; bound {
 					node["interface-name"] = name
@@ -187,13 +193,28 @@ func BindInterface(data []byte, name string) ([]byte, error) {
 
 // Address checks also protect old runtime files. A malformed per-node route
 // makes BindingMatches fail, but must not hide a retired local server.
-type routeField struct {
-	value   string
-	invalid bool
+type runtimeProxyBinding struct {
+	top, dialer, iface string
+	servers            []string
+	invalid            bool
 }
 
-func (f *routeField) UnmarshalYAML(node *yaml.Node) error {
-	f.invalid = node.Decode(&f.value) != nil
+func (p *runtimeProxyBinding) UnmarshalYAML(node *yaml.Node) error {
+	var config map[string]any
+	if err := node.Decode(&config); err != nil {
+		return err
+	}
+	p.top, _ = config["server"].(string)
+	p.servers = nodeServers(config)
+	var ok bool
+	if v := config["dialer-proxy"]; v != nil {
+		p.dialer, ok = v.(string)
+		p.invalid = !ok
+	}
+	if v := config["interface-name"]; v != nil {
+		p.iface, ok = v.(string)
+		p.invalid = p.invalid || !ok
+	}
 	return nil
 }
 
@@ -205,11 +226,29 @@ type runtimeBindings struct {
 		ProxyServerNameserver       []string            `yaml:"proxy-server-nameserver"`
 		ProxyServerNameserverPolicy map[string][]string `yaml:"proxy-server-nameserver-policy"`
 	} `yaml:"dns"`
-	Proxies []struct {
-		Server      string     `yaml:"server"`
-		DialerProxy routeField `yaml:"dialer-proxy"`
-		Interface   routeField `yaml:"interface-name"`
-	} `yaml:"proxies"`
+	Proxies []runtimeProxyBinding `yaml:"proxies"`
+}
+
+func resolveNodeServersInterface(servers []string, dialerProxy, physical string, dnsConfig nodeDNSConfig, resolver **nodeInterfaceResolver, retryFailed bool) (string, bool) {
+	// Only override the physical NIC when all endpoints agree. One
+	// private peer must never move a public peer onto a virtual interface.
+	var chosen string
+	inconclusive := false
+	for _, server := range servers {
+		routed, unknown := resolveNodeInterface(server, dialerProxy, physical, dnsConfig, resolver, retryFailed)
+		if unknown {
+			inconclusive = true
+			continue
+		}
+		if routed == "" || (chosen != "" && chosen != routed) {
+			return "", false
+		}
+		chosen = routed
+	}
+	if inconclusive {
+		return "", true
+	}
+	return chosen, false
 }
 
 // A service monitors one active runtime. Keep only the routing fields of
@@ -231,7 +270,7 @@ func BoundInterface(path string) (string, error) {
 	}
 	local := newLocalServers()
 	for _, proxy := range config.Proxies {
-		if local.contains(proxy.Server) {
+		if local.containsNode(proxy.top, proxy.servers) {
 			return "", ErrLocalProxyNode
 		}
 	}
@@ -252,11 +291,11 @@ func BindingMatches(path, physical string) bool {
 	local := newLocalServers()
 	directServers := make([]string, 0, len(config.Proxies))
 	for _, proxy := range config.Proxies {
-		if proxy.DialerProxy.invalid || proxy.Interface.invalid || local.contains(proxy.Server) {
+		if proxy.invalid || local.containsNode(proxy.top, proxy.servers) {
 			return false
 		}
-		if strings.TrimSpace(proxy.DialerProxy.value) == "" {
-			directServers = append(directServers, proxy.Server)
+		if strings.TrimSpace(proxy.dialer) == "" {
+			directServers = append(directServers, proxy.servers...)
 		}
 	}
 	var resolver *nodeInterfaceResolver
@@ -268,8 +307,8 @@ func BindingMatches(path, physical string) bool {
 	)
 	prefetchNodeHosts(directServers, physical, dnsConfig, &resolver, false)
 	for _, proxy := range config.Proxies {
-		want, inconclusive := resolveNodeInterface(proxy.Server, proxy.DialerProxy.value, physical, dnsConfig, &resolver, false)
-		have := proxy.Interface.value
+		want, inconclusive := resolveNodeServersInterface(proxy.servers, proxy.dialer, physical, dnsConfig, &resolver, false)
+		have := proxy.iface
 		if have == physical {
 			have = ""
 		}
@@ -291,6 +330,8 @@ func BindingMatches(path, physical string) bool {
 // InterfaceAvailable reports whether the named host interface currently exists,
 // is up and running (carrier active), is not loopback, and holds at least one
 // routable IPv4 address. It uses in-process OS calls only (no subprocesses).
+// The name match is exact; manual egress selection resolves the host's own
+// spelling before anything is bound.
 func InterfaceAvailable(name string) bool {
 	if name == "" {
 		return false
@@ -300,20 +341,9 @@ func InterfaceAvailable(name string) bool {
 		return false
 	}
 	for _, iface := range interfaces {
-		if iface.Name != name || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagRunning == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
+		if iface.Name == name {
+			return classifyHostNIC(iface) == egressNICOK
 		}
-		addresses, err := netInterfaceAddrs(iface)
-		if err != nil {
-			return false
-		}
-		for _, address := range addresses {
-			ip, _, err := net.ParseCIDR(address.String())
-			if err == nil && ip.To4() != nil && !ip.IsLinkLocalUnicast() && !ip.IsLoopback() && !ip.IsUnspecified() {
-				return true
-			}
-		}
-		return false
 	}
 	return false
 }
@@ -333,10 +363,13 @@ func (e *StaleInterfaceError) Error() string {
 	return "代理核心当前绑定的出口网卡或节点路由接口已变化；请重启代理核心以重新绑定"
 }
 
-// CheckInterfaceBinding verifies that the runtime config at configPath still
-// matches the host's current physical uplink and per-node host routes.
-func CheckInterfaceBinding(ctx context.Context, configPath string) error {
-	return checkInterfaceBindingWith(ctx, configPath, PhysicalInterface, BindingMatches)
+// CheckInterfaceBinding verifies that the runtime config for profile still
+// matches the host's current egress NIC and per-node host routes.
+func CheckInterfaceBinding(ctx context.Context, profile string) error {
+	configPath := filepath.Join(Dir(profile), "config.yaml")
+	return checkInterfaceBindingWith(ctx, configPath, func(ctx context.Context) (string, error) {
+		return EgressInterface(ctx, profile)
+	}, BindingMatches)
 }
 
 func checkInterfaceBindingWith(

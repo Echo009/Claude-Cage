@@ -2,8 +2,8 @@
 # applications. No hardware modules are loaded, and the PulseAudio protocol is
 # Unix-socket only.
 if ! command -v pulseaudio >/dev/null || ! command -v parec >/dev/null; then
-  sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get -o DPkg::Lock::Timeout=60 update </dev/null
-  sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends pulseaudio pulseaudio-utils </dev/null
+  cage_apt_get update
+  cage_apt_get install -y --no-install-recommends pulseaudio pulseaudio-utils
 fi
 # The PulseAudio package's own group for clients of a shared server.
 getent group pulse-access >/dev/null || sudo groupadd --system pulse-access

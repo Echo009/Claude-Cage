@@ -115,8 +115,8 @@ func documentedDialFailureCodes(t *testing.T) []string {
 		rest = rest[:next]
 	}
 	found := regexp.MustCompile("(?m)^\\| `(node\\.[a-z0-9.-]+)` \\|").FindAllStringSubmatch(rest, -1)
-	if len(found) != 18 {
-		t.Fatalf("docs/guide/network.md lists %d dial-failure codes, want 18", len(found))
+	if len(found) != 21 {
+		t.Fatalf("docs/guide/network.md lists %d dial-failure codes, want 21", len(found))
 	}
 	codes := make([]string, len(found))
 	for i, match := range found {
@@ -208,6 +208,20 @@ func TestStreamConsumerKeepsStoredRecordsRedacted(t *testing.T) {
 	assertProxyFailureRedacted(t, events[0].Message)
 }
 
+func TestWindowsPathsOnOneLine(t *testing.T) {
+	for _, input := range []string{
+		`open C:\Users\First Name\one,logfile=D:\Users\Second Name\two: access is denied`,
+		`open C:\\Users\\First\\one -drive file=D:\\Users\\Second\\two E:/Private/Third/report: access is denied`,
+		`open [home path]:\Users\Second Name\two: access is denied`,
+		`open C:\Users\First Name\one: access is denied`,
+	} {
+		got := Redact(input)
+		if got != "open [home path]: access is denied" || Redact(got) != got {
+			t.Errorf("unexpected redaction: %q", got)
+		}
+	}
+}
+
 func TestExportRedactsLegacyProxyMessages(t *testing.T) {
 	store := New(t.TempDir())
 	// A fixed clock keeps the legacy timestamp within the retention window and
@@ -224,7 +238,7 @@ func TestExportRedactsLegacyProxyMessages(t *testing.T) {
 	}
 	var legacy bytes.Buffer
 	for _, source := range []string{"proxy", "proxy-validation"} {
-		message := strings.Replace(proxyFailure, "192.0.2.8", "[ip]", 1)
+		message := strings.Replace(proxyFailure, "192.0.2.8", "[ip]", 1) + ` [home path]:\Users\PreviousUser\tmp`
 		if err := json.NewEncoder(&legacy).Encode(Event{Time: legacyTime, Level: "warn", Source: source, Message: message}); err != nil {
 			t.Fatal(err)
 		}
@@ -254,6 +268,9 @@ func TestExportRedactsLegacyProxyMessages(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertProxyFailureRedacted(t, string(data))
+		if bytes.Contains(data, []byte("PreviousUser")) {
+			t.Fatal("export included a partially masked legacy user path")
+		}
 		checked++
 	}
 	if checked != 2 {
@@ -273,7 +290,7 @@ func TestGuestRunnerRedactsProxyAddresses(t *testing.T) {
 	if err := os.WriteFile(script, []byte(GuestRunner()), 0600); err != nil {
 		t.Fatal(err)
 	}
-	input := setupHint + "\nLANG=C.UTF-8 LC_ALL=C.UTF-8.example\n" + proxyFailure + "\n[::ffff:192.0.2.8]:443 fe80::1%en0 0123456789abcdef01234567 token=private-token" +
+	input := `file=C:\Users\First\disk,logfile=D:\Users\Second\log` + "\n" + setupHint + "\nLANG=C.UTF-8 LC_ALL=C.UTF-8.example\n" + proxyFailure + "\n[::ffff:192.0.2.8]:443 fe80::1%en0 0123456789abcdef01234567 token=private-token" +
 		"\nError: socket path `/Users/alice/deep folder/state/ssh.sock.1234` is too long: >= UNIX_PATH_MAX=104" +
 		"\n外网保持关闭。（代码 node.handshake.timeout） api.example.com\n（代码 node.example.com）"
 	cmd := exec.Command("uv", "run", "--no-project", "python", script, "/bin/sh", "-c", `printf '%s\n' "$1"`, "sh", input)

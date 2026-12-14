@@ -273,7 +273,11 @@ export default class RFB extends EventTargetMixin {
         // before this point, since this can throw an exception
         try {
             const DisplayClass = options.cageBrowserDisplay ? CageBrowserDisplay : CageDisplay;
-            this._display = new DisplayClass(this._canvas);
+            this._display = new DisplayClass(this._canvas, () => {
+                if (this._rfbConnectionState === 'connected') {
+                    this.dispatchEvent(new CustomEvent("firstframe"));
+                }
+            });
         } catch (exc) {
             Log.Error("Display exception: " + exc);
             throw exc;
@@ -331,6 +335,11 @@ export default class RFB extends EventTargetMixin {
             if (viewOnly) {
                 // ungrab() sends the releases for keys still down on the server.
                 this._keyboard.ungrab();
+                // Releases queued behind a pending transfer will be blocked
+                // in view-only mode. Release any held wire modifiers now.
+                for (const [code, sym] of this._cageModifiers || []) {
+                    this._cageSendKey(sym, code, false);
+                }
             } else {
                 this._keyboard.grab();
             }

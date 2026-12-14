@@ -138,6 +138,41 @@ func runAgent(args []string, stdin io.Reader, stdout io.Writer, clientOnly bool)
 		return finish(nil, err)
 	}
 	reply.Profile = path
+	// Report only the flag and reason. Raw paths may contain credentials
+	// when a caller accidentally passes a JSON object instead of a file.
+	if *output != "" || command == "diagnostics" {
+		if !filepath.IsAbs(*output) {
+			return bad("--output requires an absolute new file path.")
+		}
+		parent, err := os.Stat(filepath.Dir(*output))
+		if err != nil {
+			return bad(localFileError("--output parent", err))
+		}
+		if !parent.IsDir() {
+			return bad("--output parent is not a directory.")
+		}
+		if _, err := os.Lstat(*output); err == nil {
+			return bad("Choose a new --output path; existing files are preserved.")
+		} else if !os.IsNotExist(err) {
+			return bad(localFileError("--output", err))
+		}
+	}
+	var reader io.Reader
+	if *input == "-" {
+		reader = stdin
+	} else if *input != "" {
+		f, err := os.Open(*input)
+		if err != nil {
+			return bad(localFileError("--input", err))
+		}
+		defer f.Close()
+		if info, err := f.Stat(); err != nil {
+			return bad(localFileError("--input", err))
+		} else if info.IsDir() {
+			return bad("--input is a directory. Choose a file.")
+		}
+		reader = f
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	switch command {
@@ -191,12 +226,6 @@ func runAgent(args []string, stdin io.Reader, stdout io.Writer, clientOnly bool)
 		}
 		return finish(agentDoctor(ctx, path, clientOnly), nil)
 	case "diagnostics":
-		if !filepath.IsAbs(*output) {
-			return bad("diagnostics requires --output with an absolute local ZIP path.")
-		}
-		if _, err := os.Lstat(*output); !os.IsNotExist(err) {
-			return bad("Choose a new output path; existing files are preserved.")
-		}
 		if *scope != "local" {
 			result, err := workbench.AgentRequest(ctx, path, workbench.AgentTarget{Scope: *scope, Connection: *connection}, "GET", "/api/diagnostics/export", nil, "", *output)
 			return finish(result, err)
@@ -216,28 +245,8 @@ func runAgent(args []string, stdin io.Reader, stdout io.Writer, clientOnly bool)
 		err := workbench.AgentSocket(ctx, path, workbench.AgentTarget{Scope: *scope, Connection: *connection}, operand, inputStream, stdout)
 		return finish(nil, err)
 	case "request":
-		var reader io.Reader
-		if *input != "" {
-			reader = stdin
-			if *input != "-" {
-				f, err := os.Open(*input)
-				if err != nil {
-					return finish(nil, err)
-				}
-				defer f.Close()
-				reader = f
-			}
-		}
 		if reader == nil && operand != "GET" && operand != "HEAD" {
 			reader = strings.NewReader("{}")
-		}
-		if *output != "" {
-			if !filepath.IsAbs(*output) {
-				return bad("output requires an absolute new file path")
-			}
-			if _, err := os.Lstat(*output); !os.IsNotExist(err) {
-				return bad("existing output files are preserved")
-			}
 		}
 		result, err := workbench.AgentRequest(ctx, path, workbench.AgentTarget{Scope: *scope, Connection: *connection}, operand, requestPath, reader, *contentType, *output)
 		var shape struct {
@@ -263,18 +272,9 @@ func runAgent(args []string, stdin io.Reader, stdout io.Writer, clientOnly bool)
 				return bad("Standard input has data, but call reads input only with --input - or --input FILE. Repeat the call with --input -.")
 			}
 			if *input != "" {
-				reader := stdin
-				if *input != "-" {
-					f, e := os.Open(*input)
-					if e != nil {
-						return finish(nil, e)
-					}
-					defer f.Close()
-					reader = f
-				}
 				body, err = io.ReadAll(io.LimitReader(reader, (12<<20)+4))
 				if err != nil {
-					return finish(nil, err)
+					return bad(localFileError("--input", err))
 				}
 				// Windows PowerShell 5.1 writes a UTF-8 BOM by default (Set-Content -Encoding UTF8).
 				body = bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF})
@@ -334,7 +334,7 @@ func runAgent(args []string, stdin io.Reader, stdout io.Writer, clientOnly bool)
 			return finish(data, &workbench.AgentError{Code: "job_canceled", Message: message, NextAction: "status"})
 		}
 		if job.Error != "" {
-			return finish(data, &workbench.AgentError{Code: "job_failed", Message: job.Error, NextAction: "doctor"})
+			return finish(data, jobFailure(job))
 		}
 		return finish(data, nil)
 	default:
@@ -377,17 +377,48 @@ func agentWaitTarget(parent context.Context, path string, target workbench.Agent
 	}
 }
 
+// jobFailure maps a finished, failed job. Only a failure the controller
+// recorded as clearing by itself is retryable; everything else, including an
+// interrupted or broken package state and missing permissions, is not.
+func jobFailure(job workbench.Job) *workbench.AgentError {
+	if job.Recovery == workbench.PackageManagerBusyRecovery {
+		return &workbench.AgentError{
+			Code:       "package_manager_busy",
+			Message:    job.Error,
+			NextAction: jobRetryAction(job.Kind),
+			Retryable:  true,
+		}
+	}
+	return &workbench.AgentError{Code: "job_failed", Message: job.Error, NextAction: "doctor"}
+}
+
+// jobRetryAction names the operation that submits the same work again.
+func jobRetryAction(kind string) string {
+	switch kind {
+	case "start", "setup":
+		return "environment.start"
+	case "environment-update":
+		return "environment.update"
+	case "environment-tools":
+		return "environment.tools"
+	}
+	return "status"
+}
+
 // environmentCheck reads status. A ready environment whose gate is closed
 // refuses guest connections, so it is not reported as ready (#761).
 func environmentCheck(state json.RawMessage) (code, status, next string) {
 	var view struct {
-		Ready         bool          `json:"ready"`
-		Running       bool          `json:"vm_running"`
-		Update        bool          `json:"environment_update_required"`
-		Job           workbench.Job `json:"job"`
-		NetworkError  string        `json:"network_error"`
-		NetworkPaused bool          `json:"network_paused"`
-		NetworkOpen   *bool         `json:"network_open"`
+		Ready     bool          `json:"ready"`
+		Running   bool          `json:"vm_running"`
+		Update    bool          `json:"environment_update_required"`
+		Job       workbench.Job `json:"job"`
+		BaseBuild *struct {
+			Instance string `json:"instance"`
+		} `json:"untracked_base_build"`
+		NetworkError  string `json:"network_error"`
+		NetworkPaused bool   `json:"network_paused"`
+		NetworkOpen   *bool  `json:"network_open"`
 		Safety        struct {
 			Gate *struct {
 				Mode string `json:"mode"`
@@ -398,6 +429,10 @@ func environmentCheck(state json.RawMessage) (code, status, next string) {
 	switch {
 	case view.Job.Running:
 		return "job_running", "waiting", "job " + view.Job.ID
+	case view.BaseBuild != nil && view.BaseBuild.Instance == "base-building":
+		return "untracked_base_build", "blocked", "environment.stop"
+	case view.Job.Error != "" && view.Job.Recovery == workbench.PackageManagerBusyRecovery:
+		return "package_manager_busy", "blocked", jobRetryAction(view.Job.Kind)
 	case view.Job.Error != "":
 		return "job_failed", "blocked", "diagnostics"
 	case view.Update:
@@ -548,10 +583,12 @@ func agentDoctor(ctx context.Context, path string, clientOnly bool) map[string]a
 			if proxy, e := workbench.AgentCall(ctx, path, "proxy.status", nil); e == nil {
 				result["proxy"] = proxy
 				var view struct {
-					Active        bool  `json:"active"`
-					Running       bool  `json:"running"`
-					CoreAvailable *bool `json:"core_available"`
-					Sources       []any `json:"sources"`
+					Active        bool   `json:"active"`
+					Running       bool   `json:"running"`
+					State         string `json:"state"`
+					RouteError    string `json:"route_error"`
+					CoreAvailable *bool  `json:"core_available"`
+					Sources       []any  `json:"sources"`
 				}
 				_ = json.Unmarshal(proxy, &view)
 				if view.CoreAvailable != nil && !*view.CoreAvailable {
@@ -561,6 +598,9 @@ func agentDoctor(ctx context.Context, path string, clientOnly bool) map[string]a
 				switch {
 				case len(view.Sources) == 0:
 					add("proxy_missing", "blocked", "proxy.import")
+				case view.State == "unapplied" && view.RouteError == "":
+					// Reapply the saved route. Selecting just its exit drops the relay hops.
+					add("proxy_unapplied", "blocked", "proxy.restart")
 				case !view.Active:
 					add("proxy_unapplied", "blocked", "proxy.select")
 				case !view.Running:
@@ -581,4 +621,15 @@ func agentDoctor(ctx context.Context, path string, clientOnly bool) map[string]a
 	}
 	result["checks"] = checks
 	return result
+}
+
+func localFileError(option string, err error) string {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return option + " not found."
+	case errors.Is(err, os.ErrPermission):
+		return option + " permission denied."
+	default:
+		return option + " is invalid or inaccessible."
+	}
 }

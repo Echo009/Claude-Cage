@@ -558,6 +558,85 @@ test("Windows Claude Desktop keeps WebView focus across successive Pinyin compos
   } finally { f.controller.dispose(); }
 });
 
+test("Windows Claude Desktop keeps the IME anchor stable while composing", async () => {
+  const clock = fakeClock();
+  let caret = [240, 120, 0, 24];
+  const f = fixture(false, true, {
+    ...clock,
+    claudeDesktop: true,
+    surface: {
+      width: 800, height: 600,
+      getBoundingClientRect: () => ({ left: 10, top: 20, width: 800, height: 600 }),
+    },
+    caretRect: async () => ({ available: true, context: "a".repeat(32), rect: caret }),
+  });
+  const anchor = () => [f.target.style.left, f.target.style.top, f.target.style.height];
+  try {
+    f.win.chrome = { webview: {} };
+    f.rfb.focus();
+    await clock.advance(0);
+    assert.deepEqual(anchor(), ["250px", "140px", "24px"]);
+    assert.equal(f.target.style.width, "480px");
+    assert.equal(f.target.style.whiteSpace, "pre");
+
+    inputEvent(f, "compositionstart");
+    for (const [text, rect] of [["w", [249, 120, 0, 25]], ["wo", [259, 123, 0, 24]]]) {
+      caret = rect;
+      f.target.value = text;
+      inputEvent(f, "compositionupdate", { data: text });
+      inputEvent(f, "input", { data: text, inputType: "insertCompositionText", isComposing: true });
+      await clock.advance(caretPollFast);
+      assert.deepEqual(anchor(), ["250px", "140px", "24px"]);
+      assert.equal(f.target.style.width, "480px");
+    }
+
+    caret = [264, 120, 0, 24];
+    inputEvent(f, "compositionend", { data: "我" });
+    await clock.advance(caretPollFast);
+    assert.deepEqual(anchor(), ["274px", "140px", "24px"]);
+    assert.deepEqual(f.compositions.map(({ mode, text }) => [mode, text]), [
+      ["begin", undefined], ["update", "w"], ["update", "wo"], ["commit", "我"],
+    ]);
+  } finally { f.controller.dispose(); }
+});
+
+test("Win32 browser input combines a phrase without moving it to a new tab (#1552)", async () => {
+  const clock = fakeClock();
+  let owner;
+  const f = fixture(true, true, {
+    ...clock,
+    surface: {
+      width: 800, height: 600,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    },
+    native: async (name, value) => {
+      if (name === "remoteInput" && value.operation === "activate") owner = value.owner;
+      return true;
+    },
+  });
+  const send = text => f.win.dispatchEvent(new CustomEvent("cage-native-input", {
+    detail: { kind: "input", owner, text },
+  }));
+  try {
+    f.win.chrome = { webview: {} };
+    f.win.cageNativeIMEAvailable = true;
+    f.rfb.focus();
+    await clock.advance(0);
+    assert.ok(owner, "the browser must still use the native input control");
+    for (const char of "今天天气很好") send(char);
+    await clock.advance(8);
+    assert.deepEqual(f.texts, ["今天天气很好"]);
+    send("中文");
+    f.key("keydown", "Enter", "Enter");
+    assert.deepEqual(f.texts, ["今天天气很好", "中文"]);
+    send("旧标签");
+    f.setTabId("tab-2");
+    await clock.advance(8);
+    assert.deepEqual(f.texts, ["今天天气很好", "中文"]);
+    assert.ok(f.statuses.some(text => text.includes("输入位置已切换")));
+  } finally { f.controller.dispose(); }
+});
+
 test("Windows Claude Desktop sends a phrase delivered per ideograph as one insertion", async () => {
   const clock = fakeClock();
   const f = fixture(false, false, { ...clock, claudeDesktop: true });

@@ -1110,3 +1110,74 @@ for _path in _os.environ.get("FSYNC_DIRS", "").split(_os.pathsep):
             if _flushed == (_info.st_dev, _info.st_ino):
                 print("dir-fsync " + _path)
 `
+
+// #1490: npm retires an existing package to a deterministic sibling before
+// unpacking. A killed update can leave both directories and no executable.
+func TestClaudeReinstallAfterInterruptedNPMUpdate(t *testing.T) {
+	skipGuestScriptOnWindows(t)
+	if _, err := exec.LookPath("jq"); err != nil {
+		t.Skip("jq unavailable")
+	}
+	for _, scenario := range []string{"interrupted", "other-package", "other-error", "other-backup", "retry-failed"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			cmd := exec.Command("bash", "-c", ToolInstallPrelude()+`
+set -eu
+export PATH="$HOME/.local/bin:$PATH"
+scope="$HOME/.local/lib/node_modules/@anthropic-ai"
+retired="$scope/.claude-code-svH1UjLz"
+mkdir -p "$scope/claude-code" "$retired" "$scope/.claude-code-QqQQqQqQ" "$HOME/.local/bin"
+echo saved > "$retired/data"
+echo '{"name":"@anthropic-ai/claude-code"}' > "$retired/package.json"
+if [ "$SCENARIO" = other-backup ]; then echo '{"name":"unrelated"}' > "$retired/package.json"; fi
+echo untouched > "$scope/.claude-code-QqQQqQqQ/data"
+claude() { return 1; }
+dpkg() { echo arm64; }
+flock() { :; }
+cage_cache_claude() { :; }
+npm() {
+  case "$1" in
+    view) echo '"9.8.7"';;
+    prefix) echo "$HOME/.local";;
+    install)
+      echo attempt >> "$HOME/attempts"
+      if [ -e "$retired" ]; then
+        code=ENOTEMPTY
+        package=claude-code
+        if [ "$SCENARIO" = other-error ]; then code=EACCES; fi
+        if [ "$SCENARIO" = other-package ]; then package=other; fi
+        printf 'npm error code %s\nnpm error syscall rename\nnpm error path %s/%s\nnpm error dest %s\n' "$code" "$scope" "$package" "$retired" >&2
+        return 190
+      fi
+      if [ "$SCENARIO" = retry-failed ]; then return 41; fi
+      printf '#!/bin/sh\necho 9.8.7\n' > "$HOME/.local/bin/claude"
+      chmod +x "$HOME/.local/bin/claude";;
+    *) return 42;;
+  esac
+}
+cage_install_tool claude`)
+			cmd.Env = append(os.Environ(), "HOME="+dir, "SCENARIO="+scenario)
+			out, err := cmd.CombinedOutput()
+			wantStatus, wantAttempts := 190, 1
+			switch scenario {
+			case "interrupted":
+				wantStatus, wantAttempts = 0, 2
+			case "retry-failed":
+				wantStatus, wantAttempts = 41, 2
+			}
+			attempts, _ := os.ReadFile(filepath.Join(dir, "attempts"))
+			if cmd.ProcessState.ExitCode() != wantStatus || strings.Count(string(attempts), "attempt") != wantAttempts {
+				t.Fatalf("attempts %q, exit %v\n%s", attempts, err, out)
+			}
+			scope := filepath.Join(dir, ".local/lib/node_modules/@anthropic-ai")
+			if data, err := os.ReadFile(filepath.Join(scope, ".claude-code-QqQQqQqQ/data")); err != nil || string(data) != "untouched\n" {
+				t.Fatal("unrelated directory changed", err)
+			}
+			if wantStatus != 0 {
+				if data, err := os.ReadFile(filepath.Join(scope, ".claude-code-svH1UjLz/data")); err != nil || string(data) != "saved\n" {
+					t.Fatal("failed install lost old package", err)
+				}
+			}
+		})
+	}
+}

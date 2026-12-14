@@ -252,15 +252,17 @@ claude-desktop() { ` + appBody + `; }
 	}
 }
 
-// Fake systemctl: stopping a unit that was never installed exits 5, as
-// systemd does, and a loaded unit reports the state in SERVICE_STATE.
+// Fake systemctl: stopping a unit that systemd has not loaded exits 5, as
+// systemd does. "missing" has no unit file; "unloaded" has one on disk that
+// systemd never loaded (older environment images, #1577).
 func runStopDefaultDesktop(t *testing.T, state string) error {
 	t.Helper()
 	bin := t.TempDir()
 	for name, body := range map[string]string{
 		"sudo": "#!/bin/sh\nexec \"$@\"\n",
 		"systemctl": "#!/bin/sh\ncase \"$1:$SERVICE_STATE\" in\n" +
-			"stop:missing) echo 'Unit desktop-session.service not loaded.' >&2; exit 5 ;;\n" +
+			"stop:missing|stop:unloaded) echo 'Unit desktop-session.service not loaded.' >&2; exit 5 ;;\n" +
+			"show:missing|show:unloaded) echo not-found ;;\nshow:*) echo loaded ;;\n" +
 			"stop:stuck) exit 1 ;;\nstop:*) exit 0 ;;\n" +
 			"cat:missing) exit 1 ;;\ncat:*) exit 0 ;;\nesac\n",
 	} {
@@ -270,7 +272,7 @@ func runStopDefaultDesktop(t *testing.T, state string) error {
 	}
 	cmd := exec.Command("sh", "-c", "set -e\n"+stopDefaultDesktop+"\necho continued")
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "SERVICE_STATE="+state)
-	output, err := cmd.CombinedOutput()
+	output, err := cmd.Output()
 	if err == nil && strings.TrimSpace(string(output)) != "continued" {
 		t.Fatalf("state %s: output %q", state, output)
 	}
@@ -278,12 +280,54 @@ func runStopDefaultDesktop(t *testing.T, state string) error {
 }
 
 func TestDesktopUpdateContinuesWhenDesktopWasNeverOpened(t *testing.T) {
-	for _, state := range []string{"missing", "running"} {
+	for _, state := range []string{"missing", "unloaded", "running"} {
 		if err := runStopDefaultDesktop(t, state); err != nil {
 			t.Fatalf("state %s stopped the update: %v", state, err)
 		}
 	}
 	if err := runStopDefaultDesktop(t, "stuck"); err == nil {
 		t.Fatal("a Desktop that keeps running must still stop the update")
+	}
+}
+
+// #1480: exit 5 alone does not prove the service is absent. Never start
+// installing or move the user's profile after a failed query or stop.
+func TestDefaultDesktopStopFailureBlocksUpdateAndRestore(t *testing.T) {
+	for _, code := range []int{5, 23, 42} {
+		for _, action := range []string{"update", "restore"} {
+			t.Run(action+strconv.Itoa(code), func(t *testing.T) {
+				home, err := filepath.EvalSymlinks(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				profile := filepath.Join(home, ".config/Claude")
+				if err := os.MkdirAll(profile, 0700); err != nil {
+					t.Fatal(err)
+				}
+				const service = `sudo() { "$@"; }
+systemctl() {
+  case "$1" in
+    show|cat) if [ "$STATUS" = 42 ]; then return 42; fi; echo loaded ;;
+    stop) return "$STATUS" ;;
+  esac
+}
+`
+				cmd := exec.Command("sh", "-c", service+"set -e\n"+stopDefaultDesktop+"\ntouch \"$HOME/install\"")
+				if action == "restore" {
+					cmd = exec.Command("bash", "-c", service+linuxAccountDesktop, "--", "default", "default", "stop", "legacy", "restore-default")
+				}
+				cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "STATUS=" + strconv.Itoa(code)}
+				out, err := cmd.CombinedOutput()
+				if err == nil || cmd.ProcessState.ExitCode() != code {
+					t.Fatalf("want exit %d, got %v %s", code, err, out)
+				}
+				if _, err := os.Stat(profile); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(filepath.Join(home, "install")); !os.IsNotExist(err) {
+					t.Fatal("started installing")
+				}
+			})
+		}
 	}
 }

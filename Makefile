@@ -74,7 +74,7 @@ else
 endif
 
 cage-ui:
-	npm --prefix ui ci --no-audit --no-fund
+	npm --prefix ui ci --include=dev --no-audit --no-fund
 	npm run --prefix ui build
 
 .PHONY: cage cage-ui cage-core cage-windows package-windows cage-linux package-linux check-linux

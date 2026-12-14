@@ -82,13 +82,21 @@ internal static class UpdateInstaller
             throw new IOException("安装包产品身份或版本不匹配");
     }
 
+    // Only fixed status codes cross the pipe. File system errors can contain private paths.
+    internal const string InvalidInstallation = "INVALID_INSTALLATION";
+    internal const string InvalidPackage = "INVALID_PACKAGE";
+    internal const string ClientChanged = "CLIENT_CHANGED";
+    internal const string BackupFailed = "BACKUP_FAILED";
+
     public static async Task<int> Run(string? installerDiagnostics = null)
     {
         InstallPlan? plan = null;
+        string? preparationFailure = InvalidInstallation;
         string? backup = null;
         var installerStarted = false;
         var committed = false;
         var succeeded = false;
+        var registrationIncomplete = false;
         Process? launched = null;
         Mutex? transaction = null;
         try
@@ -125,16 +133,19 @@ internal static class UpdateInstaller
             }
             if (!UpdatePolicy.IsNewer(plan.Version, FileVersionInfo.GetVersionInfo(original).ProductVersion ?? ""))
                 throw new IOException("更新版本必须高于当前安装版本");
+            preparationFailure = InvalidPackage;
             VerifyArchive(plan.Archive, plan.Digest, plan.Version, targetPublisher);
             // Hold the verified file open without write/delete sharing until the
             // installer exits. Another process cannot swap it after verification.
             await using var archiveLock = new FileStream(plan.Archive, FileMode.Open, FileAccess.Read, FileShare.Read);
             VerifyArchive(plan.Archive, plan.Digest, plan.Version, targetPublisher);
+            preparationFailure = ClientChanged;
             using var parent = new UpdateProcess(plan.ParentPid, plan.ParentStartTicks).Pin(original);
             using var relay = plan.Clients?.Relay?.Pin(original);
             using var terminal = plan.Clients?.Terminal?.Pin(UpdateRecovery.BackendPath(plan.Target));
             // Different profiles can refer to one installed program. Keep its
             // snapshot, replacement and potential recovery in a single transaction.
+            preparationFailure = BackupFailed;
             transaction = new Mutex(false, TransactionMutex(plan.Target), out bool onlyInstaller);
             if (!onlyInstaller) { Console.WriteLine("BUSY"); await Console.Out.FlushAsync(); return 1; }
             backup = Path.Combine(AppUpdater.Root, "previous-" + plan.Confirmation);
@@ -151,6 +162,7 @@ internal static class UpdateInstaller
             {
                 Authenticode.SamePublisher(UpdateRecovery.BackendPath(backup), targetPublisher);
             }
+            preparationFailure = null;
             Console.WriteLine("READY"); await Console.Out.FlushAsync();
             if (await Console.In.ReadLineAsync(inputTimeout.Token) != "COMMIT") return 1;
             committed = true;
@@ -166,16 +178,23 @@ internal static class UpdateInstaller
             // NSIS requires /D= to be the final, unquoted argument; the executable
             // path is passed separately and no command shell is involved.
             var diagnosticOption = installerDiagnostics == null ? "" : $"/DIAGNOSTICS=\"{installerDiagnostics}\" ";
+            // A record older than this launch belongs to an earlier setup run.
+            var installerLaunched = DateTime.UtcNow;
             using (var installer = Process.Start(new ProcessStartInfo(plan.Archive) {
                 UseShellExecute = false, CreateNoWindow = true,
-                Arguments = "/S /UPDATE " + diagnosticOption + "/D=" + plan.Target,
+                Arguments = "/S /UPDATE " + InstallerExit.RegistrationSwitch + " " + diagnosticOption + "/D=" + plan.Target,
                 WorkingDirectory = Path.GetDirectoryName(plan.Archive),
             }) ?? throw new IOException("无法启动 Windows 安装器"))
             {
                 installerStarted = true;
                 try { await installer.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(10)); }
                 catch (TimeoutException) { if (!installer.HasExited) installer.Kill(true); await installer.WaitForExitAsync(); throw; }
-                if (installer.ExitCode != 0) throw new IOException($"Windows 安装程序未完成安装（退出码 {installer.ExitCode}）");
+                // installer-exit-codes.nsh: files are published, registration is not.
+                // Any other non-zero code, including 2, still rolls the update back.
+                registrationIncomplete = InstallerExit.PublishedWithIncompleteRegistration(installer.ExitCode);
+                if (installer.ExitCode != 0 && !registrationIncomplete)
+                    throw new IOException($"Windows 安装程序未完成安装（退出码 {installer.ExitCode}）" +
+                        InstallerFailureDetail(installerDiagnostics ?? Path.Combine(Path.GetTempPath(), "Cage-setup-diagnostics.json"), installerLaunched));
             }
             EnsureInstallationComplete(plan.Target);
             Authenticode.SamePublisher(original, targetPublisher);
@@ -205,7 +224,10 @@ internal static class UpdateInstaller
             }
             if (!ready) throw new IOException("新版工作台未能完成启动确认");
             succeeded = true;
-            Result(true, "Cage 已更新至 " + plan.Version);
+            var message = "Cage 已更新至 " + plan.Version;
+            if (registrationIncomplete)
+                message += "。卸载注册或用户 PATH 注册未完成，程序文件已保留。请从安装目录启动，或在普通用户会话中重新注册。";
+            Result(true, message);
             // The currently executing helper cannot delete itself on Windows.
             // Keep this small signed file; the next successful update may remove it.
             return 0;
@@ -213,6 +235,17 @@ internal static class UpdateInstaller
         catch (Exception error)
         {
             if (succeeded) return 0;
+            // New callers report preparation failures immediately. Keep the startup
+            // receipt for legacy callers and for outcomes after COMMIT only.
+            if (!committed && plan?.ReportPreparationFailure == true)
+            {
+                if (preparationFailure != null)
+                {
+                    try { Console.WriteLine(preparationFailure); await Console.Out.FlushAsync(); }
+                    catch (IOException) { } // Caller already closed its end of the pipe.
+                }
+                return 1;
+            }
             var detail = error.Message;
             var recoveryIncomplete = false;
             if (committed && plan != null && backup != null)
@@ -301,6 +334,37 @@ internal static class UpdateInstaller
             else if (!committed) UpdateRecovery.CleanupDirectory(backup);
             transaction?.Dispose();
         }
+    }
+
+    // The images Cage.nsi's ProbeApplicationStopped/CheckStopped probe before
+    // replacing an installation, relative to the installation folder.
+    internal static readonly string[] ProbedApplicationFiles =
+        ["Cage.exe", @"resources\cage.exe", @"resources\mihomo.exe", @"resources\runtime\qemu\qemu-system-x86_64.exe"];
+
+    // NSIS stops with application_file_in_use when an exclusive open of one of
+    // those images fails, at checking_destination or rechecking_running_application.
+    // Its record then names the image in busyFile. Only a known relative image
+    // is echoed back; the probe cannot tell which process holds it, so none is named.
+    internal static string InstallerFailureDetail(string path, DateTime notBeforeUtc)
+    {
+        try
+        {
+            var record = new FileInfo(path);
+            if (!record.Exists || record.Length is 0 or > 16384 || (record.Attributes & FileAttributes.ReparsePoint) != 0) return "";
+            // FAT and some network volumes keep two-second write times.
+            if (record.LastWriteTimeUtc < notBeforeUtc.AddSeconds(-2)) return "";
+            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return "";
+            var helperExit = root.Text("helperExit");
+            if (helperExit != "application_file_in_use" && !helperExit.StartsWith("application_file_in_use/", StringComparison.Ordinal)) return "";
+            var busy = root.Text("busyFile");
+            var known = Array.Find(ProbedApplicationFiles, file => string.Equals(file, busy, StringComparison.Ordinal));
+            return known == null
+                ? "。安装目录中的程序文件仍被占用。请退出 Cage 并停止环境；环境已停止时，请关闭正在使用安装目录文件的其他程序后重试"
+                : "。安装目录中的 " + known + " 仍被占用。请退出 Cage 并停止环境；环境已停止时，请关闭正在使用此文件的其他程序后重试";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return ""; }
     }
 
     private static void Result(bool success, string message)

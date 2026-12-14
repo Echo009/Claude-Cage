@@ -61,6 +61,9 @@ type Instance struct {
 	// for tools that connect to the VM.
 	SSHConfig    string
 	VMType, Arch string
+	// DiskFormat is the format of the VM's disk ("qcow2", "raw", "asif"),
+	// from Get on a VM not running; empty before the backend made the disk.
+	DiskFormat string
 	// MountType is the backend's name for how the shares reach the guest,
 	// empty for its default.
 	MountType string
@@ -71,6 +74,26 @@ type Instance struct {
 	// that serves it (Lima's hostagent). Nothing reaches it; Stop ends it by
 	// force.
 	Orphaned bool
+}
+
+// DiskFromOtherDriver reports whether the VM's disk was made by another
+// driver than VMType, the one that would start it now. Lima's vz makes raw or
+// ASIF disks and takes no other; its QEMU keeps the qcow2 image the templates
+// download. The driver follows the build of agent-vm (the Intel one on Apple
+// Silicon runs QEMU, the Apple Silicon one vz), and the image's architecture
+// with it, so a disk the other driver made also has the other architecture
+// (#1653). The other drivers, and a VM without a disk yet, report false.
+func (i *Instance) DiskFromOtherDriver() bool {
+	if i.DiskFormat == "" {
+		return false
+	}
+	switch i.VMType {
+	case "vz":
+		return i.DiskFormat != "raw" && i.DiskFormat != "asif"
+	case "qemu":
+		return i.DiskFormat != "qcow2"
+	}
+	return false
 }
 
 // Mount is a host folder shared with the guest.

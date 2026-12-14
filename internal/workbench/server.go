@@ -80,7 +80,7 @@ type Server struct {
 	guestUpdateRequired                              bool
 	guestUpdateError                                 string
 	storageRecoveryError                             string
-	deletedStorageMissing                            bool
+	missingStorageDirectory                          string
 	closing                                          bool
 	shutdown                                         func()
 	claudeAccounts                                   claudeAccountManager
@@ -92,6 +92,9 @@ type Server struct {
 	guestThemeMu                                     sync.Mutex
 	tickets                                          sessionTickets
 	browserControl                                   *browserClient
+	browserTabOpens                                  int
+	browserTabOpenSince                              time.Time
+	browserTabOpenUntil                              time.Time
 	guestLink                                        guestLink
 	op                                               sync.Mutex
 	profile, configPath, exe, origin, token, session string
@@ -128,6 +131,7 @@ type Server struct {
 	hostTools                                        *hostTools
 	hostToolsRemoved                                 bool
 	hostMarket                                       hostMarketCache
+	hostMarketStats                                  hostMarketStatsCache
 	hostGrants                                       *hostGrants
 	hostToolsConfigMu                                sync.Mutex
 	hostGrantsOnce                                   sync.Once
@@ -159,6 +163,8 @@ type Server struct {
 	networkPaused           bool
 	proxyNetworkLost        bool
 	proxyNetworkRetry       time.Time
+	proxyRebindFailures     int
+	proxyRebindNIC          string
 	pendingProxyRefresh     *pendingProxyRefresh // Accessed by serialized proxy operations.
 	proxyInterfaceLost      bool
 	proxyInterfaceError     string
@@ -240,7 +246,7 @@ func serve(configPath string, clientOnly bool, fullConfigPath string) (returned 
 	if err := store.ImportLegacy(filepath.Dir(configPath)); err != nil {
 		diagnostics.Log("warn", "diagnostics", "legacy log import failed: "+err.Error())
 	}
-	exe, err := os.Executable()
+	exe, err := host.Executable()
 	if err != nil {
 		return err
 	}
@@ -481,10 +487,12 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/account", s.accountStatus)
 	mux.HandleFunc("POST /api/account/{action}", s.accountAction)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
+	mux.HandleFunc("GET /api/host/interfaces", s.hostInterfaces)
 	mux.HandleFunc("GET /api/host-tools", s.getHostTools)
 	mux.HandleFunc("POST /api/host-tools", s.setHostTools)
 	mux.HandleFunc("POST /api/host-tools/call", s.callHostTool)
 	mux.HandleFunc("GET /api/host-tools/market", s.getHostMarket)
+	mux.HandleFunc("GET /api/host-tools/market/stats", s.getHostMarketStats)
 	mux.HandleFunc("GET /api/host-tools/drafts", s.getHostPluginDrafts)
 	mux.HandleFunc("GET /api/host-tools/drafts/file", s.getHostPluginDraftFile)
 	mux.HandleFunc("POST /api/host-tools/drafts/install", s.installHostPluginDraft)
@@ -882,6 +890,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	running := s.vmRunning()
+	untrackedBuild := untrackedBaseBuild(s.profile)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, e := os.Stat(filepath.Join(s.profile, "previous-profile.json"))
@@ -900,15 +909,23 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		"environment_identity_directory": cage.EnvironmentIdentityDir(s.profile),
 		"local_vm_storage":               s.localVMStorage(), "project_error": projectError, "project_errors": s.projectErrors,
 		"storage_recovery": s.storageRecoveryStatusLocked(),
-		"storage_missing":  s.deletedStorageMissing,
+		"storage_missing":  s.missingStorageDirectory != "",
 		"keyboard":         s.preferences.Keyboard, "auto_timezone": s.preferences.AutoTimezone, "job": s.jobs.snapshot(),
 		"location": s.location, "network_error": s.currentNetworkErrorLocked(), "can_restore": e == nil,
 		"network_paused": s.networkPaused, "network_open": s.networkOpenLocked(time.Now()),
 		"safety": s.safety, "environment_update_required": s.guestUpdateRequired, "environment_update_error": s.guestUpdateError,
 		"abandoned_guests": s.abandonedGuestList(), "abandoned_environment": s.abandonedEnvironmentSystem(),
 	}
+	// environment_directory is the transfer folder used by existing layouts.
+	// The unlocked local agent needs the previous storage path for storage.set.
+	if requestInitiator(r) == jobInitiatorAgent && s.missingStorageDirectory != "" {
+		view["storage_missing_directory"] = s.missingStorageDirectory
+	}
 	if outage := s.interruptionStatusLocked(time.Now()); outage != nil {
 		view["network_interruption"] = outage
+	}
+	if untrackedBuild != nil {
+		view["untracked_base_build"] = untrackedBuild
 	}
 	if time.Now().Before(s.hostCLIBrowser.until) {
 		view["host_cli_browser"] = s.hostCLIBrowser
@@ -920,6 +937,16 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonReply(w, view)
 }
+
+func (s *Server) hostInterfaces(w http.ResponseWriter, r *http.Request) {
+	list, err := managedproxy.ListHostNICs(r.Context())
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, map[string]any{"interfaces": list})
+}
+
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	c, err := loadConfig(s.configPath)
 	if err != nil {
@@ -954,6 +981,7 @@ func (s *Server) proposedWithOptions(w http.ResponseWriter, r *http.Request) (sa
 	input.InstallTLS12Compat = s.preferences.InstallTLS12Compat
 	input.TLSClientHelloSplit = s.preferences.TLSClientHelloSplit
 	input.LocationIPInfoFallback = s.preferences.LocationIPInfoFallback
+	input.EgressInterface = s.preferences.EgressInterface
 	s.mu.Unlock()
 	// Clients predating the DNS options keep the saved ones.
 	if current, err := loadConfig(s.configPath); err == nil {
@@ -987,9 +1015,19 @@ func (s *Server) checkDNS(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := v.Config.RequireManagedProxy(s.profile); err != nil {
+	p, err := managedproxy.Applied(s.profile, v.Config.ProxyURL, v.Config.ProxyRevision)
+	if err != nil {
 		requestError(w, err)
 		return
+	}
+	if s.egressChanged(v.Preferences) {
+		preflight, err := s.startCandidateProxy(r.Context(), p, v.Config, v.Preferences)
+		if err != nil {
+			requestError(w, err)
+			return
+		}
+		defer preflight.Close()
+		v.Config.ProxyURL = preflight.Endpoint
 	}
 	result, err := checkDNSFunc(r.Context(), v.Config)
 	if err != nil {
@@ -1014,7 +1052,7 @@ func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	if !needsBootstrapPreflight(old, v.Config, p) {
+	if !s.needsProxyPreflight(old, v.Config, p, v.Preferences) {
 		if !s.vmRunning() {
 			checkCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			ready := proxyInterfaceCoreRunning(checkCtx, s.profile, p)
@@ -1049,6 +1087,13 @@ func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
 				}
 				err = usererror.New("验证代理出口", reason, transientExitProbeMessage, err)
 			}
+		}
+		// Keep the observed address out of errors, logs and diagnostics. Only
+		// the agent probe receives structured evidence on a failed lookup.
+		var lookup *exitpolicy.LocationLookupError
+		if requestInitiator(r) == jobInitiatorAgent && loc.IP != "" && errors.As(err, &lookup) {
+			w.Header().Set(measuredIPHeader, loc.IP)
+			w.Header().Set(locationErrorHeader, lookup.Code)
 		}
 		requestError(w, err)
 		return
@@ -1251,7 +1296,7 @@ func (s *Server) requestStop(w http.ResponseWriter, r *http.Request, logout bool
 		return
 	}
 	initiator := requestInitiator(r)
-	for _, name := range []string{cage.InstanceName(s.profile, s.environmentDir()), "base-building"} {
+	for _, name := range []string{cage.InstanceName(s.profile, s.environmentDir()), vmname.Building} {
 		if owner := cage.InstanceJobID(filepath.Join(s.profile, "state"), name); owner != "" {
 			_ = cage.RequestJobStop(s.profile, owner)
 		}

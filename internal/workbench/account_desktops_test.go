@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -11,7 +12,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
@@ -582,6 +586,9 @@ func TestRestoreDefaultArchivesOnlyLegacyGUIData(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte("#!/bin/sh\n[ \"$*\" = 'systemctl stop desktop-session.service' ]\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\necho loaded\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	moved := []string{".config/Claude/file", ".cache/Claude/file", ".local/share/Claude/file"}
 	kept := []string{".claude/history", ".local/share/keyrings/key", ".local/share/desktop-profiles/account/data/file"}
 	for _, name := range append(append([]string{}, moved...), kept...) {
@@ -616,5 +623,59 @@ func TestRestoreDefaultArchivesOnlyLegacyGUIData(t *testing.T) {
 		if err != nil || string(data) != name {
 			t.Fatalf("protected path changed: %s: %v", name, err)
 		}
+	}
+}
+
+// Exercise the actual arguments supplied to systemd-run, without starting
+// a desktop or touching the host's service manager.
+func TestAccountDesktopColdStartBudget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("launcher is a Debian bash script")
+	}
+	const prelude = ". /usr/local/lib/desktop-start.sh"
+	pos := strings.LastIndex(linuxAccountDesktop, prelude)
+	if pos < 0 {
+		t.Fatal("desktop launcher missing")
+	}
+	for _, tc := range []struct {
+		action string
+		want   time.Duration
+	}{{"start", cage.ClaudeDesktopStartTimeout}, {"browser", 45 * time.Second}} {
+		script := `action=$1
+desktop_start() {
+  for arg in "$@"; do
+    case "$arg" in --property=TimeoutStartSec=*) echo "${arg##*=}"; return;; esac
+  done
+  exit 1
+}
+` + linuxAccountDesktop[pos+len(prelude):]
+		out, err := exec.Command("bash", "-c", script, "--", tc.action).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != fmt.Sprint(int(tc.want/time.Second)) {
+			t.Errorf("%s unit timeout %s, expected %v (%v)", tc.action, out, tc.want, err)
+		}
+	}
+}
+
+func TestAccountDesktopFailureDiagnostics(t *testing.T) {
+	s := testServer(t)
+	dir := s.instanceDir()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Fail during local configuration parsing, before any connection can open.
+	if err := os.WriteFile(filepath.Join(dir, "ssh.config"), []byte("InvalidTestDirective yes\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := s.changeAccountDesktop(t.Context(), strings.Repeat("a", 24), claudeAccount{}, "stop")
+	if err == nil || strings.Contains(strings.ToLower(err.Error()), "invalidtestdirective") {
+		t.Fatalf("unexpected user error %v", err)
+	}
+	events, e := diagnostics.New(s.profile).EventsSince(time.Time{}, "account-desktop")
+	if e != nil || len(events) == 0 {
+		t.Fatalf("failed operation missing from diagnostics: %v", e)
+	}
+	msg := events[len(events)-1].Message
+	if !strings.Contains(msg, "action=stop") || !strings.Contains(strings.ToLower(msg), "bad configuration option") || strings.Contains(msg, s.profile) {
+		t.Fatalf("unusable or unredacted failure %s", msg)
 	}
 }

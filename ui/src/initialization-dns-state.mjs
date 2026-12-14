@@ -65,6 +65,7 @@ export function dnsDraftEqual(a, b) {
 export function buildSettingsPayload(saved, draft) {
   return {
     ...saved,
+    ...(draft.egress_interface !== undefined && { egress_interface: draft.egress_interface }),
     dns_url: (draft.dns_url || "").trim(),
     dns_fallback_urls: cleanFallbackLines(draft.dns_fallback_urls),
     dns_public_fallback: Boolean(draft.dns_public_fallback),
@@ -79,11 +80,17 @@ export const dnsPresets = [
   ["OpenDNS", "https://doh.opendns.com/dns-query"],
 ];
 
+// Details internal/cage/dns_check.go (classifyDNSCheckConnectionError) assigns
+// when an endpoint's connection through the proxy was cut off ("tls") or ran
+// out of time ("timeout"). "interface" and "connection" point at the local
+// network or the request itself, where another resolver would not help.
+const handshakeFailureDetails = new Set(["tls", "timeout"]);
+
+// Suggest another resolver when every configured endpoint failed this way and
+// the backend did not attribute the failures to the node. The default settings
+// test a single Cloudflare endpoint, so no provider mix is required.
 export function showAlternativeDNSHint(result) {
   if (!result || result.ok || result.node_failure) return false;
   const endpoints = result.endpoints || [];
-  if (!endpoints.every(e => e.status === "connection" && e.detail === "tls")) return false;
-  const hosts = endpoints.map(e => e.host);
-  return hosts.some(h => ["1.1.1.1", "cloudflare-dns.com"].includes(h)) &&
-    hosts.some(h => ["8.8.8.8", "dns.google"].includes(h));
+  return endpoints.length > 0 && endpoints.every(e => e.status === "connection" && handshakeFailureDetails.has(e.detail));
 }
