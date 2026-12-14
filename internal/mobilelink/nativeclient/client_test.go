@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
@@ -130,4 +131,30 @@ func TestSuspendBlocksRecoveryAndCancelsInFlightDial(t *testing.T) {
 	if got := dials.Load(); got < 2 {
 		t.Fatalf("expected Resume to re-enable recovery dial, got %d dials", got)
 	}
+}
+
+func TestResumeDoesNotWaitForSuspendedRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		var dials atomic.Int32
+		c := &Client{recoverLink: func(ctx context.Context) (*mobilelink.Client, error) {
+			if dials.Add(1) == 1 {
+				<-ctx.Done()
+				// The cancelled transport can still be unwinding when iOS resumes.
+				<-release
+				return nil, ctx.Err()
+			}
+			return nil, errors.New("relay offline")
+		}}
+		defer c.Close()
+		go c.Do(context.Background(), http.MethodGet, "/api/mobile/cli/projects", nil)
+		synctest.Wait()
+		c.Suspend()
+		time.Sleep(12 * time.Hour)
+		start := time.Now()
+		if !c.Resume() || dials.Load() != 2 {
+			t.Fatalf("foreground failed to start a fresh lookup after %s, attempts=%d", time.Since(start), dials.Load())
+		}
+	})
 }

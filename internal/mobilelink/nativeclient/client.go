@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -184,10 +185,15 @@ func (c *Client) reconnect(ctx context.Context, failed *mobilelink.Client) (*mob
 	if c.recoverLink == nil {
 		return nil, net.ErrClosed
 	}
-	result := c.recovery.DoChan("link", func() (any, error) {
+	// Concurrent reads share a lookup, but a foreground request must not
+	// join a cancelled lookup that is still unwinding after Suspend.
+	c.mu.Lock()
+	gen := c.generation
+	c.mu.Unlock()
+	result := c.recovery.DoChan(strconv.FormatUint(gen, 10), func() (any, error) {
 		c.mu.Lock()
-		current, closed, suspended, gen := c.link, c.closed, c.suspended, c.generation
-		if closed || suspended {
+		current := c.link
+		if c.closed || c.suspended || c.generation != gen {
 			c.mu.Unlock()
 			return nil, net.ErrClosed
 		}
