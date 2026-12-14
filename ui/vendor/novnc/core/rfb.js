@@ -273,7 +273,11 @@ export default class RFB extends EventTargetMixin {
         // before this point, since this can throw an exception
         try {
             const DisplayClass = options.cageBrowserDisplay ? CageBrowserDisplay : CageDisplay;
-            this._display = new DisplayClass(this._canvas);
+            this._display = new DisplayClass(this._canvas, () => {
+                if (this._rfbConnectionState === 'connected') {
+                    this.dispatchEvent(new CustomEvent("firstframe"));
+                }
+            });
         } catch (exc) {
             Log.Error("Display exception: " + exc);
             throw exc;

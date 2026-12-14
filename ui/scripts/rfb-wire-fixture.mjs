@@ -26,7 +26,7 @@ export async function startDisplay(upstream, { frameInterval = 50, sharedClipboa
   server.on("upgrade", (req, socket) => {
     const shared = sharedClipboard && new URL(req.url,upstream).pathname === "/api/clipboard";
     const terminal = sharedClipboard && /^\/api\/terminals\/[^/]+\/stream$/.test(new URL(req.url, upstream).pathname);
-    if (!shared && !terminal && !["/api/vnc", "/api/claude-desktop/vnc", "/api/desktop-apps/qa/editor/vnc"].includes(new URL(req.url, upstream).pathname)) { socket.destroy(); return; }
+    if (!shared && !terminal && !["/api/vnc", "/api/claude-desktop/vnc", "/api/desktop-instances/1234567890abcdef12345678/vnc", "/api/desktop-apps/qa/editor/vnc"].includes(new URL(req.url, upstream).pathname)) { socket.destroy(); return; }
     sockets.add(socket);
     stats.connections++;
     const key = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
@@ -68,7 +68,7 @@ export async function startDisplay(upstream, { frameInterval = 50, sharedClipboa
       makeFrame();
     };
     const sendPixelRect = (x, y, encoding, payload) => {
-      const update = Buffer.alloc(20);
+      const update = Buffer.alloc(16 + payload.length);
       update.writeUInt16BE(1, 2);
       update.writeUInt16BE(x, 4);
       update.writeUInt16BE(y, 6);
@@ -168,6 +168,11 @@ export async function startDisplay(upstream, { frameInterval = 50, sharedClipboa
     pauseFrames(paused) { framesPaused = paused; },
     sendPixel(x, y, [r, g, b]) {
       for (const write of framebufferWriters) write(x, y, 0, Buffer.from([r, g, b, 0])); // Raw in the client's RGBX format
+    },
+    resetVideo() {
+      const reset = Buffer.alloc(8);
+      reset.writeUInt32BE(2, 4); // Reset all H.264 contexts, no video payload.
+      for (const write of framebufferWriters) write(0, 0, 50, reset);
     },
     copyPixel(sourceX, sourceY, x, y) {
       const source = Buffer.alloc(4);

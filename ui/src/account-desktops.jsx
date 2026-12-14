@@ -772,11 +772,15 @@ export function DesktopPane({
         client.focusOnClick = true;
         client.qualityLevel = 8;
         client.compressionLevel = 2;
-        client.addEventListener("connect", () => {
+        client.addEventListener("firstframe", () => {
           if (!live) return;
           failures.current = 0;
           setConnected(true);
           setMessage("");
+        });
+        client.addEventListener("connect", () => {
+          if (!live) return;
+          setMessage("正在连接画面");
           stopSizing();
           // A session started by an earlier version keeps 96 DPI and reports
           // display_scale 1: its pane is sized in CSS pixels as before.

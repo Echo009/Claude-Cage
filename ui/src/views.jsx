@@ -124,10 +124,14 @@ export const RemoteView = forwardRef(function RemoteView(
         client.background = "var(--paper)";
         client.qualityLevel = 8;
         client.compressionLevel = 2;
-        client.addEventListener("connect", () => {
+        client.addEventListener("firstframe", () => {
           if (disposed) return;
           failures.current = 0;
           setConnection("connected");
+        });
+        client.addEventListener("connect", () => {
+          if (disposed) return;
+          setConnection("waiting");
           sizing = followDisplaySize({
             client, container, desktop, density: display_scale, follow: dynamic_scale === true,
             zoom: () => current.current.zoom,
@@ -272,12 +276,12 @@ export const RemoteView = forwardRef(function RemoteView(
         // only spin the icon: the title and button stay put instead of
         // swapping with "connecting" on every attempt.
         <div className="view-overlay">
-          <RefreshCw className={connection === "connecting" ? "spin" : ""} />
+          <RefreshCw className={connection !== "disconnected" ? "spin" : ""} />
           <h3>
-            {connection === "connecting" && failures.current === 0 ? translate("正在连接画面") : translate("画面连接已断开")}
+            {connection !== "disconnected" && failures.current === 0 ? translate("正在连接画面") : translate("画面连接已断开")}
           </h3>
           <p>{translate("后台任务不会因画面断开而自动结束。")}</p>
-          {(connection === "disconnected" || failures.current > 0) && (
+          {(connection !== "connecting" || failures.current > 0) && (
             <button
               className="primary"
               onClick={() => setAttempt((v) => v + 1)}
