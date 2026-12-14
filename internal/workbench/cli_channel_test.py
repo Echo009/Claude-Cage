@@ -1137,6 +1137,44 @@ class ChannelTests(unittest.TestCase):
         settings = channel.read_json(self.root / connection / "settings.json")
         self.assertEqual(settings["statusLine"]["padding"], 2)
 
+    def test_clear_reuses_terminal_without_resuming_previous_account_history(self):
+        connection, fresh = str(uuid.uuid4()), str(uuid.uuid4())
+        config = self.home / ".claude"
+        old = self.history(self.session, self.project, [{"type": "user", "message": {"content": "original task"}}])
+        original = old.read_bytes()
+        frozen = self.root.parent / "cli-account-switches" / connection / "history.jsonl"
+        frozen.parent.mkdir(parents=True)
+        frozen.write_bytes(original)
+        with channel.state_file(connection) as state:
+            state.update(cli_id=self.session, config=str(config), workspace=self.project,
+                         channel_pid=os.getpid(), pid=os.getpid(), account_resume=True,
+                         resume_task=True, resume_transcript=str(frozen))
+        def fire(event, session_id, **extra):
+            payload = {"hook_event_name": event, "session_id": session_id, "cwd": self.project, **extra}
+            with patch.object(channel.sys, "stdin", io.StringIO(json.dumps(payload))):
+                channel.hook(connection)
+        fire("SessionStart", self.session, source="compact")
+        prior = channel.view(config, self.session)
+        self.assertTrue(prior["resume_pending"])
+        self.assertEqual(prior["turns"][0]["prompt"], "original task")
+        fire("StopFailure", self.session, error="rate_limit")
+        fire("SessionEnd", self.session, reason="clear")
+        fire("SessionStart", fresh, source="clear")
+        view = channel.view(config, fresh)
+        self.assertEqual(view["connection"], connection)
+        self.assertTrue(view["running"])
+        self.assertEqual(view["turns"], [])
+        self.assertEqual(view["account_failure"], "")
+        self.assertFalse(view["resume_pending"])
+        self.assertTrue(view["can_send"])
+        self.assertEqual(frozen.read_bytes(), original)
+        self.assertEqual(old.read_bytes(), original)
+        self.assertEqual(channel.view(config, self.session)["turns"][0]["prompt"], "original task")
+        # A delayed end notification for the old session cannot take the PTY back.
+        fire("UserPromptSubmit", fresh)
+        fire("SessionEnd", self.session, reason="clear")
+        self.assertTrue(channel.view(config, fresh)["active"])
+
     def test_turn_completion_state_deduplicates_and_suppresses_failures(self):
         connection = str(uuid.uuid4())
         state_path = self.root / connection / "state.json"

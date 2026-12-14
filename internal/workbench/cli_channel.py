@@ -707,8 +707,17 @@ def hook(connection):
                 return {"decision": "block", "reason": "正在切换账号，请在目标会话中继续。"}
             if event == "PreToolUse":
                 return {"hookSpecificOutput": {"hookEventName": event, "permissionDecision": "deny", "permissionDecisionReason": "正在切换账号。"}}
+        session_id = identifier(payload["session_id"])
+        if event == "SessionEnd" and payload.get("reason") == "clear" and state.get("cli_id") not in (None, session_id):
+            return {}
+        if event == "SessionStart" and payload.get("source") == "clear" and state.get("cli_id") != session_id:
+            # The same terminal now serves an empty session. An older handoff
+            # must not replay its frozen history or trigger a quota switch here.
+            for key in ("resume_task", "resume_transcript", "account_resume", "account_failure", "stopped",
+                        "busy", "pending_send", "display", "approvals"):
+                state.pop(key, None)
         state["updated_at"] = time.time()
-        state["cli_id"] = identifier(payload["session_id"])
+        state["cli_id"] = session_id
         state["workspace"] = payload.get("cwd", state.get("workspace", ""))
         state["config"] = str(config_directory("default"))
         if event == "SessionStart":
