@@ -47,6 +47,19 @@ if stopped_signal:
     forward(stopped_signal)
 fd = child.stdout.fileno()
 os.set_blocking(fd, False)
+# A disconnected journal must not kill the service or turn its exit code
+# into Python's 120 on the final stdout flush. Keep draining the child.
+log_open = True
+def write_log(line):
+    global log_open
+    if not log_open:
+        return
+    try:
+        print(line, flush=True)
+    except (BrokenPipeError, ConnectionResetError):
+        log_open = False
+        with open(os.devnull, 'wb') as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
 private_key = False
 def emit(data):
     global private_key
@@ -59,7 +72,7 @@ def emit(data):
         return
     for pattern, replacement in rules:
         line = pattern.sub(lambda match: match.expand(replacement), line)
-    print(host_in_message.sub(redact_host, line).rstrip(), flush=True)
+    write_log(host_in_message.sub(redact_host, line).rstrip())
 buf = bytearray()
 discarding = False
 while True:
@@ -78,17 +91,17 @@ while True:
         continue
     if not chunk:
         if discarding:
-            print('[oversized output line omitted]', flush=True)
+            write_log('[oversized output line omitted]')
         elif buf:
             emit(bytes(buf))
         break
     pos = 0
-    while pos < len(chunk):
+    while log_open and pos < len(chunk):
         nl = chunk.find(b'\n', pos)
         if discarding:
             if nl == -1:
                 break
-            print('[oversized output line omitted]', flush=True)
+            write_log('[oversized output line omitted]')
             discarding = False
             pos = nl + 1
             continue
@@ -96,7 +109,7 @@ while True:
             part = chunk[pos:nl + 1]
             if len(buf) + len(part) > 24576:
                 buf.clear()
-                print('[oversized output line omitted]', flush=True)
+                write_log('[oversized output line omitted]')
             else:
                 buf.extend(part)
                 emit(bytes(buf))
