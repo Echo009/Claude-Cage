@@ -26,6 +26,7 @@ import logo from "./logo.png";
 import "./remote-hosts.css";
 import { translate, useTranslation } from "./interface-language.mjs";
 import { LanguageSettings } from "./language-settings";
+import { createSessionBootstrapper } from "./workbench-dialog-state.mjs";
 
 const Navigation = createContext(null);
 export const useSSHNavigation = () => useContext(Navigation);
@@ -69,6 +70,7 @@ export function ClientRoot({ children }) {
   const currentText = useRef("");
   const mounted = useRef(false);
   const serial = useRef(0);
+  const retryRef = useRef(null);
   const refresh = useCallback(async () => {
     const query = ++serial.current;
     const value = await api("/client/context");
@@ -115,36 +117,56 @@ export function ClientRoot({ children }) {
     };
     document.addEventListener("visibilitychange", shown);
     window.addEventListener("cage-window-visibility", shown);
-    (async () => {
-      if (location.hash) {
-        await api("/session", { token: location.hash.slice(1) });
-        history.replaceState(null, "", location.pathname);
-      }
-      try {
-        await applyInterfaceLanguage(await api("/client/language"));
-      } catch {
-        // An older controller or an unavailable catalog uses the base UI.
-      }
-      if (!mounted.current) return;
-      setLanguageReady(true);
-      window.dispatchEvent(new Event("cage-session-ready"));
-      started = true;
-      await poll();
-    })().catch((e) => { setError(e.message); setLanguageReady(true); });
+    const bootstrap = createSessionBootstrapper({
+      initialToken: location.hash.slice(1),
+      postSession: (token) => api("/session", { token }),
+      clearHash: () => history.replaceState(null, "", location.pathname),
+      onReady: async () => {
+        try {
+          await applyInterfaceLanguage(await api("/client/language"));
+        } catch {
+          // An older controller or an unavailable catalog uses the base UI.
+        }
+        if (!mounted.current) return;
+        setLanguageReady(true);
+        window.dispatchEvent(new Event("cage-session-ready"));
+      },
+      startPolling: async () => {
+        if (!mounted.current) return;
+        started = true;
+        await poll();
+      },
+      refresh: poll,
+      onError: (message) => {
+        setError(message);
+        setLanguageReady(true);
+      },
+    });
+    retryRef.current = () => bootstrap().catch(() => {});
+    void bootstrap().catch(() => {});
     return () => {
       mounted.current = false;
       clearTimeout(timer);
+      retryRef.current = null;
       document.removeEventListener("visibilitychange", shown);
       window.removeEventListener("cage-window-visibility", shown);
     };
   }, [refresh]);
   if (!languageReady) return null;
+  const reconnect = () => {
+    setError("");
+    if (nativeAvailable()) {
+      void native("reconnect").catch(() => retryRef.current?.());
+      return;
+    }
+    void retryRef.current?.();
+  };
   return (
     <div className="client-shell">
       {error && (
         <div className="client-error error-message" role="alert">
           {tr(error)}
-          <button onClick={() => location.reload()}>{tr("重新连接")}</button>
+          <button onClick={reconnect}>{tr("重新连接")}</button>
         </div>
       )}
       {context ? (
