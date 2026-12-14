@@ -109,10 +109,12 @@ func (s Store) BlockedNodes() map[string]string {
 			}
 		}
 		for _, n := range src.Nodes {
-			server, _ := n.Config["server"].(string)
-			if local.contains(server) {
-				blocked[n.ID] = ErrLocalProxyNode.Error()
-				queue = append(queue, n.ID)
+			for _, server := range nodeServers(n.Config) {
+				if local.contains(server) {
+					blocked[n.ID] = ErrLocalProxyNode.Error()
+					queue = append(queue, n.ID)
+					break
+				}
 			}
 			if via, _ := n.Config["dialer-proxy"].(string); via != "" {
 				dependents[via] = append(dependents[via], n.ID)

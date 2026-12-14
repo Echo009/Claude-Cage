@@ -224,3 +224,91 @@ func TestInlineWireGuardKeyStaysRejectedOnOtherProtocols(t *testing.T) {
 		t.Fatalf("private-key spelling was not canonicalized: %#v", got)
 	}
 }
+
+func TestWireGuardPeersValidationDNSAndIPv6(t *testing.T) {
+	key := wireGuardExampleKey
+	pub := wireGuardExamplePublic
+
+	t.Run("rejects local peer server on import and in store", func(t *testing.T) {
+		s, _ := Load(t.TempDir())
+		data := `proxies:
+ - name: wg-local-peer
+   type: wireguard
+   server: 203.0.113.10
+   port: 51820
+   ip: 10.0.0.2
+   private-key: "` + key + `"
+   udp: true
+   peers:
+     - server: 127.0.0.1
+       port: 51820
+       public-key: "` + pub + `"
+`
+		if err := s.Import("wg", "", []byte(data), "wg", 0, ""); err != ErrLocalProxyNode {
+			t.Fatalf("expected ErrLocalProxyNode, got %v", err)
+		}
+		// Existing stored node carrying a local peer must also be flagged by BlockedNodes.
+		s.Sources = []Source{{
+			ID: "saved",
+			Nodes: []Node{{
+				ID:   "wg-node",
+				Name: "wg-node",
+				Type: "wireguard",
+				Config: map[string]any{
+					"type":   "wireguard",
+					"server": "203.0.113.10",
+					"peers":  []any{map[string]any{"server": "127.0.0.1"}},
+				},
+			}},
+		}}
+		if blocked := s.BlockedNodes(); blocked["wg-node"] == "" {
+			t.Fatal("BlockedNodes missed local WireGuard peer server")
+		}
+	})
+
+	t.Run("accepts peer-only endpoints and sets ipv6 and node DNS policies", func(t *testing.T) {
+		profile := t.TempDir()
+		s, err := Load(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const data = `proxies:
+ - name: wg-multi-peer
+   type: wireguard
+   ip: 10.0.0.3
+   private-key: "` + wireGuardExampleKey + `"
+   udp: true
+   peers:
+     - server: peer-v4.example.com
+       port: 51820
+       public-key: "` + wireGuardExamplePublic + `"
+     - server: "2001:db8::1"
+       port: 51820
+       public-key: "` + wireGuardExamplePublic + `"
+`
+		if err := s.Import("wg", "", []byte(data), "wg", 0, ""); err != nil {
+			t.Fatalf("peer-only wireguard import failed: %v", err)
+		}
+		s.Sources[0].NodeDNS = []string{"https://1.1.1.1/dns-query"}
+		s.Selected = s.Sources[0].Nodes[0].ID
+		runtimeYAML, err := s.Runtime(profile)
+		if err != nil {
+			t.Fatalf("Runtime failed: %v", err)
+		}
+		var cfg struct {
+			IPv6 bool `yaml:"ipv6"`
+			DNS  struct {
+				Policy map[string][]string `yaml:"proxy-server-nameserver-policy"`
+			} `yaml:"dns"`
+		}
+		if err := yaml.Unmarshal(runtimeYAML, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.IPv6 {
+			t.Fatal("expected ipv6=true when WireGuard peer uses literal IPv6 server")
+		}
+		if len(cfg.DNS.Policy["peer-v4.example.com"]) != 1 {
+			t.Fatalf("expected peer domain in proxy-server-nameserver-policy, got %#v", cfg.DNS.Policy)
+		}
+	})
+}
