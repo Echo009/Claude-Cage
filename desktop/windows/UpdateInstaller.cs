@@ -82,9 +82,16 @@ internal static class UpdateInstaller
             throw new IOException("安装包产品身份或版本不匹配");
     }
 
+    // Only fixed status codes cross the pipe. File system errors can contain private paths.
+    internal const string InvalidInstallation = "INVALID_INSTALLATION";
+    internal const string InvalidPackage = "INVALID_PACKAGE";
+    internal const string ClientChanged = "CLIENT_CHANGED";
+    internal const string BackupFailed = "BACKUP_FAILED";
+
     public static async Task<int> Run(string? installerDiagnostics = null)
     {
         InstallPlan? plan = null;
+        string? preparationFailure = InvalidInstallation;
         string? backup = null;
         var installerStarted = false;
         var committed = false;
@@ -126,16 +133,19 @@ internal static class UpdateInstaller
             }
             if (!UpdatePolicy.IsNewer(plan.Version, FileVersionInfo.GetVersionInfo(original).ProductVersion ?? ""))
                 throw new IOException("更新版本必须高于当前安装版本");
+            preparationFailure = InvalidPackage;
             VerifyArchive(plan.Archive, plan.Digest, plan.Version, targetPublisher);
             // Hold the verified file open without write/delete sharing until the
             // installer exits. Another process cannot swap it after verification.
             await using var archiveLock = new FileStream(plan.Archive, FileMode.Open, FileAccess.Read, FileShare.Read);
             VerifyArchive(plan.Archive, plan.Digest, plan.Version, targetPublisher);
+            preparationFailure = ClientChanged;
             using var parent = new UpdateProcess(plan.ParentPid, plan.ParentStartTicks).Pin(original);
             using var relay = plan.Clients?.Relay?.Pin(original);
             using var terminal = plan.Clients?.Terminal?.Pin(UpdateRecovery.BackendPath(plan.Target));
             // Different profiles can refer to one installed program. Keep its
             // snapshot, replacement and potential recovery in a single transaction.
+            preparationFailure = BackupFailed;
             transaction = new Mutex(false, TransactionMutex(plan.Target), out bool onlyInstaller);
             if (!onlyInstaller) { Console.WriteLine("BUSY"); await Console.Out.FlushAsync(); return 1; }
             backup = Path.Combine(AppUpdater.Root, "previous-" + plan.Confirmation);
@@ -152,6 +162,7 @@ internal static class UpdateInstaller
             {
                 Authenticode.SamePublisher(UpdateRecovery.BackendPath(backup), targetPublisher);
             }
+            preparationFailure = null;
             Console.WriteLine("READY"); await Console.Out.FlushAsync();
             if (await Console.In.ReadLineAsync(inputTimeout.Token) != "COMMIT") return 1;
             committed = true;
@@ -224,6 +235,17 @@ internal static class UpdateInstaller
         catch (Exception error)
         {
             if (succeeded) return 0;
+            // New callers report preparation failures immediately. Keep the startup
+            // receipt for legacy callers and for outcomes after COMMIT only.
+            if (!committed && plan?.ReportPreparationFailure == true)
+            {
+                if (preparationFailure != null)
+                {
+                    try { Console.WriteLine(preparationFailure); await Console.Out.FlushAsync(); }
+                    catch (IOException) { } // Caller already closed its end of the pipe.
+                }
+                return 1;
+            }
             var detail = error.Message;
             var recoveryIncomplete = false;
             if (committed && plan != null && backup != null)

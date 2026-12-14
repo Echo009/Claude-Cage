@@ -292,6 +292,21 @@ internal sealed class AppUpdater : IDisposable
         if (prepared != null) Ready(prepared);
     }
 
+    internal void RequireReady(string? response)
+    {
+        if (response == "READY") return;
+        if (response == UpdateInstaller.InvalidPackage) DiscardPrepared();
+        throw new IOException(response switch
+        {
+            "BUSY" => "另一个配置正在更新此安装，请稍后重试",
+            UpdateInstaller.InvalidInstallation => "无法验证当前安装，原应用已保留。请使用完整安装包更新。",
+            UpdateInstaller.InvalidPackage => "无法验证更新安装包，原应用已保留。请重新下载。",
+            UpdateInstaller.ClientChanged => "无法确认发起更新的进程，原应用已保留。请重新启动 Cage 后重试。",
+            UpdateInstaller.BackupFailed => "无法备份当前应用，原应用已保留。请检查磁盘空间和目录权限，或使用完整安装包更新。",
+            _ => "安装程序准备失败，原应用已保留",
+        });
+    }
+
     private async Task Install(UpdateClients? clients = null, Func<Task>? handedOff = null)
     {
         if (prepared == null) return;
@@ -319,11 +334,9 @@ internal sealed class AppUpdater : IDisposable
             start.WorkingDirectory = Root;
             start.RedirectStandardInput = true;
             helper = Process.Start(start) ?? throw new IOException("无法启动安全安装程序");
-            await helper.StandardInput.WriteLineAsync(JsonSerializer.Serialize(prepared with { Clients = clients }));
+            await helper.StandardInput.WriteLineAsync(JsonSerializer.Serialize(prepared with { Clients = clients, ReportPreparationFailure = true }));
             await helper.StandardInput.FlushAsync(token);
-            var ready = await helper.StandardOutput.ReadLineAsync(token);
-            if (ready == "BUSY") throw new IOException("另一个配置正在更新此安装，请稍后重试");
-            if (ready != "READY") throw new IOException("安装程序准备失败，原应用已保留");
+            RequireReady(await helper.StandardOutput.ReadLineAsync(token));
             var (exit, data) = await Backend.Json(["prepare-update", "--json"], token);
             if (data.Text("status") == "stop_required")
             {
@@ -371,11 +384,18 @@ internal sealed class AppUpdater : IDisposable
     {
         if (commitRequested) return;
         cancellation?.Cancel();
-        if (!standaloneCLI || prepared == null) return;
         // A cold CLI has no window retaining this verified package for a later confirmation.
+        if (standaloneCLI) DiscardPrepared();
+    }
+
+    private void DiscardPrepared()
+    {
+        if (prepared == null) return;
+        var archive = prepared.Archive;
+        prepared = null;
         try
         {
-            var path = UpdatePolicy.DownloadPath(prepared.Archive, Root);
+            var path = UpdatePolicy.DownloadPath(archive, Root);
             UpdatePolicy.PlainPath(path);
             File.Delete(path);
             Directory.Delete(Path.GetDirectoryName(path)!);
@@ -385,4 +405,5 @@ internal sealed class AppUpdater : IDisposable
 }
 
 internal sealed record InstallPlan(string Archive, string Digest, string Version, string Publisher,
-    string Target, int ParentPid, long ParentStartTicks, string Confirmation, bool UnsignedSource = false, UpdateClients? Clients = null);
+    string Target, int ParentPid, long ParentStartTicks, string Confirmation, bool UnsignedSource = false, UpdateClients? Clients = null,
+    bool ReportPreparationFailure = false);
