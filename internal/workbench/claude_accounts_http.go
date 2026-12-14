@@ -89,15 +89,15 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	case "refresh", "refresh_default":
 		err = s.refreshClaudeUsage(r.Context(), input)
 	case "update", "scheduling":
+		m := &s.claudeAccounts
 		if input.ProxyNodeID != nil {
 			s.op.Lock()
-			defer s.op.Unlock()
 		}
-		m := &s.claudeAccounts
 		m.mu.Lock()
 		list, loadErr := s.loadClaudeAccounts()
 		err = loadErr
-		// Wait for a usage lookup on the previous route, then reload its result.
+		// Wait for a usage lookup on the previous route without holding the
+		// global operation lock or account mutex, then re-acquire and reload.
 		for err == nil && input.ProxyNodeID != nil {
 			a := list.find(input.ID)
 			if a == nil {
@@ -108,13 +108,18 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			m.mu.Unlock()
+			s.op.Unlock()
 			select {
 			case <-active.done:
 			case <-r.Context().Done():
 				return
 			}
+			s.op.Lock()
 			m.mu.Lock()
 			list, err = s.loadClaudeAccounts()
+		}
+		if input.ProxyNodeID != nil {
+			defer s.op.Unlock()
 		}
 		if err == nil && input.Action == "scheduling" {
 			if input.Scheduling == nil || !input.Scheduling.valid() {

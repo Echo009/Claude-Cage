@@ -13,6 +13,7 @@ import (
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
 //go:embed linux-account-desktop.sh
@@ -188,6 +189,24 @@ case $display in ''|*[!0-9]*) exit 1 ;; esac
 	return displayResizeScript(run, prelude, "", enter, wid, hei, scale)
 }
 
+func accountDesktopActionTimeout(action string) time.Duration {
+	if action == "start" {
+		return cage.ClaudeDesktopOpenTimeout
+	}
+	return 100 * time.Second
+}
+
+func logAccountDesktopFailure(action, instance string, err error, output []byte) {
+	if trimmed := strings.TrimSpace(diagnostics.Redact(string(output))); trimmed != "" {
+		if len(trimmed) > 1024 {
+			trimmed = trimmed[:1024] + "..."
+		}
+		diagnostics.Log("warn", "account-desktop", fmt.Sprintf("action=%s instance=%s err=%v output=%s", action, instance, err, trimmed))
+		return
+	}
+	diagnostics.Log("warn", "account-desktop", fmt.Sprintf("action=%s instance=%s err=%v", action, instance, err))
+}
+
 func (s *Server) changeAccountDesktop(parent context.Context, instance string, account claudeAccount, action string) error {
 	if s.desktopAction != nil {
 		return s.desktopAction(parent, instance, account, action)
@@ -238,7 +257,7 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 			s.syncHostToolsConfigNow(parent)
 		}
 	}
-	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
+	ctx, cancel := context.WithTimeout(parent, accountDesktopActionTimeout(action))
 	defer cancel()
 	envPrefix := ""
 	if starting && account.ProxyNodeID != "" {
@@ -259,6 +278,7 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 	cmd.Stdin = bytes.NewReader(key)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		logAccountDesktopFailure(action, instance, err, output)
 		if action == "delete" {
 			return errors.New("无法清理客机内的 Desktop 实例数据，暂未删除记录，请重试")
 		}

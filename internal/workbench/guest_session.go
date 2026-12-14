@@ -44,10 +44,13 @@ type guestSessionReply struct {
 // shell and several processes on both sides, while status polls and display
 // changes arrive every second or two. It closes after a short idle period.
 type guestSession struct {
-	mu      sync.Mutex
-	conn    *guestSessionConn
-	retryAt time.Time
-	idle    *time.Timer
+	mu       sync.Mutex
+	conn     *guestSessionConn
+	opening  bool
+	openDone chan struct{}
+	gen      uint64
+	retryAt  time.Time
+	idle     *time.Timer
 }
 
 type guestSessionConn struct {
@@ -130,7 +133,9 @@ func openGuestSession(parent context.Context, command func(context.Context) *exe
 	conn := &guestSessionConn{cancel: cancel, stdin: stdin, waiting: map[uint64]chan guestSessionReply{}, ended: make(chan struct{})}
 	output := bufio.NewReaderSize(stdout, 64<<10)
 	ready := make(chan error, 1)
+	readDone := make(chan struct{})
 	go func() {
+		defer close(readDone)
 		// A login shell may print before the server starts.
 		for skipped := 0; skipped < 64; skipped++ {
 			line, err := output.ReadString('\n')
@@ -154,6 +159,7 @@ func openGuestSession(parent context.Context, command func(context.Context) *exe
 	}
 	if err != nil {
 		conn.close()
+		<-readDone
 		_ = cmd.Wait()
 		return nil, err
 	}
@@ -180,20 +186,68 @@ func (g *guestSession) runInput(ctx context.Context, lifetime context.Context, c
 		}
 		header = fmt.Sprintf(" %d %d", len(input), limit)
 	}
-	g.mu.Lock()
-	conn := g.conn
-	if conn == nil || !conn.alive() {
+	var conn *guestSessionConn
+	for {
+		if err = ctx.Err(); err != nil {
+			return reply, false, err
+		}
+		g.mu.Lock()
+		conn = g.conn
+		if conn != nil && conn.alive() {
+			break
+		}
 		g.conn = nil
+		if g.opening {
+			wait := g.openDone
+			g.mu.Unlock()
+			select {
+			case <-wait:
+				continue
+			case <-ctx.Done():
+				return reply, false, ctx.Err()
+			}
+		}
 		if time.Now().Before(g.retryAt) {
 			g.mu.Unlock()
 			return reply, false, errGuestSessionEnded
 		}
-		if conn, err = openGuestSession(lifetime, command); err != nil {
-			g.retryAt = time.Now().Add(guestSessionRetry)
+		g.opening = true
+		wait := make(chan struct{})
+		g.openDone = wait
+		startGen := g.gen
+		g.mu.Unlock()
+
+		var openErr error
+		go func() {
+			opened, e := openGuestSession(lifetime, command)
+			g.mu.Lock()
+			g.opening = false
+			g.openDone = nil
+			if e != nil {
+				if g.gen == startGen {
+					g.retryAt = time.Now().Add(guestSessionRetry)
+				}
+				openErr = e
+			} else if g.gen != startGen {
+				g.mu.Unlock()
+				opened.close()
+				close(wait)
+				return
+			} else {
+				g.conn = opened
+			}
 			g.mu.Unlock()
-			return reply, false, err
+			close(wait)
+		}()
+
+		select {
+		case <-wait:
+			if openErr != nil {
+				return reply, false, openErr
+			}
+		case <-ctx.Done():
+			return reply, false, ctx.Err()
 		}
-		g.conn = conn
 	}
 	if g.idle != nil {
 		g.idle.Stop()
@@ -281,6 +335,7 @@ func (g *guestSession) release(conn *guestSessionConn) {
 func (g *guestSession) close() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.gen++
 	if g.idle != nil {
 		g.idle.Stop()
 	}

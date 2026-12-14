@@ -11,7 +11,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
@@ -616,5 +618,14 @@ func TestRestoreDefaultArchivesOnlyLegacyGUIData(t *testing.T) {
 		if err != nil || string(data) != name {
 			t.Fatalf("protected path changed: %s: %v", name, err)
 		}
+	}
+}
+
+func TestAccountDesktopActionTimeoutMatchesColdStartForStart(t *testing.T) {
+	if got := accountDesktopActionTimeout("start"); got != cage.ClaudeDesktopOpenTimeout {
+		t.Fatalf("start timeout = %v, want %v", got, cage.ClaudeDesktopOpenTimeout)
+	}
+	if got := accountDesktopActionTimeout("stop"); got != 100*time.Second {
+		t.Fatalf("unexpected non-start timeout: %v", got)
 	}
 }
