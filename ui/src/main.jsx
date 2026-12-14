@@ -1077,7 +1077,7 @@ function App() {
     try {
       await native("quitNow");
     } catch (error) {
-      setQuitting({ error: error.message });
+      setQuitting({ error: error.message, desktopOnly: true });
     }
   };
   const stopAndQuit = async () => {
@@ -1704,12 +1704,8 @@ function App() {
       }
       if (command === "quit") {
         if (quitAfterStop.current) return;
-        if (isRemoteClient()) {
-          await native("quitNow");
-          return;
-        }
-        if (status && !connectionError && !status.vm_running && !busy) {
-          await native("quitNow");
+        if (isRemoteClient() || (status && !connectionError && !status.vm_running && !busy)) {
+          await quitDesktopOnly();
           return;
         }
         if (connectionError || fatal) {
@@ -2008,7 +2004,7 @@ function App() {
                 {quitting.error ? tr("留在 Cage") : tr("取消自动退出")}
               </button>
               <button onClick={quitDesktopOnly}>{tr("仅退出桌面应用")}</button>
-              {quitting.error && (
+              {quitting.error && !quitting.desktopOnly && (
                 <button className="primary" onClick={stopAndQuit}>
                   {tr("重试停止并退出")}
                 </button>
