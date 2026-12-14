@@ -331,6 +331,11 @@ export default class RFB extends EventTargetMixin {
             if (viewOnly) {
                 // ungrab() sends the releases for keys still down on the server.
                 this._keyboard.ungrab();
+                // Releases queued behind a pending transfer will be blocked
+                // in view-only mode. Release any held wire modifiers now.
+                for (const [code, sym] of this._cageModifiers || []) {
+                    this._cageSendKey(sym, code, false);
+                }
             } else {
                 this._keyboard.grab();
             }

@@ -155,7 +155,14 @@ replace_once('    clipboardPasteFrom(text) {', '''    // Cage: serialize the cli
 replace_once('''    sendKey(keysym, code, down) {
         if (this._rfbConnectionState''', '''    sendKey(keysym, code, down) {
         if (this._cageInputChain) {
-            this._cageQueueInput(() => this._cageSendKey(keysym, code, down));
+            const queued = this._cageQueueInput(() => this._cageSendKey(keysym, code, down));
+            // A failed transfer cancels later input, but the guest may
+            // already be holding a modifier pressed before the transfer.
+            if (down === false && keysym) queued.catch(() => {
+                if (this._cageModifiers?.get(code) === keysym) {
+                    this._cageSendKey(keysym, code, false);
+                }
+            });
             return;
         }
         this._cageSendKey(keysym, code, down);

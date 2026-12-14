@@ -36,6 +36,7 @@ try {
       "_cageQueueInput",
       "_cagePasteKeys",
       "_handleKeyEvent",
+      "_cageSinkTakes",
       "_handleServerFenceMsg",
       "cageSetKeyboardTarget",
       "focus",
@@ -43,6 +44,7 @@ try {
     ])
       rfb[name] = RFB.prototype[name].bind(rfb);
     rfb._canvas = container.querySelector("canvas");
+    Object.defineProperty(rfb, "viewOnly", Object.getOwnPropertyDescriptor(RFB.prototype, "viewOnly"));
     rfb._keyboard = new Keyboard(rfb._canvas);
     rfb._rfbConnectionState = "connected";
     rfb._remoteCapsLock = rfb._remoteNumLock = null;
@@ -184,6 +186,44 @@ try {
   );
   assert.equal(await target.inputValue(), "");
   await clear();
+  // Windows may switch virtual desktops without sending WebView2 a blur
+  // or keyup. Ctrl is tracked by noVNC, Shift by the workbench.
+  for (const signal of ["blur", "cage-window-deactivated", "hidden", "view-only", "failed-transfer"]) {
+    await page.keyboard.down("Control");
+    // noVNC defers left Ctrl on Windows until it rules out AltGr.
+    await page.waitForFunction(() => probe.packets.some(p => p[0] === 4 && p[1] === 1));
+    await page.keyboard.down("Shift");
+    const smooth = await page.evaluate(async signal => {
+      const { rfb } = probe;
+      rfb._cageWheelSink = () => true;
+      rfb._cageWheelAt = -Infinity;
+      let finish;
+      const pending = new Promise((resolve, reject) => {
+        finish = signal === "failed-transfer" ? () => reject(new Error("transfer failed")) : resolve;
+      });
+      rfb._cageQueueInput(() => pending);
+      if (signal === "hidden" || signal === "view-only") {
+        Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+        document.dispatchEvent(new Event("visibilitychange"));
+        delete document.visibilityState;
+        if (signal === "view-only") rfb.viewOnly = true;
+      } else window.dispatchEvent(new Event(signal === "failed-transfer" ? "blur" : signal));
+      finish();
+      await rfb._cageInputChain.catch(error => {
+        if (signal !== "failed-transfer") throw error;
+      });
+      if (signal === "view-only") rfb.viewOnly = false;
+      return rfb._cageSinkTakes({ deltaMode: 0, deltaX: 0, deltaY: 1.25 });
+    }, signal);
+    assert.equal(smooth, true, signal + " must restore plain wheel scrolling");
+    await page.keyboard.up("Shift");
+    await page.keyboard.up("Control");
+    for (const sym of [0xffe3, 0xffe1]) {
+      assert.deepEqual((await keys()).filter(k => k.sym === sym).map(k => k.down),
+        [1, 0], signal + " must release each held modifier once");
+    }
+    await clear();
+  }
   await page.keyboard.press("Shift+Enter");
   assert.deepEqual((await keys()).map(({ sym, down }) => [sym, down]), [
     [0xffe1, 1], [0xff0d, 1], [0xff0d, 0], [0xffe1, 0],
@@ -416,6 +456,7 @@ try {
         passed: true,
         checks: [
           "real noVNC keyboard and RFB encoding",
+          "modifier release on blur, native deactivation, hide and queued transfer failure",
           "Shift+Enter and native modifier recovery",
           "English input",
           "fullwidth question mark and punctuation",
