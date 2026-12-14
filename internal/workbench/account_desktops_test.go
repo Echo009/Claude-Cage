@@ -582,6 +582,9 @@ func TestRestoreDefaultArchivesOnlyLegacyGUIData(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte("#!/bin/sh\n[ \"$*\" = 'systemctl stop desktop-session.service' ]\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\necho loaded\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	moved := []string{".config/Claude/file", ".cache/Claude/file", ".local/share/Claude/file"}
 	kept := []string{".claude/history", ".local/share/keyrings/key", ".local/share/desktop-profiles/account/data/file"}
 	for _, name := range append(append([]string{}, moved...), kept...) {

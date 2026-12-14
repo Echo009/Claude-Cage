@@ -10,9 +10,7 @@ action=${5:-start}
 if [[ $id == default && $action == restore-default ]]; then
   # Archive only the original Electron profile. Account-specific Desktop
   # homes, Claude Code data and the user's keyrings are separate.
-  # Same command as stopDefaultDesktop in claude_desktop.go: exit 5 means the
-  # unit is not loaded, so nothing is running (#1577).
-  if systemctl cat desktop-session.service >/dev/null 2>&1; then sudo systemctl stop desktop-session.service || [ $? -eq 5 ]; fi
+  stop_default_desktop
   python3 - <<'PYRESTORE'
 import os
 import tempfile

@@ -16,7 +16,9 @@ import (
 )
 
 //go:embed linux-account-desktop.sh
-var linuxAccountDesktop string
+var linuxAccountDesktopBody string
+
+var linuxAccountDesktop = "stop_default_desktop() {\n" + stopDefaultDesktop + "\n}\n" + linuxAccountDesktopBody
 
 type desktopEntry struct {
 	Generation     int    `json:"generation,omitempty"`

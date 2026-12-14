@@ -262,6 +262,7 @@ func runStopDefaultDesktop(t *testing.T, state string) error {
 		"sudo": "#!/bin/sh\nexec \"$@\"\n",
 		"systemctl": "#!/bin/sh\ncase \"$1:$SERVICE_STATE\" in\n" +
 			"stop:missing|stop:unloaded) echo 'Unit desktop-session.service not loaded.' >&2; exit 5 ;;\n" +
+			"show:missing|show:unloaded) echo not-found ;;\nshow:*) echo loaded ;;\n" +
 			"stop:stuck) exit 1 ;;\nstop:*) exit 0 ;;\n" +
 			"cat:missing) exit 1 ;;\ncat:*) exit 0 ;;\nesac\n",
 	} {
@@ -289,9 +290,44 @@ func TestDesktopUpdateContinuesWhenDesktopWasNeverOpened(t *testing.T) {
 	}
 }
 
-// Restoring the default Desktop stops it the same way before archiving.
-func TestAccountDesktopScriptStopsDefaultDesktopLikeUpdate(t *testing.T) {
-	if !strings.Contains(linuxAccountDesktop, "\n  "+stopDefaultDesktop+"\n") {
-		t.Fatal("restore-default must stop the default Desktop with stopDefaultDesktop")
+// #1480: exit 5 alone does not prove the service is absent. Never start
+// installing or move the user's profile after a failed query or stop.
+func TestDefaultDesktopStopFailureBlocksUpdateAndRestore(t *testing.T) {
+	for _, code := range []int{5, 23, 42} {
+		for _, action := range []string{"update", "restore"} {
+			t.Run(action+strconv.Itoa(code), func(t *testing.T) {
+				home, err := filepath.EvalSymlinks(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				profile := filepath.Join(home, ".config/Claude")
+				if err := os.MkdirAll(profile, 0700); err != nil {
+					t.Fatal(err)
+				}
+				const service = `sudo() { "$@"; }
+systemctl() {
+  case "$1" in
+    show|cat) if [ "$STATUS" = 42 ]; then return 42; fi; echo loaded ;;
+    stop) return "$STATUS" ;;
+  esac
+}
+`
+				cmd := exec.Command("sh", "-c", service+"set -e\n"+stopDefaultDesktop+"\ntouch \"$HOME/install\"")
+				if action == "restore" {
+					cmd = exec.Command("bash", "-c", service+linuxAccountDesktop, "--", "default", "default", "stop", "legacy", "restore-default")
+				}
+				cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "STATUS=" + strconv.Itoa(code)}
+				out, err := cmd.CombinedOutput()
+				if err == nil || cmd.ProcessState.ExitCode() != code {
+					t.Fatalf("want exit %d, got %v %s", code, err, out)
+				}
+				if _, err := os.Stat(profile); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(filepath.Join(home, "install")); !os.IsNotExist(err) {
+					t.Fatal("started installing")
+				}
+			})
+		}
 	}
 }
