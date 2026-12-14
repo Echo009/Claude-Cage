@@ -558,6 +558,20 @@ function Get-VerifiedDependency {
     return $path
 }
 
+function Get-WindowsCloudKitDependencies {
+    param([Parameter(Mandatory)][string]$Node)
+    # Let the bundler select online architectures. Use the same HTTPS fallback
+    # and digest checks as the other Windows build artifacts.
+    $kit = Join-Path $PSScriptRoot 'bundle-cloud-kit.mjs'
+    $cache = Join-Path (Split-Path $PSScriptRoot -Parent) '_output/linux-deps'
+    $assets = Invoke-BuildTool $Node @($kit, '--list-dependencies') | ConvertFrom-Json
+    foreach ($asset in $assets) {
+        $dependency = @{ file = $asset.file; url = $asset.url; hash = $asset.sha256; algorithm = 'SHA256' }
+        $path = Get-VerifiedDependency $dependency $cache
+        Write-Host "Verified cloud kit dependency at $path"
+    }
+}
+
 function Assert-SevenZipFormats {
     param([string]$SevenZip)
     # Minimal builds named 7z.exe can lack the PE/NSIS handlers needed for the

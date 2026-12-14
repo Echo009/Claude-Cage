@@ -43,6 +43,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $resources 'client-only'), '')
     [IO.File]::WriteAllText((Join-Path $app 'Cage.client-id'), 'io.github.lee-xeo.claude-cage-client')
     [IO.File]::WriteAllText((Join-Path $app 'version.txt'), $version)
+    Get-WindowsCloudKitDependencies $node
     Invoke-BuildTool $node @('scripts/bundle-cloud-kit.mjs', $resources)
     Invoke-BuildTool $node @('scripts/collect-app-licenses.mjs', (Join-Path $resources 'licenses'))
     $assets = Get-Content -LiteralPath 'desktop/windows/obj/project.assets.json' -Raw | ConvertFrom-Json
