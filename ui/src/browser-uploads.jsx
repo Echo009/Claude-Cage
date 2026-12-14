@@ -6,6 +6,22 @@ import { Modal } from "./views";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 
+function uploadAction(request, name) {
+  const path = !request.target || request.target === "browser" ? `/browser/upload-${name}` : `/input/files/${name}`;
+  return api(path, fileInputActionPayload(request));
+}
+
+// Retry only if a later poll still reports this chooser. The view filters
+// requests on each render, but keeps the original objects from the poll.
+function cancelUpload(request, pending, onError) {
+  const connection = getClientContext().connection_id;
+  void uploadAction(request, "cancel").catch(error => {
+    if (connection !== getClientContext().connection_id) return;
+    pending.set(request.id, { request, connection });
+    if (error.status !== 409) onError?.(error.message);
+  });
+}
+
 export function BrowserUploads({ requests = [], onStatus }) {
   const tr = useTranslation();
   const [hidden, setHidden] = useState([]);
@@ -14,6 +30,17 @@ export function BrowserUploads({ requests = [], onStatus }) {
   const [error, setError] = useState("");
   const [percent, setPercent] = useState(0);
   const transfer = useRef();
+  const pendingCancels = useRef(new Map());
+  useEffect(() => {
+    const pending = pendingCancels.current;
+    for (const [id, previous] of pending) {
+      const next = requests.find(item => item.id === id);
+      if (next === previous.request) continue;
+      // Delete before dispatch so an in-flight cancel is never repeated.
+      pending.delete(id);
+      if (next && previous.connection === getClientContext().connection_id) cancelUpload(next, pending);
+    }
+  }, [requests]);
   useEffect(() => {
     setProgress("");
     setError("");
@@ -21,8 +48,6 @@ export function BrowserUploads({ requests = [], onStatus }) {
   }, [request?.id]);
   if (!request) return null;
   const target = request.target || "browser";
-  const action = (name) => target === "browser" ? `/browser/upload-${name}` : `/input/files/${name}`;
-  const body = fileInputActionPayload(request);
   const connection = getClientContext().connection_id;
   const active = () => connection === getClientContext().connection_id;
   const close = () => {
@@ -34,13 +59,11 @@ export function BrowserUploads({ requests = [], onStatus }) {
     transfer.current?.abort();
     if (!active()) return;
     close();
-    void api(action("cancel"), body).catch(error => {
-      if (active() && error.status !== 409) onStatus(error.message);
-    });
+    cancelUpload(request, pendingCancels.current, onStatus);
   };
   const finish = async (controller) => {
     if (controller.signal.aborted || !active()) return;
-    await api(action("finish"), body);
+    await uploadAction(request, "finish");
     if (controller.signal.aborted) return;
     close();
     onStatus("所选文件已交给应用，请在应用中确认上传结果");
@@ -49,7 +72,7 @@ export function BrowserUploads({ requests = [], onStatus }) {
     if (controller.signal.aborted || !active()) return;
     close();
     // Discard the partial batch without replacing the reason it failed.
-    void api(action("cancel"), body).catch(() => {});
+    cancelUpload(request, pendingCancels.current);
     onStatus(tr("{0}；请重新点击上传按钮", localizeBackendMessage(error.message, tr)));
   };
   const select = async (files) => {

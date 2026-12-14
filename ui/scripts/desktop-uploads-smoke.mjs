@@ -16,6 +16,8 @@ for (const native of [false, true]) {
   const independent = request(account.id);
   const uploads = [request("default"), first, independent, second, last];
   const choices = [], transfers = [], actions = [];
+  let release;
+  const delayedCancel = new Promise(resolve => { release = resolve; });
   const display = await startDisplay(process.env.CAGE_UI_URL || "http://127.0.0.1:5198", {
     // WebKit doesn't expose file data through Playwright request interception.
     async onUpload(req, res) {
@@ -57,12 +59,15 @@ for (const native of [false, true]) {
         await page.route("**/api/desktop-apps/qa/editor/**", route => route.fulfill({ json: {
           installed: true, running: true, id: editor, password: "fixture",
         } }));
-        await page.route("**/api/input/files/**", route => {
+        await page.route("**/api/input/files/**", async route => {
           const req = route.request(), url = new URL(req.url()), path = url.pathname.split("/").at(-1);
           if (path === "requests") return route.fulfill({ json: { uploads, downloads: [], opens: [] } });
           if (url.pathname.startsWith("/api/input/files/desktop/")) return route.continue();
           actions.push([path, req.postDataJSON()]);
-          if (native && path === "cancel" && actions.length <= 2) return route.fulfill({ status: 409, body: "请求已结束" });
+          if (path === "cancel" && actions.length <= (native ? 2 : 3)) {
+            return route.fulfill({ status: native || actions.length === 2 ? 409 : 503, body: "暂时无法取消" });
+          }
+          if (!native && path === "cancel" && req.postDataJSON().id === last.id) await delayedCancel;
           return route.fulfill({ json: {} });
         });
       },
@@ -78,6 +83,12 @@ for (const native of [false, true]) {
       for (let i = 0; i < 80 && actions.length < count; i++) await page.waitForTimeout(25);
       assert.equal(actions.length, count);
     };
+    const nextPoll = async () => {
+      const response = page.waitForResponse("**/api/input/files/desktop/requests");
+      await page.clock.fastForward(5000);
+      await (await response).finished();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    };
     if (!native) {
       const file = { name: "中文 +.txt", mimeType: "text/plain", buffer: Buffer.from("shared sample") };
       await dialog.locator("input[multiple]").setInputFiles(file);
@@ -88,7 +99,22 @@ for (const native of [false, true]) {
       await page.getByText(/请重新点击上传按钮/).first().waitFor();
       await waitActions(3);
       assert.deepEqual(transfers, [first, last].map(item => [item.id, file.name, file.buffer.toString()]));
-      assert.deepEqual(actions, [["finish", body(first)], ["cancel", body(second)], ["cancel", body(last)]]);
+      await page.clock.fastForward(5000);
+      await waitActions(5);
+      const cancel = id => actions.filter(([path, payload]) => path === "cancel" && payload.id === id).length;
+      assert.equal(cancel(second.id), 2);
+      assert.equal(cancel(last.id), 2);
+      assert.deepEqual(actions[0], ["finish", body(first)]);
+      for (const [, payload] of actions.slice(1)) assert.equal(payload.desktop, editor);
+      // Don't repeat an acknowledged or still in-flight cancellation.
+      await nextPoll();
+      assert.equal(actions.length, 5);
+      const confirmed = page.waitForResponse("**/api/input/files/cancel");
+      release();
+      await (await confirmed).finished();
+      await nextPoll();
+      assert.equal(actions.length, 5);
+      assert.ok(!await dialog.isVisible());
     } else {
       await waitActions(3);
       await page.clock.fastForward(5000);
@@ -102,12 +128,13 @@ for (const native of [false, true]) {
     await page.getByRole("button", { name: "Claude Desktop", exact: true }).click();
     await page.getByRole("button", { name: /工作账号.*运行中/ }).press("Enter");
     if (!native) await page.getByRole("button", { name: "取消上传" }).click();
-    await waitActions(native ? 6 : 4);
+    await waitActions(6);
     assert.deepEqual(actions.at(-1), [native ? "finish" : "cancel", body(independent)]);
     await page.locator(".account-desktop-screen canvas").click();
     assert.deepEqual(errors, []);
     console.log(native ? "Native bridge" : "Web", "PASS: plugin upload, cancel, failure and stale requests across three instances");
   } finally {
+    release();
     await fixture?.browser.close();
     await display.close();
   }
