@@ -3,7 +3,6 @@ package workbench
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"sync"
@@ -16,17 +15,13 @@ func TestHelperHangingGuestSession(t *testing.T) {
 	if os.Getenv("CAGE_TEST_GUEST_SESSION_HELPER") != "1" {
 		return
 	}
-	if os.Getenv("CAGE_TEST_GUEST_SESSION_SLEEP") == "1" {
-		time.Sleep(5 * time.Second)
-		os.Exit(0)
+	if os.Getenv("CAGE_TEST_GUEST_SESSION_READY") == "1" {
+		time.Sleep(120 * time.Millisecond)
+		_, _ = os.Stdout.WriteString(guestSessionReady + "\n")
+		_ = os.Stdout.Sync()
 	}
-	// Block until stdin closes so openGuestSession stays waiting on ReadString.
-	buf := make([]byte, 1)
-	for {
-		if _, err := os.Stdin.Read(buf); err != nil {
-			os.Exit(0)
-		}
-	}
+	time.Sleep(5 * time.Second)
+	os.Exit(0)
 }
 
 func TestGuestSessionRunInputDoesNotBlockShortContextOrCloseDuringStartup(t *testing.T) {
@@ -38,7 +33,7 @@ func TestGuestSessionRunInputDoesNotBlockShortContextOrCloseDuringStartup(t *tes
 	hangingCmd := func(ctx context.Context) *exec.Cmd {
 		starts.Add(1)
 		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestHelperHangingGuestSession$")
-		cmd.Env = append(os.Environ(), "CAGE_TEST_GUEST_SESSION_HELPER=1", "CAGE_TEST_GUEST_SESSION_SLEEP=1")
+		cmd.Env = append(os.Environ(), "CAGE_TEST_GUEST_SESSION_HELPER=1")
 		return cmd
 	}
 
@@ -90,29 +85,58 @@ func TestGuestSessionRunInputDoesNotBlockShortContextOrCloseDuringStartup(t *tes
 }
 
 func TestGuestSessionCloseInvalidatesInFlightStartupConnection(t *testing.T) {
-	// Verify that incrementing gen during close() discards a startup connection
-	// that finishes after close() was called.
-	session := &guestSession{}
-	session.mu.Lock()
-	startGen := session.gen
-	session.opening = true
-	wait := make(chan struct{})
-	session.openDone = wait
-	session.mu.Unlock()
-
-	session.close()
-
-	session.mu.Lock()
-	stale := session.gen != startGen
-	session.opening = false
-	session.openDone = nil
-	session.mu.Unlock()
-	close(wait)
-	if !stale {
-		t.Fatal(fmt.Sprintf("expected generation to advance on close(), still %d", startGen))
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var starts atomic.Int32
+	slowReadyCmd := func(ctx context.Context) *exec.Cmd {
+		starts.Add(1)
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestHelperHangingGuestSession$")
+		cmd.Env = append(os.Environ(), "CAGE_TEST_GUEST_SESSION_HELPER=1", "CAGE_TEST_GUEST_SESSION_READY=1")
+		return cmd
 	}
 
-	// Ensure concurrent close + opening checks stay race-free.
+	session := &guestSession{}
+	lifetime, cancelLifetime := context.WithCancel(context.Background())
+	defer cancelLifetime()
+
+	type runResult struct {
+		sent bool
+		err  error
+	}
+	resCh := make(chan runResult, 1)
+	go func() {
+		_, sent, runErr := session.run(context.Background(), lifetime, slowReadyCmd, "true")
+		resCh <- runResult{sent: sent, err: runErr}
+	}()
+
+	// Wait until the startup attempt is in flight, then close the session.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		session.mu.Lock()
+		opening := session.opening
+		session.mu.Unlock()
+		if opening {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	session.close()
+
+	select {
+	case res := <-resCh:
+		if res.sent || !errors.Is(res.err, errGuestSessionEnded) {
+			t.Fatalf("expected unsent errGuestSessionEnded after close(), got sent=%v err=%v", res.sent, res.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight session.run() did not return promptly after close()")
+	}
+	if got := starts.Load(); got != 1 {
+		t.Fatalf("close() must not trigger a second startup attempt, got %d starts", got)
+	}
+
+	// Ensure concurrent close calls stay race-free.
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Add(1)

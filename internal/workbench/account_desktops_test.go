@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
@@ -627,5 +628,25 @@ func TestAccountDesktopActionTimeoutMatchesColdStartForStart(t *testing.T) {
 	}
 	if got := accountDesktopActionTimeout("stop"); got != 100*time.Second {
 		t.Fatalf("unexpected non-start timeout: %v", got)
+	}
+	for _, want := range []string{
+		"start_timeout=45",
+		"if [[ $action == start ]]; then start_timeout=180; fi",
+		`--property="TimeoutStartSec=$start_timeout"`,
+	} {
+		if !strings.Contains(linuxAccountDesktop, want) {
+			t.Fatalf("linux-account-desktop.sh missing %q", want)
+		}
+	}
+}
+
+func TestTruncateUTF8PreservesCharacterBoundaries(t *testing.T) {
+	raw := strings.Repeat("中文错", 500)
+	truncated := truncateUTF8(raw, 1024)
+	if !utf8.ValidString(truncated) {
+		t.Fatalf("truncated string is not valid UTF-8")
+	}
+	if !strings.HasSuffix(truncated, "...") {
+		t.Fatalf("expected ellipsis suffix, got %q", truncated)
 	}
 }

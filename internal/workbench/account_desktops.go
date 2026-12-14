@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
@@ -196,11 +197,19 @@ func accountDesktopActionTimeout(action string) time.Duration {
 	return 100 * time.Second
 }
 
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
+	}
+	return s[:maxBytes] + "..."
+}
+
 func logAccountDesktopFailure(action, instance string, err error, output []byte) {
 	if trimmed := strings.TrimSpace(diagnostics.Redact(string(output))); trimmed != "" {
-		if len(trimmed) > 1024 {
-			trimmed = trimmed[:1024] + "..."
-		}
+		trimmed = truncateUTF8(trimmed, 1024)
 		diagnostics.Log("warn", "account-desktop", fmt.Sprintf("action=%s instance=%s err=%v output=%s", action, instance, err, trimmed))
 		return
 	}

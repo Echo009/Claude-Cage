@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -44,28 +45,39 @@ type guestSessionReply struct {
 // shell and several processes on both sides, while status polls and display
 // changes arrive every second or two. It closes after a short idle period.
 type guestSession struct {
-	mu       sync.Mutex
-	conn     *guestSessionConn
-	opening  bool
-	openDone chan struct{}
-	gen      uint64
-	retryAt  time.Time
-	idle     *time.Timer
+	mu         sync.Mutex
+	conn       *guestSessionConn
+	opening    bool
+	openDone   chan struct{}
+	openCancel context.CancelFunc
+	gen        uint64
+	retryAt    time.Time
+	idle       *time.Timer
 }
 
 type guestSessionConn struct {
-	cancel  context.CancelFunc
-	stdin   io.WriteCloser
-	writing sync.Mutex
-	mu      sync.Mutex
-	waiting map[uint64]chan guestSessionReply
-	next    uint64
-	ended   chan struct{}
+	cancel    context.CancelFunc
+	stdin     io.WriteCloser
+	stdout    io.Closer
+	closeOnce sync.Once
+	writing   sync.Mutex
+	mu        sync.Mutex
+	waiting   map[uint64]chan guestSessionReply
+	next      uint64
+	ended     chan struct{}
 	// timeouts counts requests that timed out since the last reply.
 	timeouts atomic.Int32
 }
 
-func (c *guestSessionConn) close() { c.cancel(); _ = c.stdin.Close() }
+func (c *guestSessionConn) close() {
+	c.closeOnce.Do(func() {
+		c.cancel()
+		_ = c.stdin.Close()
+		if c.stdout != nil {
+			_ = c.stdout.Close()
+		}
+	})
+}
 
 func (c *guestSessionConn) alive() bool {
 	select {
@@ -121,17 +133,23 @@ func openGuestSession(parent context.Context, command func(context.Context) *exe
 		cancel()
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	stdoutRead, stdoutWrite, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
 		cancel()
 		return nil, err
 	}
+	cmd.Stdout = stdoutWrite
 	if err = cmd.Start(); err != nil {
+		_ = stdoutRead.Close()
+		_ = stdoutWrite.Close()
+		_ = stdin.Close()
 		cancel()
 		return nil, err
 	}
-	conn := &guestSessionConn{cancel: cancel, stdin: stdin, waiting: map[uint64]chan guestSessionReply{}, ended: make(chan struct{})}
-	output := bufio.NewReaderSize(stdout, 64<<10)
+	_ = stdoutWrite.Close()
+	conn := &guestSessionConn{cancel: cancel, stdin: stdin, stdout: stdoutRead, waiting: map[uint64]chan guestSessionReply{}, ended: make(chan struct{})}
+	output := bufio.NewReaderSize(stdoutRead, 64<<10)
 	ready := make(chan error, 1)
 	readDone := make(chan struct{})
 	go func() {
@@ -199,9 +217,16 @@ func (g *guestSession) runInput(ctx context.Context, lifetime context.Context, c
 		g.conn = nil
 		if g.opening {
 			wait := g.openDone
+			waitGen := g.gen
 			g.mu.Unlock()
 			select {
 			case <-wait:
+				g.mu.Lock()
+				closed := g.gen != waitGen
+				g.mu.Unlock()
+				if closed {
+					return reply, false, errGuestSessionEnded
+				}
 				continue
 			case <-ctx.Done():
 				return reply, false, ctx.Err()
@@ -211,32 +236,46 @@ func (g *guestSession) runInput(ctx context.Context, lifetime context.Context, c
 			g.mu.Unlock()
 			return reply, false, errGuestSessionEnded
 		}
+		openCtx, openCancel := context.WithCancel(lifetime)
 		g.opening = true
 		wait := make(chan struct{})
 		g.openDone = wait
+		g.openCancel = openCancel
 		startGen := g.gen
 		g.mu.Unlock()
 
 		var openErr error
 		go func() {
-			opened, e := openGuestSession(lifetime, command)
+			opened, e := openGuestSession(openCtx, command)
 			g.mu.Lock()
-			g.opening = false
-			g.openDone = nil
-			if e != nil {
-				if g.gen == startGen {
+			if g.gen == startGen {
+				g.opening = false
+				g.openDone = nil
+				g.openCancel = nil
+				if e != nil {
 					g.retryAt = time.Now().Add(guestSessionRetry)
+					openErr = e
+					g.mu.Unlock()
+					openCancel()
+					close(wait)
+					return
 				}
-				openErr = e
-			} else if g.gen != startGen {
+				prevCancel := opened.cancel
+				opened.cancel = func() {
+					prevCancel()
+					openCancel()
+				}
+				g.conn = opened
 				g.mu.Unlock()
-				opened.close()
 				close(wait)
 				return
-			} else {
-				g.conn = opened
 			}
 			g.mu.Unlock()
+			openCancel()
+			if opened != nil {
+				opened.close()
+			}
+			openErr = errGuestSessionEnded
 			close(wait)
 		}()
 
@@ -334,16 +373,25 @@ func (g *guestSession) release(conn *guestSessionConn) {
 // close ends the connection; a script still running on it reports an error.
 func (g *guestSession) close() {
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	g.gen++
 	if g.idle != nil {
 		g.idle.Stop()
+		g.idle = nil
 	}
-	if g.conn != nil {
-		g.conn.close()
-		g.conn = nil
-	}
+	conn := g.conn
+	g.conn = nil
+	openCancel := g.openCancel
+	g.opening = false
+	g.openDone = nil
+	g.openCancel = nil
 	g.retryAt = time.Time{}
+	g.mu.Unlock()
+	if openCancel != nil {
+		openCancel()
+	}
+	if conn != nil {
+		conn.close()
+	}
 }
 
 // guestShared runs a script on the shared connection. ok is false when the
