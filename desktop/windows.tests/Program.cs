@@ -1,5 +1,22 @@
 using Cage.Windows;
 
+// Exercise the process and JSON boundary, including output that must never be displayed.
+if (args is ["desktop", "--json", var fixture])
+{
+    Console.Error.WriteLine("private stderr");
+    if (fixture == "failed") { Console.WriteLine("private stdout"); Environment.Exit(23); }
+    if (fixture == "empty") Environment.Exit(17);
+    if (fixture == "invalid") Console.WriteLine("private stdout");
+    if (fixture == "ready") Console.WriteLine("""{"status":"ready","url":"http://localhost:6060/#test"}""");
+    if (fixture == "spoof") { Console.WriteLine("""{"message":"private stdout"}"""); Environment.Exit(11); }
+    if (fixture == "structured")
+    {
+        Console.WriteLine("""{"status":"error","message":"Keep this message"}""");
+        Environment.Exit(7);
+    }
+    return;
+}
+
 if (args is ["smoke-wait", var smokeRelease])
 {
     using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -34,6 +51,26 @@ if (InstallerExit.RegistrationIncomplete is 0 or 2
     || !InstallerExit.RegistrationSwitch.StartsWith('/')
     || InstallerExit.RegistrationSwitch.Contains(' '))
     throw new Exception("registration exit contract is invalid");
+foreach (var (kind, expected) in new[] { ("failed", "exit=23"), ("empty", "exit=17"), ("spoof", "exit=11"),
+    ("invalid", "stdout=invalid-json"), ("blank", "stdout=empty") })
+{
+    try { await Backend.JsonAt(Environment.ProcessPath!, ["desktop", "--json", kind]); }
+    catch (Backend.DesktopFailure error) when (error.Message == expected) { continue; }
+    throw new Exception("Missing startup error for " + kind);
+}
+var structured = await Backend.JsonAt(Environment.ProcessPath!, ["desktop", "--json", "structured"]);
+if (structured.Exit != 7 || structured.Data.Text("message") != "Keep this message")
+    throw new Exception("Structured startup error lost");
+var ready = await Backend.JsonAt(Environment.ProcessPath!, ["desktop", "--json", "ready"]);
+if (ready.Exit != 0 || ready.Data.Text("url") != "http://localhost:6060/#test")
+    throw new Exception("Valid desktop entry lost");
+try
+{
+    await Backend.JsonAt(Path.Combine(AppContext.BaseDirectory, "private-路径", "missing.exe"), ["desktop", "--json"]);
+    throw new Exception("Missing backend unexpectedly started");
+}
+catch (Backend.DesktopFailure error) when (error.Message.StartsWith("launch=") && int.TryParse(error.Message[7..], out _)) { }
+Console.WriteLine("Desktop startup: process exits, malformed output, launch failures, structured errors and ready entry passed.");
 await AppUpdaterTests.Run();
 await CliUpdateTests.Run();
 InstallerDiagnosticTests.Run();

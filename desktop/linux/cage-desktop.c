@@ -196,31 +196,48 @@ static gboolean command_timeout(gpointer data) {
     g_subprocess_force_exit(command->process);
     return G_SOURCE_REMOVE;
 }
+static void bootstrapped(JsonObject *object, const GError *error, gpointer data);
+#define DESKTOP_OUTPUT_ERROR (g_quark_from_static_string("desktop-output-error"))
+
+static GError *desktop_output_error(GSubprocess *process, gsize length) {
+    if (g_subprocess_get_if_signaled(process))
+        return g_error_new(DESKTOP_OUTPUT_ERROR, 0, "signal=%d", g_subprocess_get_term_sig(process));
+    int status = g_subprocess_get_exit_status(process);
+    if (status) return g_error_new(DESKTOP_OUTPUT_ERROR, 0, "exit=%d", status);
+    return g_error_new_literal(DESKTOP_OUTPUT_ERROR, 0, length ? "stdout=invalid-json" : "stdout=empty");
+}
 static void command_finished(GObject *source, GAsyncResult *result, gpointer data) {
     Command *command = data;
     GError *error = NULL;
-    char *output = NULL;
+    GBytes *bytes = NULL;
     JsonParser *parser = json_parser_new();
     JsonObject *object = NULL;
     if (command->deadline) g_source_remove(command->deadline);
     app.backend_commands--;
     if (clipboard_sends) g_ptr_array_remove(clipboard_sends, command);
-    if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &output, NULL, &error)) {
-        if (!output || strlen(output) > command->output_limit || !json_parser_load_from_data(parser, output, -1, NULL) ||
-            !JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser))) {
-            g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "Cage 后台未返回有效状态，请查看私有配置中的 logs/。");
-        } else {
+    if (g_subprocess_communicate_finish(G_SUBPROCESS(source), result, &bytes, NULL, &error)) {
+        gsize length = 0;
+        const char *output = bytes ? g_bytes_get_data(bytes, &length) : NULL;
+        if (length && length <= command->output_limit && g_utf8_validate(output, length, NULL) &&
+            json_parser_load_from_data(parser, output, length, NULL) && JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser)))
             object = json_node_get_object(json_parser_get_root(parser));
-            if (!g_subprocess_get_successful(command->process)) {
-                const char *message = text_member(object, "message");
-                g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                    *message ? message : "Cage 后台操作失败，请查看 logs/。");
-            }
+
+        gboolean success = g_subprocess_get_successful(command->process);
+        const char *message = text_member(object, "message");
+        if (command->callback == bootstrapped) {
+            const char *status = text_member(object, "status");
+            if (!strcmp(status, "error") ? !*message : !success || !*status)
+                error = desktop_output_error(command->process, length);
+        } else if (!object) {
+            g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "Cage 后台未返回有效状态，请查看私有配置中的 logs/。");
+        } else if (!success) {
+            g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                *message ? message : "Cage 后台操作失败，请查看 logs/。");
         }
     }
     command->callback(object, error, command->data);
     g_clear_error(&error);
-    g_free(output);
+    g_clear_pointer(&bytes, g_bytes_unref);
     g_object_unref(parser);
     g_object_unref(command->process);
     g_object_unref(command->cancel);
@@ -251,7 +268,7 @@ static Command *backend_arguments_limited(const char *const *args, guint seconds
     command->output_limit = output_limit;
     command->deadline = g_timeout_add_seconds(seconds, command_timeout, command);
     app.backend_commands++;
-    g_subprocess_communicate_utf8_async(process, NULL, command->cancel, command_finished, command);
+    g_subprocess_communicate_async(process, NULL, command->cancel, command_finished, command);
     return command;
 }
 static Command *backend_arguments(const char *const *args, guint seconds, BackendCallback callback, gpointer data) {
@@ -344,11 +361,14 @@ static gboolean quit_idle(gpointer data) {
     g_application_quit(G_APPLICATION(app.application));
     return G_SOURCE_REMOVE;
 }
-static void show_error(const char *message) {
-    diagnostic_event(message);
+static void display_error(const char *message) {
     gtk_label_set_text(GTK_LABEL(app.status), ui_text(message));
     gtk_stack_set_visible_child_name(GTK_STACK(app.stack), "status");
     gtk_widget_show(app.retry);
+}
+static void show_error(const char *message) {
+    diagnostic_event(message);
+    display_error(message);
 }
 static void reply_json(WebKitScriptMessageReply *reply, JSCContext *context, const char *json) {
     JSCValue *value = jsc_value_new_from_json(context, json);
@@ -1513,21 +1533,20 @@ static void bootstrapped(JsonObject *object, const GError *error, gpointer data)
     app.bootstrapping = FALSE;
     gtk_widget_set_sensitive(app.retry, TRUE);
     if (error) {
-        diagnostic_event(error->message);
-        gboolean chinese = FALSE;
-        for (const char *p = error->message; *p; p = g_utf8_next_char(p)) {
-            gunichar value = g_utf8_get_char(p);
-            if (value >= 0x4E00 && value <= 0x9FFF) { chinese = TRUE; break; }
+        if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)) {
+            show_error("启动工作台失败：等待本机后台响应超时。请点击“重试连接”；仍失败时请保留此提示并反馈给维护者。");
+            return;
         }
-        if (chinese) show_error(error->message);
-        else {
-            char *code = g_strdup_printf("%d", error->code);
-            char *message = ui_format("启动工作台失败：本机后台未返回可识别的原因（错误代码 {0}）。请点击“重试连接”；仍失败时请保留此提示并反馈给维护者。", code);
-            show_error(message); g_free(message); g_free(code);
-        }
+        char *code = error->domain == DESKTOP_OUTPUT_ERROR ? g_strdup(error->message) : g_strdup_printf("launch=%d", error->code);
+        char *message = ui_format("启动工作台失败：本机后台未返回可识别的原因（错误代码 {0}）。请点击“重试连接”；仍失败时请保留此提示并反馈给维护者。", code);
+        show_error(message); g_free(message); g_free(code);
         return;
     }
     const char *status = text_member(object, "status");
+    if (!strcmp(status, "error")) {
+        display_error(text_member(object, "message"));
+        return;
+    }
     app.needs_update = strcmp(status, "ready") != 0;
     if (!strcmp(status, "upgrade_pending")) {
         gtk_label_set_text(GTK_LABEL(app.status), text_member(object, "message"));

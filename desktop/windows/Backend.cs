@@ -142,20 +142,43 @@ internal static class Backend
     public static Task<(int Exit, JsonElement Data)> Json(string[] arguments, CancellationToken cancellation = default, TimeSpan? deadline = null, int outputLimit = 65536) =>
         JsonAt(Executable, arguments, cancellation, deadline, outputLimit);
 
+    internal sealed class DesktopFailure(string code) : IOException(code);
+
     public static async Task<(int Exit, JsonElement Data)> JsonAt(string executable, string[] arguments, CancellationToken cancellation = default, TimeSpan? deadline = null, int outputLimit = 65536)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(deadline ?? TimeSpan.FromMinutes(3));
         using var process = new Process { StartInfo = StartInfo(executable, arguments) };
-        if (!process.Start()) throw new IOException("无法启动 Cage 后台");
+        bool desktop = arguments is ["desktop", ..];
+        try
+        {
+            if (!process.Start()) throw new IOException("无法启动 Cage 后台");
+        }
+        catch (System.ComponentModel.Win32Exception error) when (desktop)
+        {
+            throw new DesktopFailure($"launch={error.NativeErrorCode}");
+        }
         using var abort = timeout.Token.Register(() => { try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { } });
         try
         {
             var errors = Drain(process.StandardError, timeout.Token);
             var text = await ReadLimited(process.StandardOutput, outputLimit, timeout.Token);
             await process.WaitForExitAsync(timeout.Token); await errors;
-            try { return (process.ExitCode, JsonDocument.Parse(text).RootElement.Clone()); }
-            catch (JsonException) { throw new IOException("Cage 后台未返回有效状态，请查看工作台日志"); }
+            var exit = process.ExitCode;
+            try
+            {
+                using var document = JsonDocument.Parse(text);
+                var data = document.RootElement;
+                if (!desktop) return (exit, data.Clone());
+                var status = data.ValueKind == JsonValueKind.Object ? data.Text("status") : "";
+                if (status == "error" ? data.Text("message").Length > 0 : exit == 0 && status.Length > 0)
+                    return (exit, data.Clone());
+            }
+            catch (JsonException)
+            {
+                if (!desktop) throw new IOException("Cage 后台未返回有效状态，请查看工作台日志");
+            }
+            throw new DesktopFailure(exit != 0 ? $"exit={exit}" : text.Length == 0 ? "stdout=empty" : "stdout=invalid-json");
         }
         finally
         {

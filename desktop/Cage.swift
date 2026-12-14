@@ -356,9 +356,13 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         }
     }
     private func action(_ name: String) { webView.evaluateJavaScript("window.cageNativeAction?.('\(name)')", completionHandler: nil) }
-    private func requestEntry(options: [String] = [], _ completion: @escaping (Result<DesktopEntry, Error>) -> Void) {
+    private enum DesktopFailure: Error {
+        case code(String)
+        case reported(String)
+    }
+    private func requestEntry(options: [String] = [], _ completion: @escaping (Result<DesktopEntry, DesktopFailure>) -> Void) {
         guard let executable = Bundle.main.url(forResource: "cage", withExtension: nil) else {
-            completion(.failure(NSError(domain: "Cage", code: 1))); return
+            completion(.failure(.code("launch=missing"))); return
         }
         DispatchQueue.global(qos: .userInitiated).async {
             let process = Process(); process.executableURL = executable; process.arguments = ["desktop", "--json"] + options
@@ -370,16 +374,27 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
                 try process.run()
                 let data = output.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
-                let result = try JSONSerialization.jsonObject(with: data) as? [String:Any]
-                let message = result?["message"] as? String ?? "工作台未能启动，请重试连接。"
-                guard process.terminationStatus == 0, let status = result?["status"] as? String else { throw NSError(domain:"Cage", code:1, userInfo:[NSLocalizedDescriptionKey:message]) }
+                let result = (try? JSONSerialization.jsonObject(with: data)) as? [String:Any]
+                let status = result?["status"] as? String ?? ""
+                let message = result?["message"] as? String ?? ""
+                if status == "error" && !message.isEmpty { throw DesktopFailure.reported(message) }
+                if process.terminationStatus != 0 {
+                    let kind = process.terminationReason == .uncaughtSignal ? "signal" : "exit"
+                    throw DesktopFailure.code("\(kind)=\(process.terminationStatus)")
+                }
+                guard !status.isEmpty, status != "error" else {
+                    throw DesktopFailure.code(data.isEmpty ? "stdout=empty" : "stdout=invalid-json")
+                }
                 if status == "upgrade_pending" {
-                    DispatchQueue.main.async { completion(.success(DesktopEntry(status:status, url:nil, message:message))) }
+                    DispatchQueue.main.async { completion(.success(DesktopEntry(status:status, url:nil, message:message.isEmpty ? "工作台未能启动，请重试连接。" : message))) }
                     return
                 }
-                guard let raw = result?["url"] as? String, let url = URL(string: raw), url.scheme == "http", url.host == "localhost", url.port != nil, url.fragment?.isEmpty == false else { throw NSError(domain:"Cage", code:1, userInfo:[NSLocalizedDescriptionKey:message]) }
+                guard let raw = result?["url"] as? String, let url = URL(string: raw), url.scheme == "http", url.host == "localhost", url.port != nil, url.fragment?.isEmpty == false else { throw DesktopFailure.code("stdout=invalid-entry") }
                 DispatchQueue.main.async { completion(.success(DesktopEntry(status:status, url:url, message:""))) }
-            } catch { DispatchQueue.main.async { completion(.failure(error)) } }
+            } catch {
+                let failure = error as? DesktopFailure ?? .code("launch=\((error as NSError).code)")
+                DispatchQueue.main.async { completion(.failure(failure)) }
+            }
         }
     }
     private func bootstrap(options: [String] = []) {
@@ -397,12 +412,11 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
                 let appTitle = "Cage"
                 self.window.title = self.controllerNeedsUpdate ? CageLanguage.text("Cage（更新待完成）") : appTitle
                 if let url = entry.url { self.expectedPort = url.port!; self.webView.load(URLRequest(url: url)) }
-                else { self.showError(entry.message); self.completeUpdateButton.isHidden = false; self.existingEnvironmentButton.isHidden = false }
-            case .failure(let error):
-                CageDiagnostics.record("Workbench startup failed: \(error)")
-                let message = error.localizedDescription
-                if message.unicodeScalars.contains(where: { (0x4E00...0x9FFF).contains($0.value) }) { self.showError(message) }
-                else { self.showError(CageLanguage.format("启动工作台失败：本机后台未返回可识别的原因（错误代码 {0}）。请点击“重试连接”；仍失败时请保留此提示并反馈给维护者。", String((error as NSError).code))) }
+                else { self.displayError(entry.message); self.completeUpdateButton.isHidden = false; self.existingEnvironmentButton.isHidden = false }
+            case .failure(.reported(let message)):
+                self.displayError(message)
+            case .failure(.code(let code)):
+                self.showError(CageLanguage.format("启动工作台失败：本机后台未返回可识别的原因（错误代码 {0}）。请点击“重试连接”；仍失败时请保留此提示并反馈给维护者。", code))
             }
         }
     }
@@ -505,7 +519,8 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         fileSelections[id] = (urls.map(\.path), now.addingTimeInterval(600))
         return ["fileSelection": id, "count": urls.count]
     }
-    private func showError(_ text: String) { CageDiagnostics.record(text); loading.stringValue = CageLanguage.text(text); loading.isHidden = false; retry.isHidden = false; webView.isHidden = true }
+    private func showError(_ text: String) { CageDiagnostics.record(text); displayError(text) }
+    private func displayError(_ text: String) { loading.stringValue = CageLanguage.text(text); loading.isHidden = false; retry.isHidden = false; webView.isHidden = true }
     private func applyAppearance(_ value: [String:Any]) {
         let mode = value["mode"] as? String ?? "system"
         NSApp.appearance = mode == "system" ? nil : NSAppearance(named: mode == "dark" ? .darkAqua : .aqua)

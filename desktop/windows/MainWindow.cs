@@ -323,6 +323,11 @@ internal sealed class MainWindow : Form
     private void Error(string text)
     {
         _ = Backend.Report(text);
+        DisplayError(text);
+    }
+
+    private void DisplayError(string text)
+    {
         message.Text = text; status.Show(); status.BringToFront(); retry.Show(); web.Hide();
     }
 
@@ -525,7 +530,11 @@ internal sealed class MainWindow : Form
             TimeSpan? deadline = options.Contains("--complete-update") ? Backend.UpdateStopDeadline : null;
             var (exit, data) = await Backend.Json(["desktop", "--json", ..options], lifetime.Token, deadline);
             smokePhase = "backend_returned";
-            if (exit != 0) throw new IOException(data.Text("message") is { Length: > 0 } detail ? detail : InterfaceLanguage.Text("工作台未能启动"));
+            if (exit != 0 || data.Text("status") == "error")
+            {
+                DisplayError(data.Text("message"));
+                return;
+            }
             controllerNeedsUpdate = data.Text("status") != "ready";
             if (data.Text("status") == "upgrade_pending")
             {
@@ -538,8 +547,8 @@ internal sealed class MainWindow : Form
         }
         catch (OperationCanceledException) { if (!lifetime.IsCancellationRequested) Error(InterfaceLanguage.Text("启动工作台失败：等待本机后台响应超时。请点击“重试连接”；仍失败时请保留此提示并反馈给维护者。")); }
         catch (Exception error) {
-            _ = Backend.Report("Workbench startup failed: " + error);
-            Error(error.Message.Any(c => c is >= '\u4E00' and <= '\u9FFF') ? error.Message : InterfaceLanguage.Format("启动工作台失败：本机后台未返回可识别的原因（错误代码 {0}）。请点击“重试连接”；仍失败时请保留此提示并反馈给维护者。", error.GetType().Name));
+            var code = error is Backend.DesktopFailure ? error.Message : error.GetType().Name;
+            Error(InterfaceLanguage.Format("启动工作台失败：本机后台未返回可识别的原因（错误代码 {0}）。请点击“重试连接”；仍失败时请保留此提示并反馈给维护者。", code));
         }
         finally { bootstrapping = false; }
     }
