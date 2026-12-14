@@ -99,7 +99,8 @@ export const RemoteView = forwardRef(function RemoteView(
       );
     };
     const desktopPrefix = desktop ? "/claude-desktop" : "";
-    api(`${desktopPrefix}/vnc-credentials`)
+    const credentials = new AbortController();
+    api(`${desktopPrefix}/vnc-credentials`, undefined, "GET", {}, { signal: credentials.signal })
       .then(({ password, display_scale, dynamic_scale, pixel_wheel }) => {
         if (disposed) return;
         client = new RFB(
@@ -245,6 +246,7 @@ export const RemoteView = forwardRef(function RemoteView(
       });
     return () => {
       disposed = true;
+      credentials.abort();
       sizing?.dispose();
       displayResize.current = null;
       clearTimeout(reconnectTimer);

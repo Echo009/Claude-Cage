@@ -754,7 +754,8 @@ export function DesktopPane({
       sizing = undefined;
       sizingRef.current = null;
     };
-    api(path + "/vnc-credentials")
+    const credentials = new AbortController();
+    api(path + "/vnc-credentials", undefined, "GET", {}, { signal: credentials.signal })
       .then(({ password, native_input, display_scale, dynamic_scale }) => {
         if (!live) return;
         client = new RFB(container, runtimeSocketURL(path + "/vnc"), {
@@ -887,6 +888,7 @@ export function DesktopPane({
       });
     return () => {
       live = false;
+      credentials.abort();
       clearTimeout(reconnectTimer);
       stopSizing();
       input.current?.dispose();

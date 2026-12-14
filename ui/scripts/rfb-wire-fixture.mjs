@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 
 // A bounded RFB display over real browser WebSockets. Playwright's WebSocket
 // replacement lacks the prototype properties checked by the shipped noVNC.
-export async function startDisplay(upstream, { frameInterval = 50, sharedClipboard = false, stallFirstHandshake = false } = {}) {
+export async function startDisplay(upstream, { frameInterval = 50, sharedClipboard = false, stallFirstHandshake = false, onCredentials } = {}) {
   const stats = { connections: 0, closed: 0, frames: 0, clipboardConnections: 0, clipboardUpdates: [], keys: [] };
   const sockets = new Set();
   const displays = new Set();
@@ -13,6 +13,7 @@ export async function startDisplay(upstream, { frameInterval = 50, sharedClipboa
   const terminalWriters = new Set();
   let width = 640, height = 480, framesPaused = false;
   const server = http.createServer((req, res) => {
+    if (onCredentials && req.url.endsWith("/vnc-credentials")) return onCredentials(res);
     if (req.url.startsWith("/api/")) {
       res.writeHead(503); res.end("Unmocked fixture request"); return;
     }
