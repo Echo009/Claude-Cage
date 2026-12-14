@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -88,7 +87,11 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 			if src.URL == "" {
 				// Local nodes can be edited in place, so the form shows their
 				// address. Credentials and other options are never returned.
-				node["server"], node["port"] = n.Config["server"], n.Config["port"]
+				if host, port, ok := n.SingleAddress(); ok {
+					node["server"], node["port"] = host, port
+				} else {
+					node["multiple_endpoints"] = true
+				}
 			}
 			if n.NeedsRelay() {
 				node["relay_required"] = true
@@ -481,11 +484,11 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			return errors.New("节点端口应为 1–65535")
 		}
 		found := false
-		for i, n := range p.Sources[index].Nodes {
+		for _, n := range p.Sources[index].Nodes {
 			if n.ID == in.NodeID {
-				config := maps.Clone(n.Config)
-				config["server"], config["port"] = server, in.ServerPort
-				p.Sources[index].Nodes[i].Config = config
+				if err := n.SetAddress(server, in.ServerPort); err != nil {
+					return err
+				}
 				found = true
 			}
 		}

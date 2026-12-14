@@ -127,13 +127,6 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 		if types[typ] {
 			issue.Type = typ
 		}
-		hasLocalServer := false
-		for _, candidate := range servers {
-			if local.contains(candidate) {
-				hasLocalServer = true
-				break
-			}
-		}
 		switch {
 		case presetReasons[i] != "":
 			issue.Reason = presetReasons[i]
@@ -157,7 +150,7 @@ func parseSourceNodes(data []byte, sourceID string, relays map[string]*RelayGrou
 			issue.Reason = peerErr.Error()
 		case len(server) > 253 || len(servers) == 0 || (typ != "wireguard" && server == ""):
 			issue.Reason = "节点服务器缺失或过长"
-		case hasLocalServer:
+		case local.containsNode(server, servers):
 			localCount++
 			issue.Reason = ErrLocalProxyNode.Error()
 		default:
@@ -586,28 +579,12 @@ func normalizeWireGuardPeers(typ string, p map[string]any) error {
 	if err := normalizeImportKeys(p, "peers"); err != nil {
 		return err
 	}
-	raw, exists := p["peers"]
-	if !exists || raw == nil {
-		return nil
-	}
-	var items []map[string]any
-	switch list := raw.(type) {
-	case []any:
-		items = make([]map[string]any, 0, len(list))
-		for _, entry := range list {
-			peer, ok := entry.(map[string]any)
-			if !ok {
-				return errors.New("WireGuard 节点的 peers 项必须为对象")
-			}
-			items = append(items, peer)
-		}
-	case []map[string]any:
-		items = list
-	default:
-		return errors.New("WireGuard 节点的 peers 必须为列表")
+	items, err := wireGuardPeers(p)
+	if err != nil {
+		return err
 	}
 	for _, peer := range items {
-		if err := normalizeImportKeys(peer, "server"); err != nil {
+		if err := normalizeImportKeys(peer, "server", "port"); err != nil {
 			return err
 		}
 		server, ok := peer["server"].(string)
@@ -618,46 +595,6 @@ func normalizeWireGuardPeers(typ string, p map[string]any) error {
 		peer["server"] = server
 	}
 	return nil
-}
-
-// nodeServers returns every configured upstream endpoint host for a node,
-// including WireGuard peers in addition to the top-level server field.
-func nodeServers(p map[string]any) []string {
-	if p == nil {
-		return nil
-	}
-	var servers []string
-	seen := map[string]bool{}
-	add := func(server string) {
-		server = strings.TrimSpace(server)
-		if server == "" || seen[server] {
-			return
-		}
-		seen[server] = true
-		servers = append(servers, server)
-	}
-	if server, _ := p["server"].(string); server != "" {
-		add(server)
-	}
-	if typ, _ := p["type"].(string); typ == "wireguard" {
-		var peers []any
-		switch raw := p["peers"].(type) {
-		case []any:
-			peers = raw
-		case []map[string]any:
-			for _, item := range raw {
-				peers = append(peers, item)
-			}
-		}
-		for _, item := range peers {
-			if peer, ok := item.(map[string]any); ok {
-				if server, _ := peer["server"].(string); server != "" {
-					add(server)
-				}
-			}
-		}
-	}
-	return servers
 }
 
 // The core reads private-key as a file path unless the value contains

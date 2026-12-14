@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -285,9 +286,11 @@ func TestWireGuardPeersValidationDNSAndIPv6(t *testing.T) {
      - server: peer-v4.example.com
        port: 51820
        public-key: "` + wireGuardExamplePublic + `"
+       allowed-ips: ["0.0.0.0/1"]
      - server: "2001:db8::1"
        port: 51820
-       public-key: "` + wireGuardExamplePublic + `"
+       public-key: "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI="
+       allowed-ips: ["128.0.0.0/1"]
 `
 		if err := s.Import("wg", "", []byte(data), "wg", 0, ""); err != nil {
 			t.Fatalf("peer-only wireguard import failed: %v", err)
@@ -306,6 +309,17 @@ func TestWireGuardPeersValidationDNSAndIPv6(t *testing.T) {
 		}
 		if err := yaml.Unmarshal(runtimeYAML, &cfg); err != nil {
 			t.Fatal(err)
+		}
+		if core := findTestMihomo(t); core != "" {
+			path := filepath.Join(profile, "runtime.yaml")
+			if err := os.WriteFile(path, runtimeYAML, 0600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), core, "-t", "-d", profile, "-f", path)
+			cmd.Env = coreEnvironment(profile)
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("Mihomo rejected peer-only node: %v, %s", err, output)
+			}
 		}
 		if !cfg.IPv6 {
 			t.Fatal("expected ipv6=true when WireGuard peer uses literal IPv6 server")
@@ -431,4 +445,93 @@ proxy-groups:
 			t.Fatal("BindingMatches must fail for local WireGuard peer")
 		}
 	})
+}
+
+func TestWireGuardPeerBindingRequiresOneCommonInterface(t *testing.T) {
+	ifaces := []hostInterface{
+		{name: "WLAN", prefixes: []netip.Prefix{netip.MustParsePrefix("192.168.1.50/24")}},
+		{name: "LAN", prefixes: []netip.Prefix{netip.MustParsePrefix("192.168.5.1/24")}},
+		{name: "Tailscale", prefixes: []netip.Prefix{netip.MustParsePrefix("100.100.1.5/32")}},
+	}
+	mockHostNetwork(t, ifaces, func(dst netip.Addr) (netip.Addr, bool) {
+		if tailscaleIPv4Prefix.Contains(dst) {
+			return netip.MustParseAddr("100.100.1.5"), true
+		}
+		return netip.MustParseAddr("192.168.5.1"), true
+	})
+	for _, tc := range []struct{ first, second, want string }{
+		{"100.88.2.4", "100.88.2.5", "Tailscale"},
+		{"100.88.2.4", "203.0.113.9", "WLAN"},
+		{"203.0.113.9", "100.88.2.4", "WLAN"},
+		{"192.168.5.6", "100.88.2.4", "WLAN"},
+		{"203.0.113.9", "203.0.113.10", "WLAN"},
+	} {
+		t.Run(tc.first+"-"+tc.second, func(t *testing.T) {
+			data := []byte("proxies:\n  - name: wg\n    type: wireguard\n    interface-name: stale\n    server: 192.168.5.9\n    port: 1234\n    peers:\n      - {server: " + tc.first + ", port: 51820}\n      - {server: " + tc.second + ", port: 51821}\nproxy-groups:\n  - {name: " + Group + ", proxies: [wg]}\n")
+			bound, err := BindInterface(data, "WLAN")
+			if err != nil {
+				t.Fatal(err)
+			}
+			config, nodes := proxyMapByName(t, bound)
+			if got := nodes["wg"]["interface-name"]; got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, bound, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if !BindingMatches(path, "WLAN") {
+				t.Error("fresh binding was classified as stale")
+			}
+			nodes["wg"]["interface-name"] = "stale"
+			stale, err := yaml.Marshal(config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, stale, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if BindingMatches(path, "WLAN") {
+				t.Error("reused stale WireGuard interface")
+			}
+			if got := readDialRoute(path).hops; !reflect.DeepEqual(got, [][]string{{tc.first + ":51820", tc.second + ":51821"}}) {
+				t.Errorf("wrong dialed addresses %v", got)
+			}
+		})
+	}
+}
+
+func TestWireGuardPeersReplaceOnlyDialedServer(t *testing.T) {
+	cfg := map[string]any{"type": "wireguard", "server": "2001:db8::5", "peers": []any{map[string]any{"server": "203.0.113.5"}}}
+	if routeHasIPv6Server([]string{"wg"}, map[string]map[string]any{"wg": cfg}) {
+		t.Error("unused top-level server activated IPv6")
+	}
+	profile := t.TempDir()
+	s, _ := Load(profile)
+	cfg["server"] = "unused.example.org"
+	s.Sources = []Source{{ID: "wg", NodeDNS: []string{"https://1.1.1.1/dns-query"}, Nodes: []Node{{Type: "wireguard", ID: "wg", Config: cfg}}}}
+	if policies, err := s.sourceDNSPolicies(nil); err != nil || len(policies) != 0 {
+		t.Errorf("unused top-level host generated a DNS policy: %v, %v", policies, err)
+	}
+	cfg["server"] = "127.0.0.1"
+	if s.BlockedNodes()["wg"] == "" {
+		t.Fatal("local top-level server was not blocked")
+	}
+	cfg["server"] = "203.0.113.7"
+	delete(cfg, "peers")
+	cfg["Peers"] = []any{map[string]any{"Server": "127.0.0.1"}}
+	if err := s.Save(profile); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(profile)
+	if err != nil || s.BlockedNodes()["wg"] == "" {
+		t.Errorf("legacy peer spelling was not blocked: %v", err)
+	}
+	path := filepath.Join(profile, "legacy.yaml")
+	if err := os.WriteFile(path, []byte("interface-name: LAN\nproxies: [{type: wireguard, server: 203.0.113.7, Peers: [{Server: 127.0.0.1}]}]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BoundInterface(path); err != ErrLocalProxyNode || BindingMatches(path, "LAN") {
+		t.Errorf("legacy runtime peer was not blocked: %v", err)
+	}
 }

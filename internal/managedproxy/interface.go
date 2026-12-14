@@ -193,13 +193,28 @@ func BindInterface(data []byte, name string) ([]byte, error) {
 
 // Address checks also protect old runtime files. A malformed per-node route
 // makes BindingMatches fail, but must not hide a retired local server.
-type routeField struct {
-	value   string
-	invalid bool
+type runtimeProxyBinding struct {
+	top, dialer, iface string
+	servers            []string
+	invalid            bool
 }
 
-func (f *routeField) UnmarshalYAML(node *yaml.Node) error {
-	f.invalid = node.Decode(&f.value) != nil
+func (p *runtimeProxyBinding) UnmarshalYAML(node *yaml.Node) error {
+	var config map[string]any
+	if err := node.Decode(&config); err != nil {
+		return err
+	}
+	p.top, _ = config["server"].(string)
+	p.servers = nodeServers(config)
+	var ok bool
+	if v := config["dialer-proxy"]; v != nil {
+		p.dialer, ok = v.(string)
+		p.invalid = !ok
+	}
+	if v := config["interface-name"]; v != nil {
+		p.iface, ok = v.(string)
+		p.invalid = p.invalid || !ok
+	}
 	return nil
 }
 
@@ -211,51 +226,29 @@ type runtimeBindings struct {
 		ProxyServerNameserver       []string            `yaml:"proxy-server-nameserver"`
 		ProxyServerNameserverPolicy map[string][]string `yaml:"proxy-server-nameserver-policy"`
 	} `yaml:"dns"`
-	Proxies []struct {
-		Type        string `yaml:"type"`
-		Server      string `yaml:"server"`
-		Peers       []struct {
-			Server string `yaml:"server"`
-		} `yaml:"peers"`
-		DialerProxy routeField `yaml:"dialer-proxy"`
-		Interface   routeField `yaml:"interface-name"`
-	} `yaml:"proxies"`
+	Proxies []runtimeProxyBinding `yaml:"proxies"`
 }
 
 func resolveNodeServersInterface(servers []string, dialerProxy, physical string, dnsConfig nodeDNSConfig, resolver **nodeInterfaceResolver, retryFailed bool) (string, bool) {
+	// Only override the physical NIC when all endpoints agree. One
+	// private peer must never move a public peer onto a virtual interface.
+	var chosen string
 	inconclusive := false
 	for _, server := range servers {
-		routed, inc := resolveNodeInterface(server, dialerProxy, physical, dnsConfig, resolver, retryFailed)
-		if routed != "" {
-			return routed, false
-		}
-		if inc {
+		routed, unknown := resolveNodeInterface(server, dialerProxy, physical, dnsConfig, resolver, retryFailed)
+		if unknown {
 			inconclusive = true
+			continue
 		}
-	}
-	return "", inconclusive
-}
-
-func runtimeProxyServers(typeName, server string, peers []struct {
-	Server string `yaml:"server"`
-}) []string {
-	var out []string
-	seen := map[string]bool{}
-	add := func(host string) {
-		host = strings.TrimSpace(host)
-		if host == "" || seen[host] {
-			return
+		if routed == "" || (chosen != "" && chosen != routed) {
+			return "", false
 		}
-		seen[host] = true
-		out = append(out, host)
+		chosen = routed
 	}
-	add(server)
-	if typeName == "wireguard" {
-		for _, peer := range peers {
-			add(peer.Server)
-		}
+	if inconclusive {
+		return "", true
 	}
-	return out
+	return chosen, false
 }
 
 // A service monitors one active runtime. Keep only the routing fields of
@@ -277,10 +270,8 @@ func BoundInterface(path string) (string, error) {
 	}
 	local := newLocalServers()
 	for _, proxy := range config.Proxies {
-		for _, server := range runtimeProxyServers(proxy.Type, proxy.Server, proxy.Peers) {
-			if local.contains(server) {
-				return "", ErrLocalProxyNode
-			}
+		if local.containsNode(proxy.top, proxy.servers) {
+			return "", ErrLocalProxyNode
 		}
 	}
 	return config.Interface, nil
@@ -300,17 +291,11 @@ func BindingMatches(path, physical string) bool {
 	local := newLocalServers()
 	directServers := make([]string, 0, len(config.Proxies))
 	for _, proxy := range config.Proxies {
-		if proxy.DialerProxy.invalid || proxy.Interface.invalid {
+		if proxy.invalid || local.containsNode(proxy.top, proxy.servers) {
 			return false
 		}
-		servers := runtimeProxyServers(proxy.Type, proxy.Server, proxy.Peers)
-		for _, server := range servers {
-			if local.contains(server) {
-				return false
-			}
-		}
-		if strings.TrimSpace(proxy.DialerProxy.value) == "" {
-			directServers = append(directServers, servers...)
+		if strings.TrimSpace(proxy.dialer) == "" {
+			directServers = append(directServers, proxy.servers...)
 		}
 	}
 	var resolver *nodeInterfaceResolver
@@ -322,8 +307,8 @@ func BindingMatches(path, physical string) bool {
 	)
 	prefetchNodeHosts(directServers, physical, dnsConfig, &resolver, false)
 	for _, proxy := range config.Proxies {
-		want, inconclusive := resolveNodeServersInterface(runtimeProxyServers(proxy.Type, proxy.Server, proxy.Peers), proxy.DialerProxy.value, physical, dnsConfig, &resolver, false)
-		have := proxy.Interface.value
+		want, inconclusive := resolveNodeServersInterface(proxy.servers, proxy.dialer, physical, dnsConfig, &resolver, false)
+		have := proxy.iface
 		if have == physical {
 			have = ""
 		}

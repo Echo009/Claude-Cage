@@ -274,18 +274,8 @@ func readDialRoute(path string) dialRoute {
 		return dialRoute{}
 	}
 	var config struct {
-		Proxies []struct {
-			Name   string `yaml:"name"`
-			Type   string `yaml:"type"`
-			Server string `yaml:"server"`
-			Port   any    `yaml:"port"`
-			Peers  []struct {
-				Server string `yaml:"server"`
-				Port   any    `yaml:"port"`
-			} `yaml:"peers"`
-			Dialer string `yaml:"dialer-proxy"`
-		} `yaml:"proxies"`
-		Groups []struct {
+		Proxies []map[string]any `yaml:"proxies"`
+		Groups  []struct {
 			Name    string   `yaml:"name"`
 			Proxies []string `yaml:"proxies"`
 		} `yaml:"proxy-groups"`
@@ -301,32 +291,19 @@ func readDialRoute(path string) dialRoute {
 	proxies := make(map[string]proxyInfo, len(config.Proxies))
 	direct := make(map[string]string)
 	for _, p := range config.Proxies {
+		name, _ := p["name"].(string)
+		typ, _ := p["type"].(string)
+		dialer, _ := p["dialer-proxy"].(string)
 		var endpoints []string
-		seenEndpoints := map[string]bool{}
-		addEndpoint := func(server string, port any) {
-			server = strings.TrimSpace(server)
-			if server == "" {
-				return
-			}
-			endpoint := net.JoinHostPort(strings.Trim(server, "[]"), fmt.Sprint(port))
-			if !seenEndpoints[endpoint] {
-				seenEndpoints[endpoint] = true
-				endpoints = append(endpoints, endpoint)
+		for _, entry := range dialEndpoints(p) {
+			host, _ := endpointOption(entry, "server").(string)
+			if host = strings.TrimSpace(host); host != "" {
+				endpoints = append(endpoints, net.JoinHostPort(strings.Trim(host, "[]"), fmt.Sprint(endpointOption(entry, "port"))))
 			}
 		}
-		addEndpoint(p.Server, p.Port)
-		if p.Type == "wireguard" {
-			for _, peer := range p.Peers {
-				addEndpoint(peer.Server, peer.Port)
-			}
-		}
-		proxies[p.Name] = proxyInfo{
-			endpoints: endpoints,
-			dialer:    p.Dialer,
-			anyTLS:    p.Type == "anytls",
-		}
-		if p.Type == "hysteria2" && p.Dialer == "" && len(endpoints) > 0 {
-			direct[p.Name] = endpoints[0]
+		proxies[name] = proxyInfo{endpoints: endpoints, dialer: dialer, anyTLS: typ == "anytls"}
+		if typ == "hysteria2" && dialer == "" && len(endpoints) > 0 {
+			direct[name] = endpoints[0]
 		}
 	}
 	groups := make(map[string][]string, len(config.Groups))

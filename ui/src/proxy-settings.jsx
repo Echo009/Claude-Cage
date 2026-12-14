@@ -2003,7 +2003,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                       interval_hours: s.interval_hours,
                       remote: s.remote,
                     });
-                    const first = !s.remote && s.nodes[0];
+                    const first = !s.remote && s.nodes.find((node) => !node.multiple_endpoints);
                     setNodeEdit(first ? { id: first.id, server: String(first.server ?? ""), port: String(first.port ?? "") } : { id: "", server: "", port: "" });
                     setMode("url");
                   }}
@@ -2147,10 +2147,10 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
               )}
               {form.id && !form.remote && (() => {
                 const source = proxy.sources.find((src) => src.id === form.id);
-                const nodesOfSource = source?.nodes ?? [];
+                const nodesOfSource = source?.nodes.filter((node) => !node.multiple_endpoints) ?? [];
                 return (
                   <>
-                    <div className="proxy-node-edit">
+                    {nodesOfSource.length > 0 && <div className="proxy-node-edit">
                       <strong>{tr("修改节点地址")}</strong>
                       <div className="field-row">
                         <label>
@@ -2182,7 +2182,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                       <button type="button" disabled={busy || !nodeEdit.id || !nodeEdit.server.trim() || !nodeEdit.port} onClick={editNodeAddress}>
                         {tr("保存地址")}
                       </button>
-                    </div>
+                    </div>}
                     <p className="field-help">{tr("可粘贴或选择新的 YAML 更新此来源；名称不变的节点保留选择与出口规则。留空则只修改名称。")}</p>
                     <ProxyYAMLInput
                       content={form.content}
