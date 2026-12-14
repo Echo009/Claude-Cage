@@ -60,6 +60,7 @@ func deploymentError(err error) error {
 			73: "云端 Cage 用户服务启动失败，请检查服务器用户服务日志",
 			77: "服务器的 systemd 用户服务未委派 cpu、memory、pids 控制器。请管理员为 user@<UID>.service 添加 drop-in（如 /etc/systemd/system/user@.service.d/delegate.conf，写入 [Service] 与 Delegate=cpu memory pids），执行 systemctl daemon-reload 后重新登录或重启该用户管理器，再重新部署",
 			78: "云端部署包与服务器 CPU 架构不匹配，请使用匹配该服务器架构的部署包",
+			79: "上次部署已生成镜像或配置。请使用原安装包继续部署，或为新安装包选择空的配置目录",
 		}
 		if message := messages[exit.ExitStatus()]; message != "" {
 			return failure("cloud_setup_failed", message)

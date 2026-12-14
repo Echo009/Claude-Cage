@@ -112,7 +112,19 @@ install)
   flock -n 9 || exit 67
   installed && { cat >/dev/null; exit 0; }
   [[ $(df -Pk "$root" | awk 'END {print $4}') -gt 7340032 ]] || exit 68
-  if exists "$root/kit-id"; then [[ $(cat "$root/kit-id") == "$digest" ]] || exit 65; fi
+  previous=
+  if exists "$root/kit-id"; then
+    [[ -f "$root/kit-id" && ! -L "$root/kit-id" ]] || exit 65
+    previous=$(cat "$root/kit-id")
+    [[ "$previous" =~ ^[0-9a-f]{64}$ ]] || exit 65
+    if [[ "$previous" != "$digest" ]]; then
+      # Only an unfinished image build can switch kits. Keep a committed
+      # image and any configured instance paired with their original kit.
+      for marker in "$root/image-id" "$root/image-id.new" "$config" "$profile/control.json"; do
+        if exists "$marker"; then exit 79; fi
+      done
+    fi
+  fi
   stage=$(mktemp -d "$root/upload.XXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
   cat > "$stage/payload.tar"
@@ -166,6 +178,22 @@ install)
   fi
   eng="$root/engine"
   if [[ ! -f "$eng/tools/.complete" && ! -d "$stage/engine-tools" ]]; then extract_engine; fi
+  # Check both units before changing the previous kit or binaries.
+  check_unit() {
+    local name=$1 src=$2
+    sed -e "s|%h/.claude-cage/container-engine|$eng|g" \
+        -e "s|%h/.claude-cage/config.json|$config|g" -e "s|%h/.local/lib/cage|$root/bin|g" \
+        -e "s|cage-container-engine|$engine|g" "$src" > "$stage/$name"
+    if ! exists "$units/$name"; then return 0; fi
+    [[ -f "$units/$name" && ! -L "$units/$name" ]] || exit 65
+    if cmp -s "$stage/$name" "$units/$name"; then return 0; fi
+    # v0.2.2 used the same private engine without this optional environment
+    # setting. Keep its unit intact only if the entire old template matches.
+    [[ -n "$previous" && "$name" == "$engine.service" ]] || exit 65
+    sed '/^#/d; /^Environment=DOCKER_IGNORE_BR_NETFILTER_ERROR=1$/d' "$stage/$name" | cmp -s - "$units/$name" || exit 65
+  }
+  check_unit "$engine.service" "$stage/cage-container-engine.service"
+  check_unit "$unit.service" "$stage/cage-server.service"
   # 二进制架构确认后再固定部署包；错包可用正确包直接重试。
   printf '%s' "$digest" > "$root/kit-id"
   mkdir -p "$root/bin" "$eng/tools" "$eng/client" "$units"
@@ -180,17 +208,11 @@ install)
     touch "$eng/tools/.complete"
   fi
   [[ -f "$eng/daemon.json" ]] || printf '{}\n' > "$eng/daemon.json"
-  # Install only our units. An existing independent service must never be replaced.
-  write_unit() {
-    local name=$1 src=$2
-    sed -e "s|%h/.claude-cage/container-engine|$eng|g" \
-        -e "s|%h/.claude-cage/config.json|$config|g" -e "s|%h/.local/lib/cage|$root/bin|g" \
-        -e "s|cage-container-engine|$engine|g" "$src" > "$stage/$name"
-    if exists "$units/$name"; then cmp -s "$stage/$name" "$units/$name" || exit 65
-    else ln "$stage/$name" "$units/$name" 2>/dev/null || ( set -C; cat "$stage/$name" > "$units/$name" ); fi
-  }
-  write_unit "$engine.service" "$stage/cage-container-engine.service"
-  write_unit "$unit.service" "$stage/cage-server.service"
+  for name in "$engine.service" "$unit.service"; do
+    if ! exists "$units/$name"; then
+      ln "$stage/$name" "$units/$name" 2>/dev/null || ( set -C; cat "$stage/$name" > "$units/$name" )
+    fi
+  done
   systemctl --user daemon-reload
   systemctl --user start "$engine.service" || exit 70
   export DOCKER_HOST="unix:///run/user/$(id -u)/$engine/docker.sock" DOCKER_CONFIG="$eng/client"
