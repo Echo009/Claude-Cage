@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, uploadFile, native, nativeAvailable } from "./api";
+import { fileInputActionPayload } from "./desktop-file-routing.mjs";
+import { getClientContext } from "./client-context.mjs";
 import { Modal } from "./views";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 
 export function BrowserUploads({ requests = [], onStatus }) {
   const tr = useTranslation();
-  const [hidden, setHidden] = useState("");
-  const request = requests.find((item) => !item.directory && item.id !== hidden && (!item.kind || item.kind === "chooser"));
+  const [hidden, setHidden] = useState([]);
+  const request = requests.find((item) => !item.directory && !hidden.includes(item.id) && (!item.kind || item.kind === "chooser"));
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [percent, setPercent] = useState(0);
@@ -20,11 +22,35 @@ export function BrowserUploads({ requests = [], onStatus }) {
   if (!request) return null;
   const target = request.target || "browser";
   const action = (name) => target === "browser" ? `/browser/upload-${name}` : `/input/files/${name}`;
-  const body = { id: request.id, ...(target === "browser" ? {} : { target }) };
+  const body = fileInputActionPayload(request);
+  const connection = getClientContext().connection_id;
+  const active = () => connection === getClientContext().connection_id;
+  const close = () => {
+    // Several requests can finish before polling refreshes the list.
+    setHidden(previous => [...previous.filter(id => requests.some(item => item.id === id)), request.id]);
+    setProgress("");
+  };
   const cancel = () => {
     transfer.current?.abort();
-    setHidden(request.id);
+    if (!active()) return;
+    close();
+    void api(action("cancel"), body).catch(error => {
+      if (active() && error.status !== 409) onStatus(error.message);
+    });
+  };
+  const finish = async (controller) => {
+    if (controller.signal.aborted || !active()) return;
+    await api(action("finish"), body);
+    if (controller.signal.aborted) return;
+    close();
+    onStatus("所选文件已交给应用，请在应用中确认上传结果");
+  };
+  const fail = (controller, error) => {
+    if (controller.signal.aborted || !active()) return;
+    close();
+    // Discard the partial batch without replacing the reason it failed.
     void api(action("cancel"), body).catch(() => {});
+    onStatus(tr("{0}；请重新点击上传按钮", localizeBackendMessage(error.message, tr)));
   };
   const select = async (files) => {
     if (!files.length) return;
@@ -56,32 +82,24 @@ export function BrowserUploads({ requests = [], onStatus }) {
         );
       }
       setProgress("正在交给应用…");
-      await api(action("finish"), body);
-      onStatus("所选文件已交给应用，请在应用中确认上传结果");
+      await finish(controller);
     } catch (error) {
-      if (!controller.signal.aborted) {
-        setError(error.message);
-        setProgress("");
-        // A failed batch must not retain half of the selected files.
-        await api(action("cancel"), body).catch(() => {});
-        onStatus(tr("{0}；请重新点击上传按钮", localizeBackendMessage(error.message, tr)));
-      }
+      fail(controller, error);
     }
   };
   const choose = async () => {
+    const controller = new AbortController();
+    transfer.current = controller;
     setError("");
     try {
       const selection = await native("chooseUploadFiles", { multiple: request.multiple });
+      if (controller.signal.aborted) return;
       if (selection.canceled) { cancel(); return; }
       setProgress("正在传递所选文件…");
       await native("uploadHostFiles", { target, id: request.id, selection: selection.fileSelection });
-      await api(action("finish"), body);
-      setHidden(request.id);
-      onStatus("所选文件已交给应用，请在应用中确认上传结果");
+      await finish(controller);
     } catch (error) {
-      setError(error.message); setProgress("");
-      await api(action("cancel"), body).catch(() => {});
-      onStatus(tr("{0}；请重新点击上传按钮", localizeBackendMessage(error.message, tr)));
+      fail(controller, error);
     }
   };
   return (
@@ -98,6 +116,7 @@ export function BrowserUploads({ requests = [], onStatus }) {
         {nativeAvailable() ? <button className="primary" disabled={Boolean(progress)} onClick={() => void choose()}>{tr("选择本机文件")}</button> : <label className="field">
           {tr("选择本机文件")}
           <input
+            key={request.id}
             type="file"
             multiple={request.multiple}
             disabled={Boolean(progress)}
