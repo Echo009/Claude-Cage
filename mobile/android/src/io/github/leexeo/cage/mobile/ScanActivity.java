@@ -29,7 +29,7 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
     private final ExecutorService decoder = Executors.newSingleThreadExecutor();
     private final AtomicBoolean decoding = new AtomicBoolean(false);
     private volatile int previewWidth, previewHeight;
-    private int cameraGeneration;
+    private volatile int cameraGeneration;
     private boolean resumed, finished;
     private static final int PERMISSION = 1;
     private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
@@ -89,7 +89,6 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
             int bits=ImageFormat.getBitsPerPixel(p.getPreviewFormat());
             int bufLen=bits>0 ? (size.width*size.height*bits+7)/8 : size.width*size.height*3/2;
             cameraGeneration++;
-            decoding.set(false);
             preview.post(() -> {
                 int width=(rotation%180==0)?size.width:size.height, height=(rotation%180==0)?size.height:size.width;
                 View parent=(View)preview.getParent();
@@ -105,25 +104,30 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
     }
     private void stop(){
         cameraGeneration++;
-        decoding.set(false);
         finder.animateScan(false);
         if(camera!=null){camera.setPreviewCallbackWithBuffer(null);camera.release();camera=null;}
+    }
+    private static void returnBuffer(Camera target,byte[] data){
+        if(target!=null && data!=null){
+            try{target.addCallbackBuffer(data);}catch(RuntimeException ignored){}
+        }
     }
     @Override public void onPreviewFrame(byte[] data,Camera source){
         if(data==null || isFinishing() || finished)return;
         if(!decoding.compareAndSet(false,true)){
-            source.addCallbackBuffer(data);
+            returnBuffer(source,data);
             return;
         }
         final int w=previewWidth, h=previewHeight, gen=cameraGeneration;
         if(w<=0 || h<=0){
             decoding.set(false);
-            source.addCallbackBuffer(data);
+            returnBuffer(source,data);
             return;
         }
         try{
             decoder.execute(() -> {
                 try{
+                    if(cameraGeneration!=gen || finished)return;
                     PlanarYUVLuminanceSource pixels=new PlanarYUVLuminanceSource(data,w,h,0,0,w,h,false);
                     String code=reader.decode(new BinaryBitmap(new HybridBinarizer(pixels))).getText();
                     if(code.startsWith("CAGE1:") && code.length()<=4096){
@@ -140,18 +144,19 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
                                 message.setText(getString(R.string.scan_cage_qr));
                         });
                     }
-                } catch(ReaderException ignored){}
+                } catch(ReaderException | IllegalArgumentException ignored){}
                 finally{
                     reader.reset();
                     decoding.set(false);
                     runOnUiThread(() -> {
                         if(camera!=null && cameraGeneration==gen && !finished)
-                            camera.addCallbackBuffer(data);
+                            returnBuffer(camera,data);
                     });
                 }
             });
         } catch(RuntimeException ignored){
             decoding.set(false);
+            returnBuffer(source,data);
         }
     }
     @Override public void onResume(){super.onResume();resumed=true;start();}

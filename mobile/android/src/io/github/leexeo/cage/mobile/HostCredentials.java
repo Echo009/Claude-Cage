@@ -25,6 +25,7 @@ final class HostCredentials {
     HostCredentials(SharedPreferences prefs) { this.prefs = prefs; }
     boolean saved() { return prefs.contains(SEALED); }
     synchronized boolean saved(String relay, String pin) {
+        if (relay == null || pin == null) return false;
         if (matches(relay, pin)) return prefs.contains(SEALED);
         try { return prefs.contains(entry(relay, pin)); }
         catch (Exception e) { return false; }
