@@ -1593,7 +1593,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                             )
                             : tr("链路测速失败")
                           : active
-                            ? tr("当前配置已应用")
+                            ? tr(proxy.state === "stopped" ? "代理已停止" : "当前配置已应用")
                             : tr("选择完成后应用代理")}
                 </span>
                 <div>
@@ -1646,7 +1646,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                   <SafetyMessage message={activeRouteTest.error} />
                 </p>
               )}
-              {proxy.route_error && !needsMigration && (
+              {proxy.route_error && proxy.route_error !== error && !needsMigration && (
                 <p role="alert" className="proxy-source-error">
                   <SafetyMessage message={proxy.route_error} />
                 </p>

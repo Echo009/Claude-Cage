@@ -50,6 +50,9 @@ type Job struct {
 	// CanceledBy names the initiator ("agent", "desktop", "setup") that
 	// canceled or superseded this job.
 	CanceledBy string `json:"canceled_by,omitempty"`
+	// A failed core start rolls back to this revision. Only its stopped
+	// proxy may use this job's error to explain why it is offline.
+	stoppedProxyRevision string
 }
 
 var (
@@ -237,6 +240,7 @@ func (m *jobManager) finishLocked(execution *jobExecution, err error) {
 			diagnostics.Log("info", "task", m.state.Kind+" canceled")
 		}
 	case err != nil:
+		m.state.stoppedProxyRevision = execution.stoppedProxyRevision
 		m.state.Error = usererror.Display(jobName(m.state.Kind), err, "打开“操作详情”查看失败记录；仍无法处理时，"+failureHelp).Error()
 		var projectFailure *projectShareError
 		if errors.As(err, &projectFailure) {
@@ -392,6 +396,8 @@ type jobExecution struct {
 	pauseVersion    uint64
 	log             *diagnostics.Stream
 	progressUpdated time.Time
+
+	stoppedProxyRevision string
 	// The running operation sets these. Only publish them on successful completion.
 	proxyImport       *ProxyImportResult
 	proxyCheckPending bool

@@ -174,6 +174,11 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(routeErr, managedproxy.ErrLocalProxyNode) {
 			state, label = "migration_required", "需要迁移代理节点"
 		}
+	} else if state == "stopped" {
+		last := s.jobs.snapshot()
+		if last.Kind == "proxy" && last.stoppedProxyRevision == p.Revision && p.Revision != "" {
+			routeError = last.Error
+		}
 	}
 	port := p.Port
 	if p.AutoPort && p.Revision == "" {
@@ -741,6 +746,7 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 		releasePort()
 	}
 	if err := startProxyCore(ctx, s.profile, p); err != nil {
+		s.jobs.execution().stoppedProxyRevision = previous.Revision
 		return err
 	}
 	committed = true
