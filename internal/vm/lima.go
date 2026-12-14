@@ -908,7 +908,8 @@ func (l *Lima) Start(ctx context.Context, name string, log io.Writer) error {
 			ctx = instance.WithWatchHostAgentTimeout(ctx, FirstBootMaxWait)
 			ctx = instance.WithWatchHostAgentIdleTimeout(ctx, FirstBootIdleWait)
 		}
-		return vmStartError(instance.StartWithPaths(ctx, inst, false, progress, "", guestAgent), inst.Dir, started)
+		err := instance.StartWithPaths(ctx, inst, false, progress, "", guestAgent)
+		return vmStartError(err, inst, started)
 	})
 }
 
