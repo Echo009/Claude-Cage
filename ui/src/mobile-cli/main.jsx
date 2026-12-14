@@ -826,7 +826,9 @@ function Chat({ id, drafts, ready, visible, refresh, headerSlot, onOpenWeb, onDe
       {!ready && <p className="note">{mobileText("请在电脑上启动 Cage 环境。")}</p>}
       {session?.paused && <PausedSession id={id} request={request} disabled={!ready || busy}
         onContinued={snapshot => accept(snapshot, session.generation)} />}
-      <div className="composer-field">
+      <div className="composer-field" onClick={event => {
+        if (event.target === event.currentTarget) composerInput.current?.focus();
+      }}>
         <textarea ref={composerInput} aria-label={mobileText("消息")} rows="1" placeholder={session?.paused ? tr("Claude 已暂停") : running ? mobileText("正在运行，可继续输入排队发送") : willQueue ? mobileText("可继续输入，将按顺序排队发送") : mobileText("给 Claude Code 发消息")} value={draft} disabled={!canEditDraft({ ready, session })}
           onChange={(e) => {
             const value = e.target.value;
