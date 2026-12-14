@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Monitor, RefreshCw, Trash2 } from "lucide-react";
 import { api, nativeAvailable } from "./api";
 import { localizeBackendMessage } from "./backend-message.mjs";
@@ -157,7 +157,12 @@ export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refre
     instanceReport.current?.(runningInstance);
     return () => instanceReport.current?.("");
   }, [runningInstance]);
-  useEffect(() => () => onControl?.(null), [onControl]);
+  const controlReport = useRef(onControl);
+  controlReport.current = onControl;
+  const handleDesktopControl = useCallback((_id, control) => {
+    controlReport.current?.(control);
+  }, []);
+  useEffect(() => () => controlReport.current?.(null), []);
   const appUploads = uploads.filter((item) => state?.id && item.desktop === state.id);
   const directoryRequest = appUploads.find((item) => item.directory && item.id !== closedChooser);
   const update = async () => {
@@ -221,7 +226,7 @@ export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refre
               systemClipboard={systemClipboard}
               onStatus={onStatus}
               onFallback={onFallback}
-              onControl={onControl}
+              onControl={handleDesktopControl}
               busy={sessionBusy}
               close={() => run("stop")}
             />

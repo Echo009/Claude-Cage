@@ -63,8 +63,8 @@ export function createSessionBootstrapper({
             pendingToken = "";
             clearHash?.();
           }
+          await onReady?.();
           started = true;
-          onReady?.();
           await startPolling();
           return;
         }

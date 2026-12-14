@@ -270,6 +270,9 @@ function App() {
   const [dropTarget, setDropTarget] = useState(null);
   const terminalControls = useRef(new Map());
   const pluginDesktopControl = useRef(null);
+  const handlePluginDesktopControl = useCallback((control) => {
+    pluginDesktopControl.current = control;
+  }, []);
   const dialogRef = useRef(null);
   const remote = useRef(),
     lastBrowserTab = useRef(""),
@@ -1873,20 +1876,30 @@ function App() {
     if (status?.workspace) setSelectedProject(status.workspace);
   }, [status?.workspace]);
   const finishDialog = async (value) => {
-    if (!dialog || dialog.pending) return;
-    if (value === true && dialog.submit) {
-      setDialog({ ...dialog, pending: true, error: "" });
-      try { await dialog.submit(); }
+    const activeDialog = dialog;
+    if (!activeDialog || activeDialog.pending) return;
+    if (value === true && activeDialog.submit) {
+      const pendingDialog = { ...activeDialog, pending: true, error: "" };
+      if (dialogRef.current === activeDialog) dialogRef.current = pendingDialog;
+      setDialog(pendingDialog);
+      try { await activeDialog.submit(); }
       catch (error) {
-        setDialog({ ...dialog, pending: false, error: error.message });
+        if (dialogRef.current === pendingDialog) {
+          const failedDialog = { ...pendingDialog, pending: false, error: error.message };
+          dialogRef.current = failedDialog;
+          setDialog(failedDialog);
+        }
         return;
       }
+      if (dialogRef.current !== pendingDialog) return;
+    } else if (dialogRef.current !== activeDialog) {
+      return;
     }
-    const resolve = dialog.resolve;
+    const resolve = activeDialog.resolve;
     dialogRef.current = null;
     setDialog(null);
     // A dialog with a checkbox answers a confirmation with what was ticked.
-    resolve(value === true && dialog.check ? { checked: Boolean(dialog.checked) } : value);
+    resolve(value === true && activeDialog.check ? { checked: Boolean(activeDialog.checked) } : value);
   };
   const sidebarButton = side => sidebarCollapsed && side !== "right" &&
     <ExpandSidebar onClick={() => persist("cage-sidebar-collapsed", false, setSidebarCollapsed)} />;
@@ -1981,7 +1994,15 @@ function App() {
             <p>{tr(dialog.body)}</p>
             {dialog.check && <label className="modal-check">
               <input type="checkbox" checked={Boolean(dialog.checked)} disabled={dialog.pending}
-                onChange={event => setDialog(current => current && { ...current, checked: event.target.checked })} />
+                onChange={event => {
+                  const checked = event.target.checked;
+                  setDialog(current => {
+                    if (!current) return current;
+                    const next = { ...current, checked };
+                    if (dialogRef.current === current) dialogRef.current = next;
+                    return next;
+                  });
+                }} />
               <span>{tr(dialog.check)}</span>
             </label>}
             {dialog.error && <div className="error-message" role="alert"><SafetyMessage message={dialog.error} /></div>}
@@ -2273,7 +2294,7 @@ function App() {
                   refreshSignal={pluginDesktopSignal}
                   onRunningChange={(isRunning) => handlePluginDesktopRunning(openPage.key, isRunning)}
                   onInstanceChange={(id) => setPluginDesktopInstance((prev) => id ? { key: openPage.key, id } : prev?.key === openPage.key ? null : prev)}
-                  onControl={(control) => { pluginDesktopControl.current = control; }}
+                  onControl={handlePluginDesktopControl}
                   plugin={openPage.plugin} app={openPage.app} status={status} uploads={desktopFiles.uploads} visible={!settingsOpen && windowVisible}
                   keyboard={status.keyboard} systemClipboard={browser.capabilities?.systemClipboard !== false}
                   onStatus={notify} onFallback={(text, message) => setTransfer({ text, message })} onConfirm={confirm} onDetails={() => setDetails(true)}
