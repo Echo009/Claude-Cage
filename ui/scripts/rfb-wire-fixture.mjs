@@ -26,7 +26,7 @@ export async function startDisplay(upstream, { frameInterval = 50, sharedClipboa
   server.on("upgrade", (req, socket) => {
     const shared = sharedClipboard && new URL(req.url,upstream).pathname === "/api/clipboard";
     const terminal = sharedClipboard && /^\/api\/terminals\/[^/]+\/stream$/.test(new URL(req.url, upstream).pathname);
-    if (!shared && !terminal && !["/api/vnc", "/api/claude-desktop/vnc"].includes(new URL(req.url, upstream).pathname)) { socket.destroy(); return; }
+    if (!shared && !terminal && !["/api/vnc", "/api/claude-desktop/vnc", "/api/desktop-apps/qa/editor/vnc"].includes(new URL(req.url, upstream).pathname)) { socket.destroy(); return; }
     sockets.add(socket);
     stats.connections++;
     const key = createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");

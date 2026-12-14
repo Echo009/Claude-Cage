@@ -157,12 +157,8 @@ export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refre
     instanceReport.current?.(runningInstance);
     return () => instanceReport.current?.("");
   }, [runningInstance]);
-  const controlReport = useRef(onControl);
-  controlReport.current = onControl;
-  const handleDesktopControl = useCallback((_id, control) => {
-    controlReport.current?.(control);
-  }, []);
-  useEffect(() => () => controlReport.current?.(null), []);
+  // DesktopPane also reports null through this callback when it unmounts.
+  const handleDesktopControl = useCallback((_id, control) => onControl?.(control), [onControl]);
   const appUploads = uploads.filter((item) => state?.id && item.desktop === state.id);
   const directoryRequest = appUploads.find((item) => item.directory && item.id !== closedChooser);
   const update = async () => {

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   createSessionBootstrapper,
@@ -144,9 +143,12 @@ test("createSessionBootstrapper awaits async onReady before startPolling and pro
   assert.deepEqual(order, ["session", "ready-start", "ready-start", "ready-done", "poll"]);
 });
 
-test("PluginDesktopApp adapts DesktopPane two-argument onControl callback", () => {
-  const src = readFileSync(new URL("./plugin-desktop-app.jsx", import.meta.url), "utf8");
-  assert.match(src, /useCallback\(\(_id,\s*control\)\s*=>/);
-  assert.match(src, /onControl=\{handleDesktopControl\}/);
-  assert.match(src, /useEffect\(\(\)\s*=>\s*\(\)\s*=>\s*controlReport\.current\?\.\(null\),\s*\[\]\)/);
+test("a desktop plugin can be the first view opened from Home", () => {
+  const pluginDesktopControl = { id: "editor" };
+  const remoteControl = { id: "browser" };
+  const home = { showHome: true, remoteControl };
+  const plugin = { ...home, pluginDesktopOpen: true, managementPage: "plugin-view" };
+  assert.equal(resolveDesktopEditTarget(home), null);
+  assert.equal(resolveDesktopEditTarget(plugin), null, "never route to a background browser");
+  assert.equal(resolveDesktopEditTarget({ ...plugin, pluginDesktopControl }), pluginDesktopControl);
 });

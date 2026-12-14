@@ -11,6 +11,7 @@ export function supersedeDialog(previous, next) {
 
 export function resolveDesktopEditTarget({
   blocked = false,
+  showHome = false,
   pluginDesktopOpen = false,
   managementPage = "",
   terminal = false,
@@ -22,7 +23,7 @@ export function resolveDesktopEditTarget({
 }) {
   if (blocked) return null;
   if (pluginDesktopOpen) return pluginDesktopControl;
-  if (managementPage) return null;
+  if (managementPage || showHome) return null;
   if (terminal) return terminalControl;
   if (desktopOpen) return accountDesktopControl;
   return remoteControl;

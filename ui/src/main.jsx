@@ -638,10 +638,11 @@ function App() {
     if (results[1].status === "fulfilled") setProxy(results[1].value);
     else setProxy(null);
   };
-  const openDialog = (next) => {
-    dialogRef.current = supersedeDialog(dialogRef.current, next);
+  const displayDialog = (next) => {
+    dialogRef.current = next;
     setDialog(next);
   };
+  const openDialog = (next) => displayDialog(supersedeDialog(dialogRef.current, next));
   const confirm = (options) =>
     new Promise((resolve) => openDialog({ ...options, resolve }));
   const openSettings = (section = "keyboard") => {
@@ -1629,11 +1630,11 @@ function App() {
         safetyOpen ||
         projectDialog ||
         terminalChoice ||
-        rename ||
-        showHome
+        rename
       );
       const target = resolveDesktopEditTarget({
         blocked,
+        showHome,
         pluginDesktopOpen,
         managementPage,
         terminal,
@@ -1877,27 +1878,21 @@ function App() {
   }, [status?.workspace]);
   const finishDialog = async (value) => {
     const activeDialog = dialog;
-    if (!activeDialog || activeDialog.pending) return;
+    if (!activeDialog || activeDialog.pending || dialogRef.current !== activeDialog) return;
     if (value === true && activeDialog.submit) {
       const pendingDialog = { ...activeDialog, pending: true, error: "" };
-      if (dialogRef.current === activeDialog) dialogRef.current = pendingDialog;
-      setDialog(pendingDialog);
+      displayDialog(pendingDialog);
       try { await activeDialog.submit(); }
       catch (error) {
         if (dialogRef.current === pendingDialog) {
-          const failedDialog = { ...pendingDialog, pending: false, error: error.message };
-          dialogRef.current = failedDialog;
-          setDialog(failedDialog);
+          displayDialog({ ...pendingDialog, pending: false, error: error.message });
         }
         return;
       }
       if (dialogRef.current !== pendingDialog) return;
-    } else if (dialogRef.current !== activeDialog) {
-      return;
     }
     const resolve = activeDialog.resolve;
-    dialogRef.current = null;
-    setDialog(null);
+    displayDialog(null);
     // A dialog with a checkbox answers a confirmation with what was ticked.
     resolve(value === true && activeDialog.check ? { checked: Boolean(activeDialog.checked) } : value);
   };
@@ -1995,13 +1990,7 @@ function App() {
             {dialog.check && <label className="modal-check">
               <input type="checkbox" checked={Boolean(dialog.checked)} disabled={dialog.pending}
                 onChange={event => {
-                  const checked = event.target.checked;
-                  setDialog(current => {
-                    if (!current) return current;
-                    const next = { ...current, checked };
-                    if (dialogRef.current === current) dialogRef.current = next;
-                    return next;
-                  });
+                  if (dialogRef.current === dialog) displayDialog({ ...dialog, checked: event.target.checked });
                 }} />
               <span>{tr(dialog.check)}</span>
             </label>}
