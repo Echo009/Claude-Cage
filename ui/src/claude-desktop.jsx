@@ -56,6 +56,9 @@ export function ClaudeDesktop({
     try {
       const value = await request;
       if (!valid() || revision !== statusRevision.current) return null;
+      // A manual retry can be the first successful read. Once it reveals a
+      // running or failed session, a later poll must not start it again.
+      if (!autoStart || !value.installed || value.running || value.failed) opened.current = true;
       setDesktop(value);
       setStatusError("");
       return value;
@@ -67,6 +70,7 @@ export function ClaudeDesktop({
     }
   };
   const run = async (action) => {
+    if (action === "start") opened.current = true;
     statusRevision.current++;
     statusRequest.current = null;
     // A new job has not been observed yet. Keeping seenJob true from the
@@ -104,13 +108,8 @@ export function ClaudeDesktop({
     const poll = async () => {
       const value = await refresh(() => !disposed);
       if (disposed) return;
-      if (value && !opened.current) {
-        if (autoStart && value.installed && !value.running && !value.failed && !jobID && !status.job?.running) {
-          opened.current = true;
-          await run("start");
-        } else if (!autoStart || value.running || value.failed || !value.installed) {
-          opened.current = true;
-        }
+      if (value && !opened.current && !jobID && !status.job?.running) {
+        await run("start");
       }
       if (!disposed) timer = setTimeout(poll, 5000);
     };
@@ -229,7 +228,7 @@ export function ClaudeDesktop({
                 <button
                   className="quiet-button"
                   disabled={submitting || !status.vm_running || pollBlocked}
-                  onClick={refresh}
+                  onClick={() => refresh()}
                 >
                   {tr("重新读取状态")}
                 </button>
