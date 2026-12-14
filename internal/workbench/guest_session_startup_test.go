@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -49,6 +50,17 @@ func TestGuestSessionStartupPeer(t *testing.T) {
 			return
 		}
 		fmt.Printf("D %d 0 %d 0\n%s", id, len(data), data)
+		if string(data) == "stall" {
+			// Acknowledge the next frame header, then stop consuming stdin.
+			if _, err := in.ReadString('\n'); err != nil {
+				return
+			}
+			if err := os.WriteFile("blocked", nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(4 * time.Second)
+			return
+		}
 	}
 }
 
@@ -128,25 +140,25 @@ func TestGuestSessionStartupHonorsCallerDeadline(t *testing.T) {
 }
 
 func TestGuestSessionCloseDuringStartup(t *testing.T) {
-	session, command, started, _, _ := startupPeer(t)
+	session, command, started, _, starts := startupPeer(t)
 	done := make(chan bool, 1)
 	go func() {
 		_, sent, err := session.run(t.Context(), t.Context(), command, "pending")
-		done <- sent || err == nil
+		done <- sent || !errors.Is(err, errGuestSessionEnded)
 	}()
 	cmd := <-started
 	// Wait for a real subprocess before closing. Cancelling between command
 	// construction and Start would not exercise process cleanup.
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(cmd.Dir, "started")); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("guest session peer did not start")
-		}
-	}
+	waitPeerFile(t, cmd, "started")
 	closed := make(chan struct{})
-	go func() { session.close(); close(closed) }()
+	go func() {
+		var group sync.WaitGroup
+		for range 4 {
+			group.Go(session.close)
+		}
+		group.Wait()
+		close(closed)
+	}()
 	select {
 	case <-closed:
 	case <-time.After(1500 * time.Millisecond):
@@ -155,7 +167,100 @@ func TestGuestSessionCloseDuringStartup(t *testing.T) {
 	if <-done {
 		t.Fatal("closed startup admitted a command")
 	}
+	if starts.Load() != 1 {
+		t.Fatal("close triggered a second startup")
+	}
 	if cmd.ProcessState == nil {
 		t.Fatal("SSH process was not reaped on close")
+	}
+}
+
+func waitPeerFile(t *testing.T, cmd *exec.Cmd, name string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(cmd.Dir, name)); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("guest session peer did not reach %s", name)
+		}
+	}
+}
+
+// #1743: even after a successful handshake an SSH process can stop reading.
+// Neither a writer nor a poll queued behind it may outlive its deadline.
+// A possibly submitted frame must never be replayed on another connection.
+func TestGuestSessionStalledWriterHonorsDeadlines(t *testing.T) {
+	session, command, started, release, starts := startupPeer(t)
+	release()
+	if _, sent, err := session.run(t.Context(), t.Context(), command, "stall"); err != nil || !sent {
+		t.Fatal(err)
+	}
+	cmd := <-started
+	type outcome struct {
+		sent bool
+		err  error
+	}
+	large := make(chan outcome, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, sent, err := session.runInput(ctx, t.Context(), command, "rpc", make([]byte, 1<<20), 64<<10)
+		large <- outcome{sent, err}
+	}()
+	waitPeerFile(t, cmd, "blocked")
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	begin := time.Now()
+	_, sent, err := session.run(ctx, t.Context(), command, "poll")
+	if sent || !errors.Is(err, context.DeadlineExceeded) || time.Since(begin) > 750*time.Millisecond {
+		t.Errorf("queued poll sent=%v err=%v elapsed=%v", sent, err, time.Since(begin))
+	}
+	select {
+	case result := <-large:
+		if !result.sent || !errors.Is(result.err, context.DeadlineExceeded) {
+			t.Fatalf("in-flight request could be replayed: %+v", result)
+		}
+	case <-time.After(1500 * time.Millisecond):
+		t.Fatal("writer stayed blocked after its deadline")
+	}
+	if _, sent, err := session.run(t.Context(), t.Context(), command, "next"); sent || !errors.Is(err, errGuestSessionEnded) || starts.Load() != 1 {
+		t.Fatalf("new poll did not fall back after stalled pipe: sent=%v err=%v starts=%d", sent, err, starts.Load())
+	}
+}
+
+// Closing the environment must also interrupt a pipe write when the caller
+// has no deadline. Wait for the real child to read the request header first.
+func TestGuestSessionCloseDuringWrite(t *testing.T) {
+	session, command, started, release, _ := startupPeer(t)
+	release()
+	if _, sent, err := session.run(t.Context(), t.Context(), command, "stall"); err != nil || !sent {
+		t.Fatal(err)
+	}
+	cmd := <-started
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := session.runInput(t.Context(), t.Context(), command, "rpc", make([]byte, 1<<20), 64<<10)
+		done <- err
+	}()
+	waitPeerFile(t, cmd, "blocked")
+	closed := make(chan struct{})
+	go func() { session.close(); close(closed) }()
+	deadline := time.After(1500 * time.Millisecond)
+	select {
+	case <-closed:
+		if cmd.ProcessState == nil {
+			t.Fatal("close did not reap the non-reading process")
+		}
+	case <-deadline:
+		t.Fatal("close blocked on the stalled writer")
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a write to a stopped process succeeded")
+		}
+	case <-deadline:
+		t.Fatal("pending write survived close")
 	}
 }

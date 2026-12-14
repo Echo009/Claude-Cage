@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -59,18 +60,26 @@ type guestSessionOpening struct {
 }
 
 type guestSessionConn struct {
-	cancel  context.CancelFunc
-	stdin   io.WriteCloser
-	writing sync.Mutex
-	mu      sync.Mutex
-	waiting map[uint64]chan guestSessionReply
-	next    uint64
-	ended   chan struct{}
+	cancel    context.CancelFunc
+	stdin     io.WriteCloser
+	stdout    io.Closer
+	closeOnce sync.Once
+	writing   chan struct{}
+	mu        sync.Mutex
+	waiting   map[uint64]chan guestSessionReply
+	next      uint64
+	ended     chan struct{}
 	// timeouts counts requests that timed out since the last reply.
 	timeouts atomic.Int32
 }
 
-func (c *guestSessionConn) close() { c.cancel(); _ = c.stdin.Close() }
+func (c *guestSessionConn) close() {
+	c.closeOnce.Do(func() {
+		c.cancel()
+		_ = c.stdin.Close()
+		_ = c.stdout.Close()
+	})
+}
 
 func (c *guestSessionConn) alive() bool {
 	select {
@@ -82,8 +91,8 @@ func (c *guestSessionConn) alive() bool {
 }
 
 func (c *guestSessionConn) receive(output *bufio.Reader, done func()) {
-	defer done()
 	defer close(c.ended)
+	defer done()
 	defer c.close()
 	for {
 		line, err := output.ReadString('\n')
@@ -125,19 +134,32 @@ func openGuestSession(ctx context.Context, cancel context.CancelFunc, command fu
 		cancel()
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	// Own the read end. Cancellation must unblock the startup reader before
+	// Wait, even if another process inherited the child's copy of stdout.
+	stdout, childOut, err := os.Pipe()
 	if err != nil {
+		_ = stdin.Close()
 		cancel()
 		return nil, err
 	}
-	if err = cmd.Start(); err != nil {
+	cmd.Stdout = childOut
+	err = cmd.Start()
+	_ = childOut.Close()
+	if err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
 		cancel()
 		return nil, err
 	}
-	conn := &guestSessionConn{cancel: cancel, stdin: stdin, waiting: map[uint64]chan guestSessionReply{}, ended: make(chan struct{})}
+	conn := &guestSessionConn{
+		cancel: cancel, stdin: stdin, stdout: stdout, writing: make(chan struct{}, 1),
+		waiting: make(map[uint64]chan guestSessionReply), ended: make(chan struct{}),
+	}
 	output := bufio.NewReaderSize(stdout, 64<<10)
 	ready := make(chan error, 1)
+	readDone := make(chan struct{})
 	go func() {
+		defer close(readDone)
 		// A login shell may print before the server starts.
 		for skipped := 0; skipped < 64; skipped++ {
 			line, err := output.ReadString('\n')
@@ -161,6 +183,7 @@ func openGuestSession(ctx context.Context, cancel context.CancelFunc, command fu
 	}
 	if err != nil {
 		conn.close()
+		<-readDone
 		_ = cmd.Wait()
 		return nil, err
 	}
@@ -177,16 +200,18 @@ func (g *guestSession) startLocked(lifetime context.Context, command func(contex
 	g.opening = start
 	go func() {
 		start.conn, start.err = openGuestSession(ctx, cancel, command)
-		g.mu.Lock()
-		defer g.mu.Unlock()
 		defer close(start.done)
+		g.mu.Lock()
 		if g.opening != start {
+			g.mu.Unlock()
 			if start.conn != nil {
 				start.conn.close()
+				<-start.conn.ended
 			}
 			start.err = errGuestSessionEnded
 			return
 		}
+		defer g.mu.Unlock()
 		g.opening = nil
 		if start.err != nil {
 			g.retryAt = time.Now().Add(guestSessionRetry)
@@ -264,14 +289,10 @@ func (g *guestSession) runInput(ctx context.Context, lifetime context.Context, c
 	g.mu.Unlock()
 	defer g.release(conn)
 	forget := func() { conn.mu.Lock(); delete(conn.waiting, id); conn.mu.Unlock() }
-	conn.writing.Lock()
-	_, err = io.WriteString(conn.stdin, fmt.Sprintf("R %d %d%s\n%s%s", id, len(script), header, script, input))
-	conn.writing.Unlock()
+	sent, err = g.writeFrame(ctx, conn, fmt.Sprintf("R %d %d%s\n%s%s", id, len(script), header, script, input))
 	if err != nil {
-		// A partial request never runs: the server needs its full length.
 		forget()
-		conn.close()
-		return reply, false, err
+		return reply, sent, err
 	}
 	select {
 	case reply = <-waiter:
@@ -287,15 +308,48 @@ func (g *guestSession) runInput(ctx context.Context, lifetime context.Context, c
 		// The cancel write must not hold up the caller when the transport
 		// stops reading; closing the connection ends a blocked write.
 		go func() {
-			conn.writing.Lock()
-			defer conn.writing.Unlock()
-			_, _ = io.WriteString(conn.stdin, fmt.Sprintf("C %d\n", id))
+			// Bound a stalled cancel frame even if new polls keep the
+			// session from going idle. The original caller has already left.
+			ctx, cancel := context.WithTimeout(lifetime, guestSessionIdle)
+			defer cancel()
+			_, _ = g.writeFrame(ctx, conn, fmt.Sprintf("C %d\n", id))
 		}()
 		return reply, true, ctx.Err()
 	case <-conn.ended:
 		forget()
 		return reply, true, errGuestSessionEnded
 	}
+}
+
+// Serialize whole frames, but let a queued request leave without touching
+// the active writer. Once a write is in progress a timeout has to close the
+// pipe: appending another request to a partial frame would corrupt the stream.
+func (g *guestSession) writeFrame(ctx context.Context, c *guestSessionConn, frame string) (sent bool, err error) {
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-c.ended:
+		return false, errGuestSessionEnded
+	case c.writing <- struct{}{}:
+		defer func() { <-c.writing }()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	interrupted := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { g.abandon(c); close(interrupted) })
+	n, err := io.WriteString(c.stdin, frame)
+	if !stop() {
+		<-interrupted
+		// The peer may have received the complete request. Never retry it.
+		return true, ctx.Err()
+	}
+	if err != nil {
+		c.close()
+		// The receiver discards frames shorter than the declared length.
+		return n == len(frame), err
+	}
+	return true, nil
 }
 
 // abandon closes a stalled connection and holds off reopening it, so the
@@ -343,21 +397,22 @@ func (g *guestSession) releaseLocked(conn *guestSessionConn) {
 func (g *guestSession) close() {
 	g.mu.Lock()
 	start := g.opening
-	if start != nil {
-		g.opening = nil
-		start.cancel()
-	}
+	conn := g.conn
+	g.opening = nil
+	g.conn = nil
 	if g.idle != nil {
 		g.idle.Stop()
-	}
-	if g.conn != nil {
-		g.conn.close()
-		g.conn = nil
+		g.idle = nil
 	}
 	g.retryAt = time.Time{}
 	g.mu.Unlock()
 	if start != nil {
+		start.cancel()
 		<-start.done
+	}
+	if conn != nil {
+		conn.close()
+		<-conn.ended
 	}
 }
 
