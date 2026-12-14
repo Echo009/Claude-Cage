@@ -38,6 +38,15 @@ class FileBrokerTests(unittest.TestCase):
         self.assertEqual(Path(paths[1]).read_bytes(), b'')
         self.assertEqual(self.broker.snapshot()['uploads'], [])
 
+    def test_late_cancel_keeps_files_already_delivered_to_a_chooser(self):
+        key = self.broker.start('chooser')['id']
+        self.broker.receive(key, 'sample.txt', [b'content'])
+        self.broker.finish(key)
+        # A stale dialog or lost finish response can send a late cancellation.
+        self.assertEqual(self.broker.cancel(key), {'ok': True})
+        self.assertEqual(len(self.delivered), 1)
+        self.assertEqual(Path(self.delivered[0][1][0]).read_bytes(), b'content')
+
     def test_single_selection_invalid_names_and_cancel_midstream(self):
         key = self.broker.start('chooser', multiple=False)['id']
         for name in ['../secret', 'a/b', 'a\\b', '..', 'a\x00b']:

@@ -226,7 +226,10 @@ class Broker:
     def cancel(self, key, respond=True):
         with self.lock:
             request = self.requests.pop(key, None)
-        if request and respond and request['kind'] in ('chooser', 'save'):
+        # A completed request no longer owns the files the application may read.
+        if request is None:
+            return {'ok': True}
+        if respond and request['kind'] in ('chooser', 'save'):
             self.deliver(request, None)
         shutil.rmtree(self.directory / key, ignore_errors=True)
         return {'ok': True}
