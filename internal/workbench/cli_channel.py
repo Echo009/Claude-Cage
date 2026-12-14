@@ -807,7 +807,7 @@ def active_sessions(session_id, config=""):
     return [row for row in running_sessions(config) if row.get("sessionId") == session_id]
 
 
-def running_sessions(config=""):
+def running_sessions(config="", failure="无法检查原会话是否仍在运行"):
     env = dict(os.environ)
     if config:
         env["CLAUDE_CONFIG_DIR"] = config
@@ -816,7 +816,9 @@ def running_sessions(config=""):
     except FileNotFoundError as error:
         missing_cli(error)
     if listing.returncode != 0:
-        raise ValueError("无法检查原会话是否仍在运行")
+        if sys.platform.startswith("linux") and "is truncated. Part of its embedded program is missing." in listing.stderr:
+            raise ClaudeMissing()
+        raise ValueError(failure)
     return [row for row in json.loads(listing.stdout) if live(row.get("pid"))]
 
 
@@ -939,17 +941,10 @@ def prepare_account_switch(request):
             save(ROOT / connection / "state.json", state)
     # Any other live worker in this account can represent a background
     # child of the source. The registry does not expose a complete ancestry.
-    try:
-        listing = subprocess.run(["claude", "agents", "--json"], env={**os.environ, "CLAUDE_CONFIG_DIR": str(config)},
-                                 capture_output=True, text=True, timeout=10)
-    except FileNotFoundError as error:
-        missing_cli(error)
-    if listing.returncode != 0:
-        raise ValueError("无法确认后台任务，未切换账号")
-    agents = json.loads(listing.stdout)
-    if not connection and any(row.get("sessionId") == sid and live(row.get("pid")) for row in agents):
+    agents = running_sessions(str(config), "无法确认后台任务，未切换账号")
+    if not connection and any(row.get("sessionId") == sid for row in agents):
         raise ValueError("原会话正在运行或已在其他终端打开，请先结束后再用其他账号继续")
-    if any(row.get("sessionId") != sid and live(row.get("pid")) for row in agents):
+    if any(row.get("sessionId") != sid for row in agents):
         raise ValueError("原账号仍有其他执行任务，请结束后台任务后再交接")
     for row in rows:
         if not workspace_within(row.get("cwd") or "", workspace) or row.get("status") != "idle" or row.get("kind") != "interactive":

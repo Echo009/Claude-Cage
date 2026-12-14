@@ -151,6 +151,45 @@ cage_configure_claude_npm_prefix() {
   fi
 }
 
+# A killed npm update can leave its old package in the exact directory npm
+# needs to retire the partial install (#1490). Never glob or execute leftovers.
+cage_install_claude_npm() (
+  wanted="$1"
+  scope="$HOME/.local/lib/node_modules/@anthropic-ai"
+  install=(npm install --registry=https://registry.npmjs.org --prefix "$HOME/.local" --global "@anthropic-ai/claude-code@$wanted")
+  log=$(mktemp)
+  backup=''
+  cleanup() {
+    rm -f "$log"
+    if [ -n "$backup" ] && [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+      mv "$backup/package" "$dest" && rmdir "$backup"
+    fi
+  }
+  trap cleanup EXIT
+  "${install[@]}" </dev/null 2>&1 | tee "$log" || {
+    status=$?
+    # Accept both npm 9 (ERR!) and newer npm (error) diagnostics.
+    fields=$(sed -nE 's/^npm (ERR!|error) //p' "$log")
+    dest=$(sed -n 's/^dest //p' <<< "$fields")
+    if ! grep -Fxq 'code ENOTEMPTY' <<< "$fields" || ! grep -Fxq 'syscall rename' <<< "$fields" ||
+       ! grep -Fxq "path $scope/claude-code" <<< "$fields" ||
+       [[ "${dest%/*}" != "$scope" || ! ${dest##*/} =~ ^\.claude-code-[a-zA-Z0-9]{8}$ || -L "$dest" || ! -d "$dest" ]] ||
+       ! jq -e '.name == "@anthropic-ai/claude-code"' "$dest/package.json" >/dev/null; then
+      exit "$status"
+    fi
+    backup=$(mktemp -d "$scope/.reinstall-XXXXXXXX")
+    mv "$dest" "$backup/package"
+    "${install[@]}" </dev/null
+  }
+  cage_configure_claude_npm_prefix
+  current="$(DISABLE_AUTOUPDATER=1 "$HOME/.local/bin/claude" --version | cage_tool_version)" || current=''
+  if [ "${current#v}" != "$wanted" ]; then
+    printf 'Claude Code 安装验证失败（预期 %s，实际 %s）。请重新运行 cage update-tools。\n' "$wanted" "${current:-未能读取版本}" >&2
+    exit 1
+  fi
+  if [ -n "$backup" ]; then rm -rf "$backup"; backup=''; fi
+)
+
 cage_install_tool() (
   set -euo pipefail
   if [ "$1" = claude ]; then
@@ -219,13 +258,7 @@ cage_install_tool_package() {
     export npm_config_fetch_retries=3 npm_config_fetch_timeout=120000
     cage_cache_claude "$arch" "$wanted"
     if [ "${CAGE_SETUP_PROGRESS:-}" = 1 ]; then echo "Installing Claude Code..."; fi
-    npm install --registry=https://registry.npmjs.org --prefix "$HOME/.local" --global "@anthropic-ai/claude-code@$wanted" </dev/null
-    cage_configure_claude_npm_prefix
-    current="$(DISABLE_AUTOUPDATER=1 "$HOME/.local/bin/claude" --version | cage_tool_version)" || current=''
-    if [ "${current#v}" != "$wanted" ]; then
-      printf 'Claude Code 安装验证失败（预期 %s，实际 %s）。请重新运行 cage update-tools。\n' "$wanted" "${current:-未能读取版本}" >&2
-      exit 1
-    fi
+    cage_install_claude_npm "$wanted"
     exit 0
   fi
   local cache="$HOME/.cache/tool-downloads/$checksum"

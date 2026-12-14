@@ -289,6 +289,21 @@ class ChannelTests(unittest.TestCase):
         self.assertNotIn("cage", json.dumps(settings).lower())
         self.assertFalse(any(key.upper().startswith("CAGE_") for key in execute.call_args.args[2]))
 
+    def test_truncated_guest_cli_explains_reinstall_and_keeps_history(self):
+        tool = self.home / "claude"
+        tool.write_text('#!/bin/sh\necho "error: claude is truncated. Part of its embedded program is missing." >&2\nexit 1\n')
+        tool.chmod(0o700)
+        self.history(self.session, self.project, [{"type": "user", "message": {"content": "still readable"}}])
+        (self.home / ".claude/sessions").mkdir(parents=True)
+        with patch.dict(os.environ, {"PATH": str(self.home)}), patch.object(sys, "platform", "linux"):
+            with self.assertRaises(channel.ClaudeMissing):
+                channel.discover({"accounts": ["default"], "workspaces": [self.project]})
+            item = channel.view(self.home / ".claude", self.session)
+            self.assertEqual([turn["prompt"] for turn in item["turns"]], ["still readable"])
+            tool.write_text("#!/bin/sh\necho 'other CLI error' >&2\nexit 1\n")
+            with self.assertRaisesRegex(ValueError, "无法检查原会话"):
+                channel.running_sessions()
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "missing CLI diagnostics are specific to the Linux guest")
     def test_missing_cli_is_explained_and_saved_history_stays_readable(self):
         empty = self.home / "no-tools"
