@@ -358,26 +358,37 @@ final class ConnectionModel: ObservableObject {
         lifecycleGeneration += 1
         let lifecycle = lifecycleGeneration
         let snapshot = devices
+        let originallySelectedID = selectedDeviceID
+        let wasShowingWorkspace = showingWorkspace
         guard !snapshot.isEmpty else {return}
         linkQueue.async {
+            var results: [(ConnectedDevice, CMConnection, Bool)] = []
+            results.reserveCapacity(snapshot.count)
             for device in snapshot {
                 guard let connection = device.connection else {continue}
-                let ok = connection.resume()
-                DispatchQueue.main.async {
-                    guard self.lifecycleGeneration == lifecycle, !self.didBackground else {return}
+                results.append((device, connection, connection.resume()))
+            }
+            DispatchQueue.main.async {
+                guard self.lifecycleGeneration == lifecycle, !self.didBackground else {return}
+                var reconnectHost: Host?
+                var anyExpired = false
+                for (device, connection, ok) in results {
                     guard let current = self.devices.first(where: {$0.id == device.id}),
-                          current.connection === connection else {return}
+                          current.connection === connection else {continue}
                     if ok {
                         current.webView.evaluateJavaScript("window.dispatchEvent(new Event('online'))")
                     } else {
-                        let wasSelected = (self.selectedDeviceID == device.id && self.showingWorkspace)
-                        self.disconnectDevice(device.id)
-                        if wasSelected, let host = device.host, (try? HostKeychain.read(host: host)) != nil {
-                            self.connectSavedHost(host)
-                        } else {
-                            self.status = "部分设备的连接已失效，请重新连接。"
+                        anyExpired = true
+                        if device.id == originallySelectedID && wasShowingWorkspace {
+                            reconnectHost = device.host
                         }
+                        self.disconnectDevice(device.id)
                     }
+                }
+                if let host = reconnectHost, (try? HostKeychain.read(host: host)) != nil {
+                    self.connectSavedHost(host)
+                } else if anyExpired {
+                    self.status = "部分设备的连接已失效，请重新连接。"
                 }
             }
         }

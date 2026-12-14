@@ -61,13 +61,16 @@ public final class MainActivity extends Activity {
     private static final class ConnectedDevice {
         final String id;
         final String hostKey;
+        final String relay;
+        final String pin;
         final Client client;
         final Uri launch;
         WebView view;
         ScriptHandler script;
         String name;
-        ConnectedDevice(String hostKey, Client client, Uri launch, String name) {
-            this.id=java.util.UUID.randomUUID().toString(); this.hostKey=hostKey;
+        ConnectedDevice(String relay, String pin, Client client, Uri launch, String name) {
+            this.id=java.util.UUID.randomUUID().toString();
+            this.relay=relay; this.pin=pin; this.hostKey=relay + "\n" + pin;
             this.client=client; this.launch=launch; this.name=name;
         }
     }
@@ -638,14 +641,27 @@ public final class MainActivity extends Activity {
         connect(false);
     }
     private void connect(boolean archivedEntry) {
+        connect(archivedEntry, null, null);
+    }
+    private void connectSavedHost(String relay, String pin) {
+        connect(false, relay, pin);
+    }
+    private void connect(boolean archivedEntry, String overrideRelay, String overridePin) {
         if (busy) return;
         openArchivedAfterConnect = archivedEntry;
         final String relay, pin;
-        try {
-            relay = page == Page.HOST ? selectedRelay() : trust.getString("relay", preferredRelay());
-            pin = Invitation.pin(page == Page.HOST ? pinField.getText().toString() : trust.getString("pin", ""));
-        } catch (Exception e) { status.setText(getString(R.string.save_fingerprint_in_settings)); return; }
-        if ((page == Page.HOST && imported != null) || !credentials.matches(relay,pin)) { status.setText(getString(R.string.verify_and_save_host)); return; }
+        final boolean explicitSaved = overrideRelay != null && overridePin != null;
+        if (explicitSaved) {
+            relay = overrideRelay;
+            pin = overridePin;
+            if (!credentials.saved(relay, pin)) { status.setText(getString(R.string.verify_and_save_host)); return; }
+        } else {
+            try {
+                relay = page == Page.HOST ? selectedRelay() : trust.getString("relay", preferredRelay());
+                pin = Invitation.pin(page == Page.HOST ? pinField.getText().toString() : trust.getString("pin", ""));
+            } catch (Exception e) { status.setText(getString(R.string.save_fingerprint_in_settings)); return; }
+            if ((page == Page.HOST && imported != null) || !credentials.matches(relay,pin)) { status.setText(getString(R.string.verify_and_save_host)); return; }
+        }
         ConnectedDevice existing = connections.get(relay + "\n" + pin);
         if (existing != null) {
             enterDevice(existing);
@@ -656,8 +672,8 @@ public final class MainActivity extends Activity {
             return;
         }
         if (device == null) { status.setText(getString(R.string.device_key_loading)); return; }
-        Invitation item = page == Page.HOST ? invitation : null;
-        if (item == null && !credentials.saved()) { status.setText(getString(R.string.invitation_required)); return; }
+        Invitation item = (!explicitSaved && page == Page.HOST) ? invitation : null;
+        if (item == null && (explicitSaved ? !credentials.saved(relay, pin) : !credentials.saved())) { status.setText(getString(R.string.invitation_required)); return; }
         if (item != null && !item.expiry.isAfter(Instant.now())) { invitation=null; status.setText(getString(R.string.invitation_expired)); return; }
         invitation = null;
         if (item != null) inviteStatus.setText(getString(R.string.invitation_used));
@@ -678,7 +694,7 @@ public final class MainActivity extends Activity {
                     if (attempt != generation || isDestroyed()) { close(connected); return; }
                     setConnecting(false);
                     if (didBackground) worker.execute(connected::suspend);
-                    ConnectedDevice next = new ConnectedDevice(relay + "\n" + pin, connected, url,
+                    ConnectedDevice next = new ConnectedDevice(relay, pin, connected, url,
                         getString(R.string.computer_numbered, connections.size() + 1));
                     connections.put(next.hostKey, next);
                     createBrowser(next);
@@ -910,27 +926,35 @@ public final class MainActivity extends Activity {
         if (!didBackground) return;
         didBackground = false;
         final int lifecycle = ++lifecycleGeneration;
+        final ConnectedDevice originallyActive = viewingWorkspace ? activeDevice : null;
         java.util.List<ConnectedDevice> snapshot = new java.util.ArrayList<>(connections.values());
         if (snapshot.isEmpty()) return;
         worker.execute(() -> {
+            final java.util.List<ConnectedDevice> resumed = new java.util.ArrayList<>();
+            final java.util.List<ConnectedDevice> expired = new java.util.ArrayList<>();
             for (ConnectedDevice connected : snapshot) {
-                boolean ok = connected.client.resume();
-                runOnUiThread(() -> {
-                    if (isDestroyed() || lifecycleGeneration != lifecycle || didBackground) return;
-                    if (connections.get(connected.hostKey) != connected) return;
-                    if (ok) {
-                        connected.view.evaluateJavascript("window.dispatchEvent(new Event('online'))", null);
-                    } else {
-                        boolean wasActive = viewingWorkspace && activeDevice == connected;
-                        disconnectDevice(connected);
-                        if (wasActive && credentials.saved()) {
-                            connect();
-                        } else if (status != null) {
-                            status.setText(R.string.some_connections_expired);
-                        }
-                    }
-                });
+                if (connected.client.resume()) resumed.add(connected);
+                else expired.add(connected);
             }
+            runOnUiThread(() -> {
+                if (isDestroyed() || lifecycleGeneration != lifecycle || didBackground) return;
+                for (ConnectedDevice connected : resumed) {
+                    if (connections.get(connected.hostKey) == connected) {
+                        connected.view.evaluateJavascript("window.dispatchEvent(new Event('online'))", null);
+                    }
+                }
+                boolean reconnectActive = false;
+                for (ConnectedDevice connected : expired) {
+                    if (connections.get(connected.hostKey) != connected) continue;
+                    if (originallyActive == connected) reconnectActive = true;
+                    disconnectDevice(connected);
+                }
+                if (reconnectActive && credentials.saved(originallyActive.relay, originallyActive.pin)) {
+                    connectSavedHost(originallyActive.relay, originallyActive.pin);
+                } else if (!expired.isEmpty() && status != null) {
+                    status.setText(R.string.some_connections_expired);
+                }
+            });
         });
     }
     @Override protected void onPause() {

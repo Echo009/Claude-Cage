@@ -14,6 +14,10 @@ import com.google.zxing.*;
 import com.google.zxing.common.HybridBinarizer;
 import com.google.zxing.qrcode.QRCodeReader;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
 // The camera only runs on this screen. Preview frames are decoded on-device.
 @SuppressWarnings("deprecation")
 public final class ScanActivity extends Activity implements SurfaceHolder.Callback, Camera.PreviewCallback {
@@ -22,6 +26,10 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
     private TextView message;
     private Finder finder;
     private final QRCodeReader reader = new QRCodeReader();
+    private final ExecutorService decoder = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean decoding = new AtomicBoolean(false);
+    private volatile int previewWidth, previewHeight;
+    private int cameraGeneration;
     private boolean resumed, finished;
     private static final int PERMISSION = 1;
     private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
@@ -76,30 +84,79 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
             camera.setDisplayOrientation(rotation);
             // Keep the camera image in proportion; the parent clips the overflow.
             Camera.Size size=p.getPreviewSize();
+            previewWidth=size.width;
+            previewHeight=size.height;
+            int bits=ImageFormat.getBitsPerPixel(p.getPreviewFormat());
+            int bufLen=bits>0 ? (size.width*size.height*bits+7)/8 : size.width*size.height*3/2;
+            cameraGeneration++;
+            decoding.set(false);
             preview.post(() -> {
                 int width=(rotation%180==0)?size.width:size.height, height=(rotation%180==0)?size.height:size.width;
                 View parent=(View)preview.getParent();
                 float scale=Math.max((float)parent.getWidth()/width,(float)parent.getHeight()/height);
                 preview.setLayoutParams(new FrameLayout.LayoutParams(Math.round(width*scale),Math.round(height*scale),Gravity.CENTER));
             });
-            camera.setPreviewDisplay(preview.getHolder());camera.setPreviewCallback(this);camera.startPreview();finder.animateScan(true);
+            camera.setPreviewDisplay(preview.getHolder());
+            camera.addCallbackBuffer(new byte[bufLen]);
+            camera.addCallbackBuffer(new byte[bufLen]);
+            camera.setPreviewCallbackWithBuffer(this);
+            camera.startPreview();finder.animateScan(true);
         } catch(Exception e){stop();finishWithError(getString(R.string.camera_failed));}
     }
-    private void stop(){finder.animateScan(false);if(camera!=null){camera.setPreviewCallback(null);camera.release();camera=null;}}
+    private void stop(){
+        cameraGeneration++;
+        decoding.set(false);
+        finder.animateScan(false);
+        if(camera!=null){camera.setPreviewCallbackWithBuffer(null);camera.release();camera=null;}
+    }
     @Override public void onPreviewFrame(byte[] data,Camera source){
         if(data==null || isFinishing() || finished)return;
-        Camera.Size size=source.getParameters().getPreviewSize();
+        if(!decoding.compareAndSet(false,true)){
+            source.addCallbackBuffer(data);
+            return;
+        }
+        final int w=previewWidth, h=previewHeight, gen=cameraGeneration;
+        if(w<=0 || h<=0){
+            decoding.set(false);
+            source.addCallbackBuffer(data);
+            return;
+        }
         try{
-            PlanarYUVLuminanceSource pixels=new PlanarYUVLuminanceSource(data,size.width,size.height,0,0,size.width,size.height,false);
-            String code=reader.decode(new BinaryBitmap(new HybridBinarizer(pixels))).getText();
-            if(code.startsWith("CAGE1:") && code.length()<=4096){
-                finished=true;finder.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
-                setResult(RESULT_OK,new Intent().putExtra("code",code));finish();
-            } else message.setText(getString(R.string.scan_cage_qr));
-        } catch(ReaderException ignored){} finally {reader.reset();}
+            decoder.execute(() -> {
+                try{
+                    PlanarYUVLuminanceSource pixels=new PlanarYUVLuminanceSource(data,w,h,0,0,w,h,false);
+                    String code=reader.decode(new BinaryBitmap(new HybridBinarizer(pixels))).getText();
+                    if(code.startsWith("CAGE1:") && code.length()<=4096){
+                        runOnUiThread(() -> {
+                            if(isFinishing() || finished || cameraGeneration!=gen)return;
+                            finished=true;
+                            finder.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+                            setResult(RESULT_OK,new Intent().putExtra("code",code));
+                            finish();
+                        });
+                    } else {
+                        runOnUiThread(() -> {
+                            if(!isFinishing() && !finished && cameraGeneration==gen)
+                                message.setText(getString(R.string.scan_cage_qr));
+                        });
+                    }
+                } catch(ReaderException ignored){}
+                finally{
+                    reader.reset();
+                    decoding.set(false);
+                    runOnUiThread(() -> {
+                        if(camera!=null && cameraGeneration==gen && !finished)
+                            camera.addCallbackBuffer(data);
+                    });
+                }
+            });
+        } catch(RuntimeException ignored){
+            decoding.set(false);
+        }
     }
     @Override public void onResume(){super.onResume();resumed=true;start();}
     @Override public void onPause(){resumed=false;stop();super.onPause();}
+    @Override protected void onDestroy(){decoder.shutdownNow();super.onDestroy();}
     public void surfaceCreated(SurfaceHolder h){start();}
     public void surfaceChanged(SurfaceHolder h,int f,int w,int height){start();}
     public void surfaceDestroyed(SurfaceHolder h){stop();}
