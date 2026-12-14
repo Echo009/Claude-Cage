@@ -587,7 +587,7 @@ func normalizeWireGuardPeers(typ string, p map[string]any) error {
 		return err
 	}
 	raw, exists := p["peers"]
-	if !exists {
+	if !exists || raw == nil {
 		return nil
 	}
 	var items []map[string]any
@@ -611,9 +611,11 @@ func normalizeWireGuardPeers(typ string, p map[string]any) error {
 			return err
 		}
 		server, ok := peer["server"].(string)
-		if !ok || strings.TrimSpace(server) == "" || len(server) > 253 {
+		server = strings.TrimSpace(server)
+		if !ok || server == "" || len(server) > 253 {
 			return errors.New("WireGuard peer 的 server 缺失或过长")
 		}
+		peer["server"] = server
 	}
 	return nil
 }
@@ -627,6 +629,7 @@ func nodeServers(p map[string]any) []string {
 	var servers []string
 	seen := map[string]bool{}
 	add := func(server string) {
+		server = strings.TrimSpace(server)
 		if server == "" || seen[server] {
 			return
 		}

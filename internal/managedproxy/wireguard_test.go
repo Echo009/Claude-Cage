@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -309,6 +312,123 @@ func TestWireGuardPeersValidationDNSAndIPv6(t *testing.T) {
 		}
 		if len(cfg.DNS.Policy["peer-v4.example.com"]) != 1 {
 			t.Fatalf("expected peer domain in proxy-server-nameserver-policy, got %#v", cfg.DNS.Policy)
+		}
+	})
+
+	t.Run("accepts null peers and trims peer server whitespace", func(t *testing.T) {
+		profile := t.TempDir()
+		s, err := Load(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const data = `proxies:
+ - name: wg-null-peers
+   type: wireguard
+   server: 203.0.113.10
+   port: 51820
+   ip: 10.0.0.4
+   private-key: "` + wireGuardExampleKey + `"
+   udp: true
+   peers: null
+ - name: wg-padded-peer
+   type: wireguard
+   ip: 10.0.0.5
+   private-key: "` + wireGuardExampleKey + `"
+   udp: true
+   peers:
+     - server: "  trimmed-peer.example.com  "
+       port: 51820
+       public-key: "` + wireGuardExamplePublic + `"
+`
+		if err := s.Import("wg", "", []byte(data), "wg", 0, ""); err != nil {
+			t.Fatalf("import failed: %v", err)
+		}
+		if len(s.Sources[0].Nodes) != 2 {
+			t.Fatalf("expected 2 imported nodes, got %d (%+v)", len(s.Sources[0].Nodes), s.Sources[0].Skipped)
+		}
+		s.Sources[0].NodeDNS = []string{"https://1.1.1.1/dns-query"}
+		s.Selected = s.Sources[0].Nodes[1].ID
+		runtimeYAML, err := s.Runtime(profile)
+		if err != nil {
+			t.Fatalf("Runtime failed for trimmed peer: %v", err)
+		}
+		var cfg struct {
+			DNS struct {
+				Policy map[string][]string `yaml:"proxy-server-nameserver-policy"`
+			} `yaml:"dns"`
+		}
+		if err := yaml.Unmarshal(runtimeYAML, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.DNS.Policy["trimmed-peer.example.com"]) != 1 {
+			t.Fatalf("expected trimmed peer in DNS policy, got %#v", cfg.DNS.Policy)
+		}
+	})
+
+	t.Run("routes peers in BindInterface, BoundInterface, BindingMatches and readDialRoute", func(t *testing.T) {
+		ifaces := []hostInterface{
+			{name: "WLAN", prefixes: []netip.Prefix{netip.MustParsePrefix("192.168.1.50/24")}},
+			{name: "Tailscale", prefixes: []netip.Prefix{netip.MustParsePrefix("100.100.1.5/32")}},
+		}
+		mockHostNetwork(t, ifaces, func(dst netip.Addr) (netip.Addr, bool) {
+			if tailscaleIPv4Prefix.Contains(dst) {
+				return netip.MustParseAddr("100.100.1.5"), true
+			}
+			return netip.MustParseAddr("192.168.1.50"), true
+		})
+
+		raw := []byte(`interface-name: WLAN
+proxies:
+  - name: wg-ts-peer
+    type: wireguard
+    ip: 10.0.0.6
+    private-key: "` + key + `"
+    udp: true
+    peers:
+      - server: 100.88.2.4
+        port: 51820
+        public-key: "` + pub + `"
+proxy-groups:
+  - name: ` + Group + `
+    type: select
+    proxies:
+      - wg-ts-peer
+`)
+		bound, err := BindInterface(raw, "WLAN")
+		if err != nil {
+			t.Fatalf("BindInterface failed: %v", err)
+		}
+		_, nodes := proxyMapByName(t, bound)
+		if nodes["wg-ts-peer"]["interface-name"] != "Tailscale" {
+			t.Fatalf("wg-ts-peer interface-name = %v, want Tailscale", nodes["wg-ts-peer"]["interface-name"])
+		}
+
+		runtimePath := filepath.Join(t.TempDir(), "runtime.yaml")
+		if err := os.WriteFile(runtimePath, bound, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		iface, err := BoundInterface(runtimePath)
+		if err != nil || iface != "WLAN" {
+			t.Fatalf("BoundInterface = (%q, %v), want (WLAN, nil)", iface, err)
+		}
+		if !BindingMatches(runtimePath, "WLAN") {
+			t.Fatal("BindingMatches returned false for matching WireGuard peer binding")
+		}
+		route := readDialRoute(runtimePath)
+		if !reflect.DeepEqual(route.hops, [][]string{{"100.88.2.4:51820"}}) {
+			t.Fatalf("readDialRoute hops = %#v, want [[100.88.2.4:51820]]", route.hops)
+		}
+
+		localPath := filepath.Join(t.TempDir(), "local-peer.yaml")
+		localRuntime := strings.ReplaceAll(string(bound), "100.88.2.4", "127.0.0.1")
+		if err := os.WriteFile(localPath, []byte(localRuntime), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := BoundInterface(localPath); err != ErrLocalProxyNode {
+			t.Fatalf("BoundInterface on local peer = %v, want ErrLocalProxyNode", err)
+		}
+		if BindingMatches(localPath, "WLAN") {
+			t.Fatal("BindingMatches must fail for local WireGuard peer")
 		}
 	})
 }
