@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   createSessionBootstrapper,
@@ -103,4 +104,49 @@ test("createSessionBootstrapper retains token after transient /session failure a
   await bootstrap();
   assert.equal(sessionCalls, 2);
   assert.equal(refreshes, 1);
+});
+
+test("createSessionBootstrapper awaits async onReady before startPolling and propagates errors", async () => {
+  const order = [];
+  let postCount = 0;
+  let clearCount = 0;
+  let lastError = "";
+  let failReady = true;
+
+  const bootstrap = createSessionBootstrapper({
+    initialToken: "tok-once",
+    postSession: async () => {
+      postCount++;
+      order.push("session");
+    },
+    clearHash: () => { clearCount++; },
+    onReady: async () => {
+      order.push("ready-start");
+      await new Promise((r) => setTimeout(r, 20));
+      if (failReady) throw new Error("language catalog failed");
+      order.push("ready-done");
+    },
+    startPolling: async () => { order.push("poll"); },
+    refresh: async () => { order.push("refresh"); },
+    onError: (msg) => { lastError = msg; },
+  });
+
+  await assert.rejects(bootstrap(), /language catalog failed/);
+  assert.equal(lastError, "language catalog failed");
+  assert.equal(postCount, 1);
+  assert.equal(clearCount, 1);
+  assert.deepEqual(order, ["session", "ready-start"]);
+
+  failReady = false;
+  await bootstrap();
+  // Consumed token must not be re-posted, and startPolling must run strictly after onReady resolves.
+  assert.equal(postCount, 1);
+  assert.deepEqual(order, ["session", "ready-start", "ready-start", "ready-done", "poll"]);
+});
+
+test("PluginDesktopApp adapts DesktopPane two-argument onControl callback", () => {
+  const src = readFileSync(new URL("./plugin-desktop-app.jsx", import.meta.url), "utf8");
+  assert.match(src, /useCallback\(\(_id,\s*control\)\s*=>/);
+  assert.match(src, /onControl=\{handleDesktopControl\}/);
+  assert.match(src, /useEffect\(\(\)\s*=>\s*\(\)\s*=>\s*controlReport\.current\?\.\(null\),\s*\[\]\)/);
 });
