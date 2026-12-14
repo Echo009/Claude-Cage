@@ -67,8 +67,29 @@ replace_once('    clipboardPasteFrom(text) {', '''    // Cage: serialize the cli
         return result;
     }
 
-    cageRunInput(action) {
-        return this._cageQueueInput(() => this._cageRunInput(action));
+    cageRunInput(action, composition) {
+        if (composition?.mode !== 'update' || !composition.session)
+            return this._cageQueueInput(() => this._cageRunInput(action));
+
+        // Preedit messages replace the whole text and selection. While a
+        // fence is pending, only the newest snapshot at the queue tail is
+        // needed. A key, click, new session or started request ends the batch.
+        const pending = this._cagePreedit;
+        if (pending?.session === composition.session && pending.result === this._cageInputChain) {
+            pending.action = action;
+            return pending.result;
+        }
+        const entry = { session: composition.session, action };
+        this._cagePreedit = entry;
+        const clear = () => {
+            if (this._cagePreedit === entry) this._cagePreedit = null;
+        };
+        entry.result = this._cageQueueInput(() => this._cageRunInput(() => {
+            clear();
+            return entry.action();
+        }));
+        entry.result.catch(clear);
+        return entry.result;
     }
 
     async _cageRunInput(action) {

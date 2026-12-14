@@ -171,6 +171,27 @@ function paste(RFB) {
 
 const ctrlV = [[0xffe1, false], [0xffe3, true], [0x76, true], [0x76, false], [0xffe3, false], [0xffe1, true]];
 
+test("queued Pinyin keeps the latest unsent preedit without crossing keys or sessions (#1552)", async t => {
+  const RFB = await loadRFB(t);
+  if (!RFB) return;
+  const p = paste(RFB);
+  t.after(p.restore);
+  RFB.messages.clientFence = (_socket, _flags, payload) => queueMicrotask(() => p.fence(payload));
+  const sent = [];
+  p.rfb._cageSendKey = () => sent.push("key");
+  const submit = (session, mode, text) =>
+    p.rfb.cageRunInput(() => sent.push(text), { session, mode });
+  submit("a", "begin", "start");
+  submit("a", "update", "z");
+  submit("a", "update", "zh");
+  p.rfb.sendKey(0xffe1, "ShiftLeft", true);
+  submit("a", "update", "zhong");
+  submit("b", "update", "w");
+  submit("b", "update", "wo");
+  await submit("b", "commit", "我");
+  assert.deepEqual(sent, ["start", "zh", "key", "zhong", "wo", "我"]);
+});
+
 test("Windows Desktop commits to the current field with clipboard sync offline", async (t) => {
   const RFB = await loadRFB(t);
   if (!RFB) return;

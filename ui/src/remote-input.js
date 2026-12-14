@@ -51,6 +51,7 @@ export function installRemoteInput(
     pendingAlt = null,
     lateSymbolComposition = false,
     pendingText = "",
+    pendingTarget = "",
     pendingTimer,
     clickedField = false,
     disposed = false;
@@ -248,11 +249,13 @@ export function installRemoteInput(
     },
     true,
   );
-  // Each Windows IME batch belongs to the desktop that accepted the input.
-  // A pane can lose focus between the last input event and this queue write.
+  // A Win32 control can deliver a selected phrase one character at a time.
+  // Keep the original tab until the batch is handed to its input queue.
   const sendConfirmedText = (text) => {
-    insertText(text, { committed: true }).catch(() => {
-      onFallback(text, "文字输入未完成，请重新连接画面后重试");
+    const desktop = webviewComposition();
+    insertText(text, desktop ? { committed: true } : undefined).catch(() => {
+      if (desktop) onFallback(text, "文字输入未完成，请重新连接画面后重试");
+      else if (!disposed) onStatus("文字输入未完成，请重新连接画面后重试");
     });
   };
   const flushText = () => {
@@ -260,14 +263,18 @@ export function installRemoteInput(
     clearTimeout(pendingTimer);
     const text = pendingText;
     pendingText = "";
+    if (pendingTarget !== getTargetId()) {
+      onStatus("输入位置已切换，请重新输入");
+      return;
+    }
     sendConfirmedText(text);
   };
   const commit = (text) => {
     if (disposed || !isActive() || !text) return;
-    if (!webviewComposition()) {
-      insertText(text).catch(() => {
-        if (!disposed) onStatus("文字输入未完成，请重新连接画面后重试");
-      });
+    if (pendingText && pendingTarget !== getTargetId()) flushText();
+    if (!webviewComposition() && !(nativeOwned && window.chrome?.webview)) {
+      flushText();
+      sendConfirmedText(text);
       return;
     }
     // A single input event can contain an entire phrase or dictation. Keep it
@@ -277,7 +284,10 @@ export function installRemoteInput(
       sendConfirmedText(text);
       return;
     }
-    if (!pendingText) pendingTimer = setTimeout(flushText, 8);
+    if (!pendingText) {
+      pendingTarget = getTargetId();
+      pendingTimer = setTimeout(flushText, 8);
+    }
     pendingText += text;
   };
   // ASCII punctuation is left to the host input method so it can choose e.g.

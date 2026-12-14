@@ -823,7 +823,7 @@ export function DesktopPane({
                       throw new Error("输入位置已失去焦点，请重新点击输入框");
                     }
                     return result;
-                  })
+                  }, value)
                 : undefined,
               insertText: (text, { committed = false } = {}) => {
                 // A confirmed batch may finish after another pane gains focus.

@@ -600,6 +600,43 @@ test("Windows Claude Desktop keeps the IME anchor stable while composing", async
   } finally { f.controller.dispose(); }
 });
 
+test("Win32 browser input combines a phrase without moving it to a new tab (#1552)", async () => {
+  const clock = fakeClock();
+  let owner;
+  const f = fixture(true, true, {
+    ...clock,
+    surface: {
+      width: 800, height: 600,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    },
+    native: async (name, value) => {
+      if (name === "remoteInput" && value.operation === "activate") owner = value.owner;
+      return true;
+    },
+  });
+  const send = text => f.win.dispatchEvent(new CustomEvent("cage-native-input", {
+    detail: { kind: "input", owner, text },
+  }));
+  try {
+    f.win.chrome = { webview: {} };
+    f.win.cageNativeIMEAvailable = true;
+    f.rfb.focus();
+    await clock.advance(0);
+    assert.ok(owner, "the browser must still use the native input control");
+    for (const char of "今天天气很好") send(char);
+    await clock.advance(8);
+    assert.deepEqual(f.texts, ["今天天气很好"]);
+    send("中文");
+    f.key("keydown", "Enter", "Enter");
+    assert.deepEqual(f.texts, ["今天天气很好", "中文"]);
+    send("旧标签");
+    f.setTabId("tab-2");
+    await clock.advance(8);
+    assert.deepEqual(f.texts, ["今天天气很好", "中文"]);
+    assert.ok(f.statuses.some(text => text.includes("输入位置已切换")));
+  } finally { f.controller.dispose(); }
+});
+
 test("Windows Claude Desktop sends a phrase delivered per ideograph as one insertion", async () => {
   const clock = fakeClock();
   const f = fixture(false, false, { ...clock, claudeDesktop: true });
