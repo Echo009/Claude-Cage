@@ -9,6 +9,50 @@ function Invoke-BuildTool {
     if ($LASTEXITCODE -ne 0) { throw "$Tool failed with exit code $LASTEXITCODE" }
 }
 
+function Assert-NoCageDataInBuildOutput {
+    param([string]$Directory)
+
+    $dataPath = Join-Path $Directory 'CageData'
+    if (Test-Path -LiteralPath $dataPath) {
+        throw "Build output contains CageData user data at '$dataPath'. Choose a separate -OutputDirectory or move the storage using Cage Settings."
+    }
+}
+
+function Publish-WindowsBuild {
+    param([Parameter(Mandatory)][string]$Candidate, [Parameter(Mandatory)][string]$OutputDirectory)
+
+    # Cage may have initialized storage in the old build while this build was running.
+    Assert-NoCageDataInBuildOutput $OutputDirectory
+    [IO.Directory]::CreateDirectory((Split-Path $OutputDirectory -Parent)) | Out-Null
+    $previousOutput = $null
+    if (Test-Path -LiteralPath $OutputDirectory) {
+        $marker = Join-Path $OutputDirectory 'Cage.install-id'
+        if (-not (Test-Path -LiteralPath $marker) -or (Get-Content -LiteralPath $marker -Raw) -ne 'io.github.lee-xeo.claude-cage') {
+            throw 'Output directory exists and is not a Cage build.'
+        }
+        $previousOutput = $OutputDirectory + '.previous-' + [guid]::NewGuid().ToString('N')
+        [IO.Directory]::Move($OutputDirectory, $previousOutput)
+    }
+    try {
+        # Move-Item falls back to moving individual files when the workbench
+        # still holds a handle. Only retry the intact directory rename.
+        for ($attempt = 0; ; $attempt++) {
+            try { [IO.Directory]::Move($Candidate, $OutputDirectory); break }
+            catch [IO.IOException] {
+                $code = $_.Exception.GetBaseException().HResult -band 0xffff
+                if (-not $IsWindows -or $code -notin @(5, 32) -or $attempt -ge 10) { throw }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+    } catch {
+        if ($previousOutput -and -not (Test-Path -LiteralPath $OutputDirectory)) {
+            [IO.Directory]::Move($previousOutput, $OutputDirectory)
+        }
+        throw
+    }
+    if ($previousOutput) { Remove-Item -LiteralPath $previousOutput -Recurse -Force }
+}
+
 function Get-WindowsWorkbenchTestBase {
     param([switch]$WorkbenchProfile)
     if ($env:RUNNER_TEMP) { return [IO.Path]::GetFullPath($env:RUNNER_TEMP) }
