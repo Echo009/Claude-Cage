@@ -99,7 +99,21 @@ export class LoginBrowser {
     let stage = "finish-previous";
     let profile, proxy, createdProfile = false;
     const profileKey = key ? (route || "shared") + ":" + key : "";
+    // The CLI may open a link automatically before the user clicks that same
+    // link in its terminal. Replacing the private context would sign them out.
+    const previous = this.logins.get(login);
+    const request = previous?.authorization;
+    const resume = !external && privateLogin && previous?.private && previous.profileKey === profileKey &&
+      request?.url === url.href && previous.targets.has(request.targetId);
     try {
+      if (resume) {
+        stage = "resume-authorization";
+        const { targetId } = request;
+        await this.resumeAuthorization(targetId, () => activate({
+          targetId, browserContextId: previous.profile.browserContextId, type: "page", url: url.href,
+        }));
+        return { id: targetId, incognito: true };
+      }
       await this.finish(login);
       profile = !privateLogin && profileKey ? this.accountProfiles.get(profileKey) : undefined;
       if (!profile && (privateLogin || profileKey)) {
@@ -143,7 +157,8 @@ export class LoginBrowser {
       return { id: targetId, incognito: privateLogin };
     } catch (error) {
       console.error(`Login browser open failed (stage=${stage}): ${formatCDPDiagnostic(error)}`);
-      if (this.logins.has(login)) {
+      // A failed retry must not discard an already signed-in session.
+      if (!resume && this.logins.has(login)) {
         await this.finish(login).catch(() => {});
       } else if (createdProfile && profile) {
         if (!privateLogin && profileKey && this.accountProfiles.get(profileKey) === profile) {

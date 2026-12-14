@@ -223,3 +223,39 @@ test("a signed-in Claude homepage can resume its own Code authorization in the s
   await browser.finish(id);
   await assert.rejects(browser.resumeAuthorization("tab-1", async () => "original"));
 });
+
+test("reopening the same Code authorization link preserves only that login's private session (#1693)", async () => {
+  let sequence = 0;
+  const sessions = new Map(), visits = [];
+  const browser = new LoginBrowser(async (method, params, session) => {
+    if (method === "Target.createBrowserContext") {
+      const browserContextId = "profile-" + ++sequence;
+      sessions.set(browserContextId, {});
+      return { browserContextId };
+    }
+    if (method === "Target.disposeBrowserContext") sessions.delete(params.browserContextId);
+    if (method === "Target.createTarget") return { targetId: "tab-" + sequence };
+    if (method === "Page.navigate") visits.push([params.url, sessions.get(session).signedIn]);
+    return {};
+  });
+  let active;
+  const activate = async tab => {
+    active = sessions.get(tab.browserContextId);
+    return tab.browserContextId;
+  };
+  const id = "a".repeat(24), account = "b".repeat(24);
+  const url = "https://claude.ai/oauth/authorize?state=one";
+  const first = await browser.open(id, url, activate, { account });
+  active.signedIn = true;
+  const reopened = await browser.open(id, url, activate, { account });
+  assert.equal(reopened.id, first.id);
+  assert.deepEqual(visits, [[url, undefined], [url, true]]);
+
+  await browser.open(id, url, activate, { account: "c".repeat(24) });
+  assert.equal(visits.at(-1)[1], undefined);
+  active.signedIn = true;
+  await browser.open(id, url + "-other", activate, { account: "c".repeat(24) });
+  assert.equal(visits.at(-1)[1], undefined);
+  await browser.finish(id);
+  assert.equal(sessions.size, 0);
+});
