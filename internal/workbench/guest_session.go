@@ -46,8 +46,16 @@ type guestSessionReply struct {
 type guestSession struct {
 	mu      sync.Mutex
 	conn    *guestSessionConn
+	opening *guestSessionOpening
 	retryAt time.Time
 	idle    *time.Timer
+}
+
+type guestSessionOpening struct {
+	done   chan struct{}
+	cancel context.CancelFunc
+	conn   *guestSessionConn
+	err    error
 }
 
 type guestSessionConn struct {
@@ -110,8 +118,7 @@ func (c *guestSessionConn) receive(output *bufio.Reader, done func()) {
 
 // openGuestSession starts the server on the guest. The command's stdin and
 // stdout belong to the returned connection.
-func openGuestSession(parent context.Context, command func(context.Context) *exec.Cmd) (*guestSessionConn, error) {
-	ctx, cancel := context.WithCancel(parent)
+func openGuestSession(ctx context.Context, cancel context.CancelFunc, command func(context.Context) *exec.Cmd) (*guestSessionConn, error) {
 	cmd := command(ctx)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -161,6 +168,37 @@ func openGuestSession(parent context.Context, command func(context.Context) *exe
 	return conn, nil
 }
 
+// Start a single handshake under the session lifetime. A caller can stop
+// waiting without killing the connection the other polls are waiting for.
+// The caller holds g.mu, but the process starts and becomes ready without it.
+func (g *guestSession) startLocked(lifetime context.Context, command func(context.Context) *exec.Cmd) *guestSessionOpening {
+	ctx, cancel := context.WithCancel(lifetime)
+	start := &guestSessionOpening{done: make(chan struct{}), cancel: cancel}
+	g.opening = start
+	go func() {
+		start.conn, start.err = openGuestSession(ctx, cancel, command)
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		defer close(start.done)
+		if g.opening != start {
+			if start.conn != nil {
+				start.conn.close()
+			}
+			start.err = errGuestSessionEnded
+			return
+		}
+		g.opening = nil
+		if start.err != nil {
+			g.retryAt = time.Now().Add(guestSessionRetry)
+			return
+		}
+		g.conn = start.conn
+		// A handshake may finish after every caller has left.
+		g.releaseLocked(start.conn)
+	}()
+	return start
+}
+
 // run sends one script. sent reports whether the guest may have started it:
 // when false, the caller can safely use a connection of its own instead.
 func (g *guestSession) run(ctx context.Context, lifetime context.Context, command func(context.Context) *exec.Cmd, script string) (reply guestSessionReply, sent bool, err error) {
@@ -180,6 +218,9 @@ func (g *guestSession) runInput(ctx context.Context, lifetime context.Context, c
 		}
 		header = fmt.Sprintf(" %d %d", len(input), limit)
 	}
+	if err := ctx.Err(); err != nil {
+		return reply, false, err
+	}
 	g.mu.Lock()
 	conn := g.conn
 	if conn == nil || !conn.alive() {
@@ -188,12 +229,29 @@ func (g *guestSession) runInput(ctx context.Context, lifetime context.Context, c
 			g.mu.Unlock()
 			return reply, false, errGuestSessionEnded
 		}
-		if conn, err = openGuestSession(lifetime, command); err != nil {
-			g.retryAt = time.Now().Add(guestSessionRetry)
-			g.mu.Unlock()
-			return reply, false, err
+		start := g.opening
+		if start == nil {
+			start = g.startLocked(lifetime, command)
 		}
-		g.conn = conn
+		g.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return reply, false, ctx.Err()
+		case <-start.done:
+			if start.err != nil {
+				return reply, false, start.err
+			}
+		}
+		g.mu.Lock()
+		conn = start.conn
+		if g.conn != conn {
+			g.mu.Unlock()
+			return reply, false, errGuestSessionEnded
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		g.mu.Unlock()
+		return reply, false, err
 	}
 	if g.idle != nil {
 		g.idle.Stop()
@@ -255,6 +313,10 @@ func (g *guestSession) abandon(conn *guestSessionConn) {
 func (g *guestSession) release(conn *guestSessionConn) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.releaseLocked(conn)
+}
+
+func (g *guestSession) releaseLocked(conn *guestSessionConn) {
 	conn.mu.Lock()
 	busy := len(conn.waiting) > 0
 	conn.mu.Unlock()
@@ -280,7 +342,11 @@ func (g *guestSession) release(conn *guestSessionConn) {
 // close ends the connection; a script still running on it reports an error.
 func (g *guestSession) close() {
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	start := g.opening
+	if start != nil {
+		g.opening = nil
+		start.cancel()
+	}
 	if g.idle != nil {
 		g.idle.Stop()
 	}
@@ -289,6 +355,10 @@ func (g *guestSession) close() {
 		g.conn = nil
 	}
 	g.retryAt = time.Time{}
+	g.mu.Unlock()
+	if start != nil {
+		<-start.done
+	}
 }
 
 // guestShared runs a script on the shared connection. ok is false when the
