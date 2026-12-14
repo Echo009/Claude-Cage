@@ -347,10 +347,22 @@ func (h *rootedHandlers) openFile(r *sftp.Request) (*os.File, error) {
 		disposition = windows.FILE_OPEN_IF
 	}
 	var attrs uint32 = fileAttributeNormal
-	if m, ok := openMode(r); ok && m&0o200 == 0 {
-		attrs = fileAttributeReadonly
+	var ea []byte
+	if m, ok := openMode(r); ok {
+		if m&0o200 == 0 {
+			attrs = fileAttributeReadonly
+		}
+		if !h.cloud && pf.Creat && m&0o111 != 0 {
+			// Only create with the EA. O_CREAT on an existing file must
+			// neither grant nor revoke the original execute bits.
+			disposition = windows.FILE_CREATE
+			ea = execAttribute(m)
+		}
 	}
-	fh, err := ntCreate(parent, base, access, attrs, disposition, options, windows.OBJ_DONT_REPARSE)
+	fh, err := ntCreateWithEA(parent, base, access, attrs, disposition, options, windows.OBJ_DONT_REPARSE, ea)
+	if ea != nil && !pf.Excl && errors.Is(err, os.ErrExist) {
+		fh, err = ntCreate(parent, base, access, attrs, windows.FILE_OPEN, options, windows.OBJ_DONT_REPARSE)
+	}
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: r.Filepath, Err: err}
 	}
@@ -570,6 +582,9 @@ func (h *rootedHandlers) setstat(r *sftp.Request) error {
 	if flags.Size {
 		access |= windows.FILE_WRITE_DATA
 	}
+	if flags.Permissions && !h.cloud {
+		access |= windows.FILE_WRITE_EA
+	}
 	parent, fh, err := h.openChecked(r.Filepath, access, 0, false)
 	if err != nil {
 		return err
@@ -579,7 +594,7 @@ func (h *rootedHandlers) setstat(r *sftp.Request) error {
 	if err := rejectGuestLinkHandle(fh); err != nil {
 		return err
 	}
-	return setstatHandle(fh, r)
+	return h.setstatHandle(fh, r)
 }
 
 // fsetstat applies a FSETSTAT to the file f of the handle.
@@ -587,12 +602,11 @@ func (h *rootedHandlers) fsetstat(f *os.File, r *sftp.Request) error {
 	if r.AttrFlags().UidGid && !h.keepsOwner(r.Attributes()) {
 		return &os.PathError{Op: "chown", Path: f.Name(), Err: syscall.EWINDOWS}
 	}
-	return setstatHandle(windows.Handle(f.Fd()), r)
+	return h.setstatHandle(windows.Handle(f.Fd()), r)
 }
 
 // setstatHandle applies the attributes of r to fh. r.Filepath is only used in errors.
-
-func setstatHandle(fh windows.Handle, r *sftp.Request) error {
+func (h *rootedHandlers) setstatHandle(fh windows.Handle, r *sftp.Request) error {
 	flags := r.AttrFlags()
 	attrs := r.Attributes()
 	if attrs == nil {
@@ -604,7 +618,7 @@ func setstatHandle(fh windows.Handle, r *sftp.Request) error {
 		}
 	}
 	if flags.Permissions {
-		// As os.Chmod: only the owner write bit is used, for the read-only attribute.
+		// Preserve the Windows read-only mapping alongside guest execute bits.
 		var fi windows.ByHandleFileInformation
 		if err := windows.GetFileInformationByHandle(fh, &fi); err != nil {
 			return &os.PathError{Op: "chmod", Path: r.Filepath, Err: err}
@@ -621,6 +635,11 @@ func setstatHandle(fh windows.Handle, r *sftp.Request) error {
 			uint32(unsafe.Sizeof(info)), windows.FileBasicInformation)
 		if err != nil {
 			return &os.PathError{Op: "chmod", Path: r.Filepath, Err: ntError(err)}
+		}
+		if !h.cloud && fi.FileAttributes&(windows.FILE_ATTRIBUTE_DIRECTORY|windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DEVICE) == 0 {
+			if err := setGuestExecute(fh, attrs.Mode); err != nil {
+				return &os.PathError{Op: "chmod", Path: r.Filepath, Err: err}
+			}
 		}
 	}
 	if flags.Acmodtime {

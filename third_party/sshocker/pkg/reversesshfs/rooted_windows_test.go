@@ -1,6 +1,7 @@
 package reversesshfs
 
 import (
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -373,4 +374,105 @@ func TestRootedChownPresentedOwner(t *testing.T) {
 		t.Fatal("chown under a read-only name succeeded")
 	}
 	assertUnchanged(t, root)
+}
+
+// Run without requiring Windows symlink privileges. A fresh server must see
+// the same bits after remount, even when the original path has been reused.
+func TestRootedGuestExecute(t *testing.T) {
+	c, root, _ := serveRooted(t, t.TempDir(), false)
+	p := filepath.Join(root, "script.sh")
+	if err := os.WriteFile(p, []byte("original"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	check := func(c *sftp.Client, name string, want os.FileMode) {
+		t.Helper()
+		for _, stat := range []func(string) (os.FileInfo, error){c.Lstat, c.Stat} {
+			if fi, err := stat(name); err != nil || fi.Mode()&0o111 != want {
+				t.Fatalf("stat %s: %v, %v, want x=%#o", name, fi, err, want)
+			}
+		}
+		entries, err := c.ReadDir(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, fi := range entries {
+			if fi.Name() == filepath.Base(name) && fi.Mode()&0o111 == want {
+				return
+			}
+		}
+		t.Fatalf("read dir: %s missing or wrong execute bits, want %#o", name, want)
+	}
+	check(c, p, 0)
+	if err := c.Chmod(p, 0o740); err != nil {
+		t.Fatal(err)
+	}
+	check(c, p, 0o100)
+	f, err := c.OpenFile(p, os.O_WRONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	moved := filepath.Join(root, "moved")
+	if err := c.Rename(p, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("replacement"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Chmod(0o651); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := f.Stat(); err != nil || fi.Mode()&0o111 != 0o011 {
+		t.Fatalf("FSTAT after rename: %v, %v", fi, err)
+	}
+	check(c, p, 0)
+	remount, _, _ := serveRooted(t, root, true)
+	check(remount, moved, 0o011)
+	if err := remount.Chmod(moved, 0o777); err == nil {
+		t.Fatal("read-only mount granted execution")
+	}
+	_, cloud := cloudClient(t, root, true)
+	if fi, err := cloud.Stat("/moved"); err != nil || fi.Mode()&0o111 != 0 {
+		t.Fatalf("local mode visible on cloud grant: %v, %v", fi, err)
+	}
+	if err := c.Chmod(moved, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	check(remount, moved, 0o111)
+	if fi, err := os.Stat(moved); err != nil || fi.Mode()&0o200 != 0 {
+		t.Fatalf("missing Windows read-only attribute: %v, %v", fi, err)
+	}
+	if err := c.Chmod(moved, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check(remount, moved, 0)
+	if got, err := os.ReadFile(moved); err != nil || string(got) != "original" {
+		t.Fatalf("content after chmod: %q, %v", got, err)
+	}
+}
+
+func TestRootedGuestExecuteCreate(t *testing.T) {
+	c, root, h := serveRooted(t, t.TempDir(), false)
+	name := filepath.Join(root, "tool")
+	open := func(mode uint32, want os.FileMode) {
+		t.Helper()
+		r := sftp.NewRequest("Put", name)
+		r.Flags = 0x2 | 0x8 // SSH_FXF_WRITE | SSH_FXF_CREAT
+		r.Attrs = binary.BigEndian.AppendUint32(nil, mode)
+		f, err := h.openFile(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		if fi, err := c.Stat(name); err != nil || fi.Mode()&0o111 != want || fi.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+			t.Fatalf("after open with %#o: %v, %v, want x=%#o", mode, fi, err, want)
+		}
+	}
+	open(0o7755, 0o111)
+	open(0o644, 0o111)
+	if err := c.Remove(name); err != nil {
+		t.Fatal(err)
+	}
+	open(0o644, 0)
+	open(0o755, 0)
 }

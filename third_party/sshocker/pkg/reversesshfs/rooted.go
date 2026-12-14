@@ -391,15 +391,15 @@ func (h *rootedHandlers) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 			if err != nil {
 				return nil, err
 			}
-			return listerAt{fi}, nil
+			return listerAt{guestFstat(f, fi)}, nil
 		}
 		fi, err := h.root.Stat(rel)
 		if err != nil {
 			return nil, err
 		}
-		if _, ok, err := h.guestLinkTarget(rel, fi); err != nil {
+		if fi, err = h.guestStat(rel, fi); err != nil {
 			return nil, err
-		} else if ok {
+		} else if _, ok := fi.(guestLinkInfo); ok {
 			// A guest-only target cannot be followed by host-side SFTP STAT.
 			return nil, sftp.ErrSSHFxOpUnsupported
 		}
@@ -418,12 +418,9 @@ func (h *rootedHandlers) Lstat(r *sftp.Request) (sftp.ListerAt, error) {
 	if err != nil {
 		return nil, err
 	}
-	target, ok, err := h.guestLinkTarget(rel, fi)
+	fi, err = h.guestStat(rel, fi)
 	if err != nil {
 		return nil, err
-	}
-	if ok {
-		fi = guestLinkInfo{fi, target}
 	}
 	return listerAt{fi}, nil
 }
@@ -436,8 +433,10 @@ func (h *rootedHandlers) Readlink(p string) (string, error) {
 	}
 	if fi, err := h.root.Lstat(rel); err != nil {
 		return "", err
-	} else if target, ok, err := h.guestLinkTarget(rel, fi); err != nil || ok {
-		return target, err
+	} else if fi, err = h.guestStat(rel, fi); err != nil {
+		return "", err
+	} else if link, ok := fi.(guestLinkInfo); ok {
+		return link.target, nil
 	}
 	return h.root.Readlink(rel)
 }
@@ -482,8 +481,8 @@ func (d *dirLister) ListAt(ls []os.FileInfo, offset int64) (int, error) {
 		fis, err := d.f.Readdir(len(ls) - len(d.buf))
 		// Cloud grants expose host files, just like cloudHandlers.Lstat.
 		if !d.cloud {
-			if linkErr := presentGuestLinks(d.f, fis); linkErr != nil {
-				return 0, linkErr
+			if err := presentGuestEntries(d.f, fis); err != nil {
+				return 0, err
 			}
 		}
 		d.buf = append(d.buf, fis...)
