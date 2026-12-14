@@ -600,6 +600,18 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 		s.setMessage("代理出口无法通过检查，正在启动离线环境…")
 	}
 	if !containerenv.Configured(s.profile) && !s.limaEnvironmentPrepared() {
+		// A successful exit lookup can use proxy-side name resolution even
+		// when encrypted DNS is unreachable. Check before creating a disk.
+		// Resumes may already have all required packages cached.
+		if !limaInstanceReady(filepath.Join(s.profile, "state", "lima", baseBuildInstance)) {
+			s.setMessage("正在测试加密 DNS…")
+			if err := cage.CheckSetupDNSTransport(ctx, cfg); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return usererror.New("测试加密 DNS", "连接失败", "如果节点测速或出口验证正常，可改用 Quad9 等其他加密 DNS，再测试一次。", err)
+			}
+		}
 		s.setMessage("首次准备 Linux 环境与开发工具，可能需要数分钟…")
 		job := s.jobs.execution()
 		job.setSetupProgress(&SetupProgress{Phase: "image", System: linuxSystem, Label: "正在准备 " + guestProgressName(linuxSystem) + " 镜像"})
