@@ -326,6 +326,10 @@ internal sealed class AppUpdater : IDisposable
                 throw new IOException("安装计划发布者不匹配");
             Directory.CreateDirectory(Root); UpdatePolicy.PlainPath(Root);
             File.Copy(Environment.ProcessPath!, helperPath);
+            // File.Copy inherits the launcher's read-only attribute. Only the
+            // temporary copy needs to be removable if preparation fails.
+            var copy = new FileInfo(helperPath);
+            if (copy.IsReadOnly) copy.IsReadOnly = false;
             if (!prepared.UnsignedSource)
                 await Task.Run(() => Authenticode.SamePublisher(helperPath, prepared.Publisher), token);
             var start = Backend.StartInfo(helperPath, "--install-update");
@@ -368,15 +372,26 @@ internal sealed class AppUpdater : IDisposable
         catch (Exception error) when (!commitRequested) { Change("failed", error is OperationCanceledException ? "安装准备超时，原应用已保留" : error.Message, true); reconnect(); }
         finally
         {
-            if (!commitRequested && helper != null)
+            try
             {
-                helper.StandardInput.Close();
-                try { await helper.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
-                catch (TimeoutException) { if (!helper.HasExited) helper.Kill(); }
+                if (!commitRequested && helper != null)
+                {
+                    try { helper.StandardInput.Close(); } catch (IOException) { }
+                    // Wait for the process handle to signal before deleting its image.
+                    if (!await Task.Run(() => helper.WaitForExit(5000)) && !helper.HasExited)
+                        helper.Kill();
+                }
             }
-            helper?.Dispose();
-            if (!commitRequested) { try { File.Delete(helperPath); } catch (IOException) { } }
-            cancellation?.Dispose(); cancellation = null;
+            finally
+            {
+                helper?.Dispose();
+                cancellation?.Dispose(); cancellation = null;
+                if (!commitRequested)
+                {
+                    try { File.Delete(helperPath); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                }
+            }
         }
     }
 

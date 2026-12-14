@@ -302,6 +302,30 @@ try
         Check(File.Exists(lastResult) == !report, "preparation failure was lost or reported twice");
         File.Delete(lastResult);
     }
+    if (OperatingSystem.IsWindows())
+    {
+        // The test apphost needs its DLLs beside the copied helper. The released
+        // single-file build does not. Force deletion to fail after preparation fails.
+        foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory))
+            File.Copy(file, Path.Combine(AppUpdater.Root, Path.GetFileName(file)));
+        string? held = null;
+        using var retry = new AppUpdater(_ => {}, () => throw new Exception("unexpected quit"), () => {
+            held = Directory.EnumerateFiles(AppUpdater.Root, "helper-*.exe").Single();
+            File.SetAttributes(held, FileAttributes.ReadOnly);
+        });
+        var plan = missingMarker with { Publisher = Authenticode.OfficialPublisherKey, UnsignedSource = true };
+        typeof(AppUpdater).GetField("prepared", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.SetValue(retry, plan);
+        try
+        {
+            using var confirm = new MemoryStream("INSTALL\n"u8.ToArray());
+            Check(await retry.RunCLI(confirm, Stream.Null, new(null)) == 1 && held != null, "expected helper preparation failure");
+            Check(retry.Handle("install")["phase"] as string == "ready", "helper cleanup blocked retry");
+        }
+        finally
+        {
+            if (held != null && File.Exists(held)) File.SetAttributes(held, FileAttributes.Normal);
+        }
+    }
     var snapshotSource = Path.Combine(integration, "snapshot source");
     var snapshotTarget = Path.Combine(integration, "snapshot target");
     Directory.CreateDirectory(Path.Combine(snapshotSource, "my-project"));
