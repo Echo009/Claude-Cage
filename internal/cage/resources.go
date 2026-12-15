@@ -199,6 +199,7 @@ type ResourceStatus struct {
 	Guest            *ResourceSample `json:"guest,omitempty"`
 	Pressure         bool            `json:"pressure"`
 	HostPressure     bool            `json:"host_pressure"`
+	HostWarning      bool            `json:"host_memory_warning,omitempty"`
 	Error            string          `json:"error,omitempty"`
 }
 
@@ -209,6 +210,19 @@ const (
 	// Require host pressure to stay clear briefly before restoring an idle guest
 	// to its full maximum, avoiding oscillation around the host pressure threshold.
 	hostCalmRestoreDelay = 10 * time.Second
+	// Limit how much guest headroom one probe can reclaim.
+	pulseStepMax = 1 << 30
+	// A step the guest has not reflected by then ends the pulse.
+	pulseStepTimeout = 20 * time.Second
+	// Repeated slow acknowledgements must not keep the guest capped.
+	pulseDurationLimit = 30 * time.Second
+	// Guest use growing by more than this since the pulse began ends it.
+	pulseGrowthLimit = 256 << 20
+	// A new pulse waits until the previous balloon is below this, so an old
+	// balloon is never taken as the acknowledgement of a new step.
+	pulseDeflatedLimit = 256 << 20
+	// Minimum spacing between pulse starts while the host stays under pressure.
+	pulseReclaimInterval = 2 * time.Minute
 )
 
 // memoryPolicy keeps the guest at its full configured maximum during normal
@@ -217,24 +231,45 @@ const (
 // the traditional balloon after sustained host memory pressure, and restores
 // the full maximum in one step once host pressure clears.
 // The requested target is not a measurement of the guest or host's resident RAM.
+//
+// pulse selects a different reclamation for hypervisors without free page
+// reporting (Virtualization.framework configures only the traditional
+// balloon here). Guest pages can stay resident after the guest frees them.
+// Holding a small target indefinitely would expose the guest to
+// burst OOM for as long as host pressure lasts. A pulse lowers the target in
+// small acknowledged steps towards what the guest uses plus a reserve, then
+// restores the full maximum; it restores it at once whenever the guest shows
+// pressure, its use grows, the target falls below its need, a step goes
+// unacknowledged, or host pressure ends. How much of the ballooned memory the
+// host process gives back is up to the hypervisor and is not assumed here.
 type memoryPolicy struct {
 	maximum, target   uint64
 	hostPressureSince time.Time
 	hostCalmSince     time.Time
+	pulse             bool
+	pulseSince        time.Time // a pulse in flight, started then
+	stepSince         time.Time // its current step, requested then
+	lastPulse         time.Time
+	pulseUse          uint64 // guest use when the pulse started
 }
 
 func (p *memoryPolicy) resetTimers() {
 	p.hostPressureSince = time.Time{}
 	p.hostCalmSince = time.Time{}
+	// An unobserved pulse cannot continue; the next decision restores the
+	// maximum. lastPulse keeps the spacing between pulses.
+	p.pulseSince = time.Time{}
 }
 
 func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) uint64 {
 	const mib = uint64(1 << 20)
-	used := s.Total - s.Available + s.SwapTotal - s.SwapFree
-	reserve := max(uint64(1<<30), used/4)
-	// Kernel bookkeeping and balloon pages are absent from MemTotal.
-	desired := min(p.maximum, max(min(uint64(2<<30), p.maximum), ((used+reserve+256*mib+255*mib)/(256*mib))*(256*mib)))
 	pressure := s.Available < max(uint64(512*mib), s.Total/8) || s.Stall >= 1
+	if p.pulse {
+		return p.nextPulse(now, s, hostPressure, pressure)
+	}
+	used := s.Total - s.Available + s.SwapTotal - s.SwapFree
+	// Kernel bookkeeping and balloon pages are absent from MemTotal.
+	desired := p.guestBudget(used)
 	if !hostPressure {
 		p.hostPressureSince = time.Time{}
 		if p.target >= p.maximum {
@@ -273,14 +308,87 @@ func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) 
 	return max(desired, p.target-step)
 }
 
+// Both drivers retain at least 2 GiB (or the configured maximum, if smaller).
+func (p *memoryPolicy) guestBudget(used uint64) uint64 {
+	const mib = uint64(1 << 20)
+	reserve := max(uint64(1<<30), used/4)
+	return min(p.maximum, max(uint64(2<<30), ((used+reserve+256*mib+255*mib)/(256*mib))*(256*mib)))
+}
+
+// pulseNeed is the guest's use and the smallest safe target, both in VM
+// memory: a target counts memory the guest never sees in MemTotal (firmware
+// and boot reservations), so that difference is part of its use.
+func (p *memoryPolicy) pulseNeed(s ResourceSample) (use, floor uint64) {
+	hidden := p.maximum - min(p.maximum, s.Total+s.Balloon)
+	use = s.Total - s.Available + s.SwapTotal - s.SwapFree + hidden
+	floor = p.guestBudget(use)
+	return use, floor
+}
+
+// pulseStep lowers the target by a quarter of what remains above floor, at
+// least 256 MiB and at most pulseStepMax, never below floor.
+func (p *memoryPolicy) pulseStep(floor uint64) uint64 {
+	const unit = uint64(256 << 20)
+	step := min(uint64(pulseStepMax), max(unit, (p.target-floor)/4/unit*unit))
+	return max(floor, p.target-step)
+}
+
+func (p *memoryPolicy) nextPulse(now time.Time, s ResourceSample, hostPressure, pressure bool) uint64 {
+	const mib = uint64(1 << 20)
+	use, floor := p.pulseNeed(s)
+	if p.target < p.maximum {
+		// Restore the whole budget unless every sign says the guest stays idle.
+		// A capped target with no pulse in flight (a reboot, a failed probe) is
+		// restored as well.
+		if p.pulseSince.IsZero() || now.Sub(p.pulseSince) >= pulseDurationLimit ||
+			pressure || !hostPressure || use > p.pulseUse+pulseGrowthLimit ||
+			floor > p.target || now.Sub(p.stepSince) >= pulseStepTimeout {
+			p.pulseSince = time.Time{}
+			return p.maximum
+		}
+		// The next step waits until the guest reflects this one.
+		if s.Balloon < p.maximum-p.target {
+			return p.target
+		}
+		if p.target <= floor {
+			p.pulseSince = time.Time{}
+			return p.maximum
+		}
+		p.stepSince = now
+		return p.pulseStep(floor)
+	}
+	p.pulseSince = time.Time{}
+	if !hostPressure || pressure || floor+512*mib > p.maximum {
+		p.hostPressureSince = time.Time{}
+		return p.maximum
+	}
+	if p.hostPressureSince.IsZero() {
+		p.hostPressureSince = now
+	}
+	if now.Sub(p.hostPressureSince) < hostPressureReclaimDelay || s.Balloon >= pulseDeflatedLimit ||
+		(!p.lastPulse.IsZero() && now.Sub(p.lastPulse) < pulseReclaimInterval) {
+		return p.maximum
+	}
+	p.pulseSince, p.stepSince, p.lastPulse, p.pulseUse = now, now, now, use
+	return p.pulseStep(floor)
+}
+
 // StartResourceManager belongs to the VM hostagent, so closing a window cannot
 // strand a small balloon target. stop joins the loop before the driver stops.
-func StartResourceManager(parent context.Context, dir string, maximum uint64, cpus int, read func(context.Context, string) ([]byte, error), set func(context.Context, uint64) error) func() {
+// pulse is for hypervisors without free page reporting; see memoryPolicy.
+func StartResourceManager(parent context.Context, dir string, maximum uint64, cpus int, pulse bool, read func(context.Context, string) ([]byte, error), set func(context.Context, uint64) error) func() {
+	return startResourceManager(parent, dir, maximum, cpus, pulse, read, set, host.MemoryPressureLevels)
+}
+
+func startResourceManager(parent context.Context, dir string, maximum uint64, cpus int, pulse bool, read func(context.Context, string) ([]byte, error), set func(context.Context, uint64) error, hostLevels func() (bool, bool)) func() {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		p := memoryPolicy{maximum: maximum, target: maximum}
+		// A pulse caps the guest only briefly and in small steps, so it starts
+		// from the host's warning level (macOS) instead of the critical level
+		// the holding policy waits for.
+		p := memoryPolicy{maximum: maximum, target: maximum, pulse: pulse}
 		status := ResourceStatus{Version: 1, PID: os.Getpid(), Maximum: maximum, Target: maximum, CPUs: cpus}
 		if configPath := os.Getenv(ConfigEnv); runtime.GOOS == "windows" && configPath != "" {
 			allocation, err := LoadResourceAllocation(configPath)
@@ -325,7 +433,16 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 			}
 			now := time.Now()
 			detail := ""
-			status.UpdatedAt, status.HostPressure = now, host.MemoryPressure()
+			// Keep the existing host_pressure threshold for all other readers,
+			// including network recovery. Report the VZ warning separately.
+			status.UpdatedAt = now
+			warning, critical := hostLevels()
+			status.HostPressure = critical
+			status.HostWarning = pulse && warning
+			policyPressure := status.HostPressure
+			if pulse {
+				policyPressure = warning
+			}
 			target := p.target
 			if err != nil {
 				p.resetTimers()
@@ -337,7 +454,8 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 				detail = fmt.Sprintf("%s: %v", status.Error, err)
 				// A stalled guest may itself be out of memory. Restore its budget
 				// without relying on a command that needs guest RAM to execute.
-				if !status.HostPressure {
+				// A pulse never holds the guest capped, host pressure or not.
+				if !status.HostPressure || pulse {
 					target = maximum
 				}
 			} else {
@@ -349,12 +467,15 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 					status.CPUPercent = 100 * float64(total-min(idle, total)) / float64(total)
 				}
 				if previous.Boot == sample.Boot && sample.OOMKills > previous.OOMKills {
+					if pulse {
+						p.resetTimers()
+					}
 					diagnostics.Log("warn", "resources", fmt.Sprintf("guest OOM kills increased by %d; available=%d target=%d maximum=%d", sample.OOMKills-previous.OOMKills, sample.Available, p.target, maximum))
 				}
 				if previous.Boot != sample.Boot {
 					p.resetTimers()
 				}
-				target = p.next(now, sample, status.HostPressure)
+				target = p.next(now, sample, policyPressure)
 				previous = sample
 			}
 			if ctx.Err() != nil {

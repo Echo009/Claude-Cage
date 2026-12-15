@@ -63,7 +63,7 @@ func TestResourceFailuresKeepDiagnosticCausePrivate(t *testing.T) {
 	t.Cleanup(func() { diagnostics.SetDefault(previous) })
 	dir := t.TempDir()
 	var attempts int
-	stop := StartResourceManager(context.Background(), dir, 4<<30, 2, func(context.Context, string) ([]byte, error) {
+	stop := StartResourceManager(context.Background(), dir, 4<<30, 2, false, func(context.Context, string) ([]byte, error) {
 		attempts++
 		if attempts <= 2 {
 			return nil, errors.New("resource probe execution failed: exit status 255; stderr=getsockname failed: Not a socket; token=private-probe-token")
@@ -175,7 +175,7 @@ func TestResourcesRejectIncompleteOrImpossibleObservation(t *testing.T) {
 func TestResourceManagerCancellationAndFreshness(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	stop := StartResourceManager(ctx, t.TempDir(), 4<<30, 2, func(context.Context, string) ([]byte, error) {
+	stop := StartResourceManager(ctx, t.TempDir(), 4<<30, 2, false, func(context.Context, string) ([]byte, error) {
 		t.Error("read after cancellation")
 		return nil, fmt.Errorf("unused")
 	}, func(context.Context, uint64) error { t.Error("change after cancellation"); return nil })

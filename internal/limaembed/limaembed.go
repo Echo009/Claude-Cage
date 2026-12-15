@@ -54,7 +54,10 @@ func Run(args []string) bool {
 			if err != nil || *cfg.OS != limatype.LINUX {
 				return func() {}
 			}
-			return cage.StartResourceManager(ctx, dir, uint64(maximum), *cfg.CPUs, read, balloon.SetMemoryTarget)
+			// Virtualization.framework has only the traditional balloon, with no
+			// free page reporting: reclaim in pulses there (see cage.memoryPolicy).
+			pulse := cfg.VMType != nil && *cfg.VMType == limatype.VZ
+			return cage.StartResourceManager(ctx, dir, uint64(maximum), *cfg.CPUs, pulse, read, balloon.SetMemoryTarget)
 		}
 		store := diagnostics.New(filepath.Dir(path))
 		diagnosticStream = hostagentDiagnostics(store, os.Stderr)
