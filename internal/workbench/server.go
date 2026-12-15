@@ -532,6 +532,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/environment/storage/recover", s.recoverEnvironmentStorage)
 	mux.HandleFunc("GET /api/environment/resources", s.resourceStatus)
 	mux.HandleFunc("POST /api/environment/resources", s.applyResources)
+	mux.HandleFunc("POST /api/environment/resources/reclaim", s.memoryReclaim)
 	mux.HandleFunc("POST /api/environment/update", s.updateEnvironment)
 	mux.HandleFunc("POST /api/environment/tools", s.updateEnvironmentTools)
 	mux.HandleFunc("GET /api/host/debian-mirrors", s.hostDebianMirrors)

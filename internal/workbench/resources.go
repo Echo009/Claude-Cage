@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
@@ -126,7 +127,7 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		diskGiB = a.DiskGiB
 	}
 	diskChanged := configuredDiskBytes > 0 && int64(diskGiB)<<30 != configuredDiskBytes
-	jsonReply(w, map[string]any{
+	view := map[string]any{
 		"running": running, "automatic": a.Automatic,
 		"memory_gib": memory, "cpus": cpus, "disk_gib": diskGiB,
 		"max_memory_gib": maxMemory, "max_cpus": maxCPUs,
@@ -140,7 +141,11 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		"disk_change_pending":       diskChanged,
 		"restart_required":          running && (maximum != int64(memory)<<30 || configuredCPUs != cpus || diskChanged || observation == nil),
 		"observation":               observation,
-	})
+	}
+	if cage.VZMemoryControl(runtime.GOOS, s.instanceDir()) {
+		view["memory_reclaim_mode"] = cage.LoadMemoryReclaimMode(s.configPath)
+	}
+	jsonReply(w, view)
 }
 
 func (s *Server) applyResources(w http.ResponseWriter, r *http.Request) {

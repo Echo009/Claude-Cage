@@ -36,8 +36,12 @@ func resourcePressureDetail(dir string) string {
 }
 
 func formatResourcePressure(status cage.ResourceStatus, readErr error) string {
+	host := fmt.Sprintf("host_pressure=%t", status.HostPressure)
+	if status.Reclaim != nil {
+		host += fmt.Sprintf(" host_memory_warning=%t", status.HostWarning)
+	}
 	if status.Guest == nil || status.ObservedAt.IsZero() {
-		return fmt.Sprintf("resource_sample=unavailable host_pressure=%t", status.HostPressure)
+		return "resource_sample=unavailable " + host
 	}
 	age := time.Since(status.ObservedAt)
 	freshness := "current"
@@ -48,10 +52,10 @@ func formatResourcePressure(status cage.ResourceStatus, readErr error) string {
 		age = 0
 	}
 	guest := status.Guest
-	return fmt.Sprintf("resource_sample=%s sample_age_ms=%d guest_available_kib=%d guest_total_kib=%d swap_free_kib=%d swap_total_kib=%d memory_stall_avg10=%s memory_stall_avg300=%s io_stall_avg10=%s io_stall_avg300=%s guest_pressure=%t host_pressure=%t",
+	return fmt.Sprintf("resource_sample=%s sample_age_ms=%d guest_available_kib=%d guest_total_kib=%d swap_free_kib=%d swap_total_kib=%d memory_stall_avg10=%s memory_stall_avg300=%s io_stall_avg10=%s io_stall_avg300=%s guest_pressure=%t %s",
 		freshness, age.Milliseconds(), guest.Available>>10, guest.Total>>10, guest.SwapFree>>10, guest.SwapTotal>>10,
 		formatPSI(guest.Stall), formatPSI(guest.MemoryStall300), formatPSI(guest.IOStall), formatPSI(guest.IOStall300),
-		status.Pressure, status.HostPressure)
+		status.Pressure, host)
 }
 
 func formatPSI(v float64) string {

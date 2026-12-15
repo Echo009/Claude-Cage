@@ -55,9 +55,10 @@ func Run(args []string) bool {
 				return func() {}
 			}
 			// Virtualization.framework has only the traditional balloon, with no
-			// free page reporting: reclaim in pulses there (see cage.memoryPolicy).
-			pulse := cfg.VMType != nil && *cfg.VMType == limatype.VZ
-			return cage.StartResourceManager(ctx, dir, uint64(maximum), *cfg.CPUs, pulse, read, balloon.SetMemoryTarget)
+			// free page reporting: it alone offers the reclaim modes. The
+			// standard mode, and every other driver, keep the released policy.
+			vz := cfg.VMType != nil && *cfg.VMType == limatype.VZ
+			return cage.StartResourceManager(ctx, dir, uint64(maximum), *cfg.CPUs, vz, read, balloon.SetMemoryTarget)
 		}
 		store := diagnostics.New(filepath.Dir(path))
 		diagnosticStream = hostagentDiagnostics(store, os.Stderr)

@@ -1,0 +1,78 @@
+package workbench
+
+import (
+	"errors"
+	"net/http"
+	"runtime"
+	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+)
+
+// Keep reclaim separate from allocation saves: the old resources endpoint
+// interprets a request with no allocation as an instruction to restart.
+func (s *Server) memoryReclaim(w http.ResponseWriter, r *http.Request) {
+	s.handleMemoryReclaim(w, r, runtime.GOOS)
+}
+
+func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goos string) {
+	var in struct {
+		Mode    *string `json:"mode"`
+		Release *bool   `json:"release"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if (in.Mode == nil) == (in.Release == nil) || (in.Release != nil && !*in.Release) {
+		http.Error(w, "请单独选择回收模式或请求一次内存回收。", http.StatusBadRequest)
+		return
+	}
+	if !s.op.TryLock() {
+		http.Error(w, "另一个操作仍在进行，请稍候", http.StatusConflict)
+		return
+	}
+	defer s.op.Unlock()
+	dir := s.instanceDir()
+	if containerenv.Configured(s.profile) || !cage.VZMemoryControl(goos, dir) {
+		http.Error(w, "此环境不支持内存回收设置。", http.StatusBadRequest)
+		return
+	}
+	if in.Mode != nil {
+		mode, valid := cage.ParseMemoryReclaimMode(*in.Mode)
+		if !valid {
+			http.Error(w, "无效的内存回收模式。", http.StatusBadRequest)
+			return
+		}
+		if err := writePrivate(cage.MemoryReclaimPath(s.configPath), map[string]cage.MemoryReclaimMode{"mode": mode}); err != nil {
+			http.Error(w, "保存内存回收模式失败。", http.StatusInternalServerError)
+			return
+		}
+		jsonReply(w, map[string]any{"ok": true, "mode": mode})
+		return
+	}
+	if !s.vmRunning() || cage.LoadMemoryReclaimMode(s.configPath) != cage.MemoryReclaimManual {
+		http.Error(w, "请在环境运行时选择手动回收。", http.StatusConflict)
+		return
+	}
+	// The hostagent reads mode changes at sample time. An old or stale
+	// agent must never accept work for a future instance.
+	status, err := cage.ReadResourceStatus(dir)
+	now := time.Now()
+	age := now.Sub(status.ObservedAt)
+	if err != nil || status.Error != "" || status.Guest == nil || age < -5*time.Second || age > 10*time.Second ||
+		status.Reclaim == nil || status.Reclaim.Mode != cage.MemoryReclaimManual || status.Reclaim.Active {
+		http.Error(w, "请等待当前回收结束或新的内存采样。", http.StatusConflict)
+		return
+	}
+	id, err := cage.RequestMemoryRelease(dir, now)
+	if errors.Is(err, cage.ErrMemoryReleasePending) {
+		http.Error(w, "已有内存回收请求等待处理。", http.StatusConflict)
+		return
+	}
+	if err != nil {
+		http.Error(w, "无法提交内存回收请求。", http.StatusInternalServerError)
+		return
+	}
+	jsonReply(w, map[string]any{"ok": true, "request": id})
+}
