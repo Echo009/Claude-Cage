@@ -277,6 +277,12 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 			return fail(errors.New("原会话历史位置未就绪，请刷新会话列表后重试"))
 		}
 		query := map[string]any{"cli_id": sw.Source.CLIID, "config": sw.Source.Config, "connection": sw.Connection, "workspace": record.GuestWorkspace, "target_cli_id": sw.TargetID, "switch_id": sw.ID}
+		if record.Worktree != "" {
+			if _, err := s.connectProject(record.Workspace, false); err != nil {
+				return fail(err)
+			}
+			record.bindTerminalWorktree(query)
+		}
 		err = s.runCLIChannel(ctx, "account-switch", query, &result)
 		if err != nil {
 			return fail(err)

@@ -118,6 +118,9 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 			mode = "handoff"
 		}
 		query := map[string]any{"cli_id": record.CLIID, "config": record.GuestConfig, "workspace": record.GuestWorkspace}
+		if automatic {
+			record.bindTerminalWorktree(query)
+		}
 		if err := s.runCLIChannel(r.Context(), mode, query, &state); err != nil {
 			http.Error(w, err.Error(), 503)
 			return

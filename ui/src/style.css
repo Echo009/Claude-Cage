@@ -2473,8 +2473,9 @@ svg {
   border-radius: 8px;
   background: var(--paper);
 }
-.terminal-create-form > label:first-child {display:grid;gap:4px;}
+.terminal-create-form > label:first-child, .terminal-create-form > .terminal-worktree-name {display:grid;gap:4px;}
 .terminal-create-form > small {color:var(--muted);}
+.terminal-create-form > small[role="alert"] {color:var(--danger);}
 .sidebar-project > .terminal-create-menu,
 .chrome > .terminal-create-menu { margin-inline-start: auto; }
 .terminal-create-menu button {

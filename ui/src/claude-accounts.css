@@ -585,6 +585,7 @@
 .claude-profile-empty p { margin: 6px 0; font-weight: 550; }
 .claude-profile-empty small { color: var(--muted); }
 .claude-tab-profile { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 48%; color: var(--muted); font-size: 0.78rem; }
+.session-worktree-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 36%; color: var(--muted); font-size: 0.78rem; }
 @container (max-width: 460px) {
   .claude-quota-grid,
   .claude-quota-grid:has(.claude-quota-stale) {

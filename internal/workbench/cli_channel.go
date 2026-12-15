@@ -430,6 +430,10 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 		next.Active = item.Active
 		next.Title, next.GuestConfig, next.Connection = item.Title, item.Config, item.Connection
 		next.GuestWorkspace = item.Workspace
+		if newRecord {
+			// /clear in a worktree terminal starts a new CLI session there.
+			next.Worktree = discoveredTerminalWorktree(item.Workspace, matched)
+		}
 		var terminal *terminalSession
 		if item.ExternalRunning {
 			next.TerminalID = ""
@@ -460,6 +464,7 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 			terminal.mu.Lock()
 			terminal.sharedID = record.ID
 			terminal.paused = next.Paused
+			terminal.worktree = record.Worktree
 			terminal.mu.Unlock()
 		}
 		m.catalog[record.ID] = record.summary()
@@ -775,7 +780,12 @@ func (s *Server) terminalConversationAction(ctx context.Context, id string, inpu
 	return s.terminalConversationView(ctx, id)
 }
 
-func (s *Server) prepareTerminalConversation(workspace string, selection claudeSelection, existing string, autoHandoff *bool, terminalID string) (string, *mobileRecord, error) {
+// worktree is a validated Claude Code worktree name for a new conversation
+// only; an existing conversation keeps the worktree recorded at its creation.
+func (s *Server) prepareTerminalConversation(workspace string, selection claudeSelection, existing string, autoHandoff *bool, terminalID string, worktree string) (string, *mobileRecord, error) {
+	if worktree != "" && (existing != "" || !validTerminalWorktree(worktree)) {
+		return "", nil, errTerminalWorktreeKind
+	}
 	directories, err := s.projectAdditionalDirectories(workspace)
 	if err != nil {
 		return "", nil, err
@@ -813,7 +823,21 @@ func (s *Server) prepareTerminalConversation(workspace string, selection claudeS
 	if err != nil {
 		return "", nil, err
 	}
+	// Decide the directory before changing the record: a refused reopen
+	// leaves it exactly as it was.
+	probe := *record
+	if existing == "" {
+		probe.Worktree = worktree
+	}
+	directory, launchWorktree, err := terminalWorktreeLaunch(&probe, guestPath(workspace))
+	if err != nil {
+		return "", nil, err
+	}
+	if launchWorktree != "" && launcher != "claude" {
+		return "", nil, errTerminalWorktreeLauncher
+	}
 	record.Terminal, record.Account, record.Launcher = true, selection, launcher
+	record.Worktree = probe.Worktree
 	if record.SwitchPolicy == "" {
 		record.SwitchPolicy = list.Scheduling.SwitchPolicy
 		if existing == "" && autoHandoff != nil {
@@ -833,6 +857,7 @@ func (s *Server) prepareTerminalConversation(workspace string, selection claudeS
 		record.Connection = record.Switch.ID
 	}
 	payload := map[string]any{"id": record.Connection, "session_id": record.CLIID, "prefix": prefix, "config": record.GuestConfig}
+	record.bindTerminalWorktree(payload)
 	if s.codexWindow() != "" && !isClientMountPath(workspace) {
 		payload["codex_enabled"] = true
 	}
@@ -848,14 +873,15 @@ func (s *Server) prepareTerminalConversation(workspace string, selection claudeS
 		payload["switch_id"] = record.Switch.ID
 		payload["continue_after_switch"] = record.Switch.Continue
 	}
+	if launchWorktree != "" {
+		// A fresh launch only: the guest adds the literal pair
+		// ["--worktree", name]. Resume and handoff run in the recorded worktree.
+		payload["worktree"] = launchWorktree
+	}
 	data, _ := json.Marshal(payload)
 	record.CanSend = new(bool)
 	record.ConnectionNotice = ""
 	body := "exec " + cliChannelCommand("terminal", string(data))
-	directory := record.GuestWorkspace
-	if directory == "" {
-		directory = guestPath(workspace)
-	}
 	record.GuestWorkspace = directory
 	if err := writePrivate(mobileRecordPath(s.profile, id), record); err != nil {
 		return "", nil, err

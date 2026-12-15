@@ -31,20 +31,30 @@ jobs:
       # Relax only this disposable outer container; WebKit keeps its sandbox.
       options: --init --dns 1.1.1.1 --dns 8.8.8.8 --security-opt seccomp=unconfined --security-opt systempaths=unconfined --security-opt apparmor=unconfined
     steps:
-      - name: Install build and test dependencies
+      - &update-package-index
+        name: Refresh package index
+        shell: bash
         run: |
           printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::ForceIPv4 "true";\n' > /etc/apt/apt.conf.d/80-ci-retries
-          # Use an ordered mirrorlist so APT automatically falls through when
-          # Canonical or Azure Ubuntu mirrors time out on hosted runners.
-          cat <<'EOF' > /etc/apt/cage-ubuntu-mirrors.txt
-          http://mirrors.edge.kernel.org/ubuntu/
-          http://mirrors.mit.edu/ubuntu/
-          http://mirror.math.princeton.edu/pub/ubuntu/
-          http://azure.archive.ubuntu.com/ubuntu/
-          http://archive.ubuntu.com/ubuntu/
-          EOF
-          sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu/?#mirror+file:/etc/apt/cage-ubuntu-mirrors.txt#g' /etc/apt/sources.list
+          # APT can stall inside mirror+file before its HTTP timeout applies.
+          # Try one mirror per update, keeping the image's suites and signing keys.
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+            if [[ -f "$source" ]] && grep -qE 'https?://(archive|security)\.ubuntu\.com/ubuntu/?' "$source"; then
+              original=$(cat "$source")
+              for mirror in azure.archive.ubuntu.com archive.ubuntu.com mirrors.edge.kernel.org; do
+                sed -E "s#https?://(archive|security)\.ubuntu\.com/ubuntu/?#http://$mirror/ubuntu/#g" <<< "$original" > "$source"
+                if timeout --kill-after=10s 120s apt-get -o APT::Update::Error-Mode=any update; then
+                  exit 0
+                fi
+                echo "::warning::Package index unavailable from $mirror"
+              done
+              exit 1
+            fi
+          done
+          # Debian keeps its own distribution and security archives.
           apt-get -o APT::Update::Error-Mode=any update
+      - name: Install build and test dependencies
+        run: |
           DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libjson-glib-dev dpkg-dev curl ca-certificates git qemu-system-x86 qemu-utils ovmf openssh-client iproute2 dbus-x11 xvfb xauth fonts-noto-cjk zsh sudo tzdata
           # Ubuntu 22.04 predates safe.bareRepository. Build the signed upstream
           # v2.52.0 revision on this ABI without needing the Launchpad PPA API.
@@ -175,22 +185,9 @@ jobs:
       image: ${{ matrix.image }}
       options: --init --dns 1.1.1.1 --dns 8.8.8.8 --security-opt seccomp=unconfined --security-opt systempaths=unconfined --security-opt apparmor=unconfined
     steps:
+      - *update-package-index
       - name: Install package test tools
         run: |
-          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::ForceIPv4 "true";\n' > /etc/apt/apt.conf.d/80-ci-retries
-          cat <<'EOF' > /etc/apt/cage-ubuntu-mirrors.txt
-          http://mirrors.edge.kernel.org/ubuntu/
-          http://mirrors.mit.edu/ubuntu/
-          http://mirror.math.princeton.edu/pub/ubuntu/
-          http://azure.archive.ubuntu.com/ubuntu/
-          http://archive.ubuntu.com/ubuntu/
-          EOF
-          for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
-            if [ -f "$f" ]; then
-              sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu/?#mirror+file:/etc/apt/cage-ubuntu-mirrors.txt#g' "$f"
-            fi
-          done
-          apt-get -o APT::Update::Error-Mode=any update
           DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates git dbus-x11 xvfb xauth fonts-noto-cjk
       - uses: actions/checkout@v4
         with:

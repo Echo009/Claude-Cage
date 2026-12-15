@@ -39,6 +39,7 @@ export function projectSessionRows(tabs, sessions, saved, manualOrder, baseline)
     return { ...tab, claudeAccountNumber: session?.account_id ? session.claudeAccountNumber : tab.claudeAccountNumber,
       sessionActive: Boolean(session?.active),
       sessionPaused: Boolean(session?.paused),
+      sessionWorktree: session?.worktree || tab.worktree || "",
       sessionRunningElsewhere: Boolean(tab.historySession && session?.running && !session.paused),
       sessionClaudeDesktop: Boolean(tab.historySession && session?.running && session?.claude_desktop),
       sessionPinned: Boolean(session ? session.pinned : saved[tab.id]?.pinned) };

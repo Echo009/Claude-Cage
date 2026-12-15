@@ -118,6 +118,51 @@ class TerminalJobShutdownTest(unittest.TestCase):
         self.assertEqual(self.job.child, 123)
 
 
+class WorktreeShellTest(unittest.TestCase):
+    def test_shell_after_worktree_launch_never_uses_the_base_tree(self):
+        module = runpy.run_path(str(SOURCE / "terminal_job.py"))
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary).resolve()
+            project = home / "project"
+            tree = project / ".claude/worktrees/feature-a"
+            env = {**os.environ, "HOME": str(home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+            subprocess.run(["git", "init", "--quiet", str(project)], check=True, env=env)
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "commit", "--quiet", "--allow-empty", "-m", "Original work"], cwd=project, check=True, env=env)
+            subprocess.run(["git", "worktree", "add", "--quiet", "--detach", str(tree)], cwd=project, check=True, env=env)
+            (tree / "src").mkdir()
+            root = home / "channels"
+            connection = str(uuid.uuid4())
+            (root / connection).mkdir(parents=True)
+            channel = runpy.run_path(str(SOURCE / "cli_channel.py"))
+            channel["ROOT"] = root
+            request = {"id": connection, "worktree": "feature-a", "worktree_root": str(tree)}
+            def reported(workspace):
+                (root / connection / "state.json").write_text(json.dumps({"workspace": str(workspace)}))
+                with mock.patch.object(Path, "cwd", return_value=project):
+                    return module["worktree_shell_directory"](channel, request)
+            self.assertEqual(reported(tree), str(tree))
+            del request["worktree"]  # Reopen does not pass --worktree again.
+            self.assertEqual(reported(tree / "src"), str(tree / "src"))
+            # Never entered, another worktree, or removed by the official CLI on exit.
+            self.assertIsNone(reported(project))
+            self.assertIsNone(reported(project / ".claude/worktrees/feature-ab"))
+            self.assertIsNone(reported(project / ".claude/worktrees/other"))
+            elsewhere = home / "other-project/.claude/worktrees/feature-a"
+            elsewhere.mkdir(parents=True)
+            self.assertIsNone(reported(elsewhere))
+            alias = project / "alias"
+            alias.symlink_to(tree, target_is_directory=True)
+            self.assertIsNone(reported(alias))
+            (tree / ".git").unlink()
+            self.assertIsNone(reported(tree))
+            (tree / "src").rmdir()
+            tree.rmdir()
+            self.assertIsNone(reported(tree))
+            (root / connection / "state.json").unlink()
+            self.assertIsNone(module["worktree_shell_directory"](channel, request))
+
+
 class TerminalJobTest(unittest.TestCase):
     def start_job(self, *, block_hangup=False):
         self.temp = tempfile.TemporaryDirectory()

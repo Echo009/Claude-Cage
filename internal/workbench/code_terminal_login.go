@@ -18,6 +18,13 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 	if err != nil {
 		return nil, err
 	}
+	// The requested worktree (already named) is replayed after the login;
+	// refuse a project that cannot hold one before asking for a login.
+	if input.Worktree != nil {
+		if err := checkTerminalWorktreeProject(input.Workspace); err != nil {
+			return nil, err
+		}
+	}
 	ctx, done, err := s.beginActivity(epoch)
 	if err != nil {
 		return nil, err
