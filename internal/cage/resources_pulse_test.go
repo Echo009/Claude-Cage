@@ -173,7 +173,42 @@ func TestPulseIgnoresAStaleBalloon(t *testing.T) {
 	}
 }
 
-func TestPulseRestoresBudgetOnPressureResetOrCalmHost(t *testing.T) {
+func TestPulseCompletesSafeReclaimAfterWarningClears(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		maximum, used, wantFloor uint64
+	}{
+		{"six GiB available", 12 * testGiB, 6 * testGiB, 7936 * testMiB},
+		{"large manual budget", 24 * testGiB, 4 * testGiB, 5376 * testMiB},
+		{"last safe quarter GiB", 8 * testGiB, 6 * testGiB, 7936 * testMiB},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := pulseGuest{maximum: tc.maximum, bootTotal: tc.maximum, used: tc.used}
+			p, at := startedPulse(t, g, time.Now())
+			for elapsed := 2 * time.Second; elapsed <= time.Minute; elapsed += 2 * time.Second {
+				g.balloon = g.maximum - p.target
+				next := p.next(at.Add(elapsed), g.sample(), false)
+				if next == g.maximum {
+					if p.target != tc.wantFloor {
+						t.Fatalf("stopped at %d MiB, want %d MiB", p.target/testMiB, tc.wantFloor/testMiB)
+					}
+					p.target, g.balloon = next, 0
+					if got := p.next(at.Add(5*time.Minute), g.sample(), false); got != g.maximum {
+						t.Fatal("another pulse began without a new warning")
+					}
+					return
+				}
+				if next < tc.wantFloor || next >= p.target || p.target-next > pulseStepMax {
+					t.Fatalf("unsafe step %d -> %d", p.target, next)
+				}
+				p.target = next
+			}
+			t.Fatal("did not restore full budget")
+		})
+	}
+}
+
+func TestPulseRestoresBudgetOnGuestPressureOrReset(t *testing.T) {
 	now := time.Now()
 	g := pulseGuest{maximum: 12 * testGiB, bootTotal: 11 * testGiB, used: 3 * testGiB}
 	cases := map[string]func(p *memoryPolicy, at time.Time) uint64{
@@ -189,8 +224,10 @@ func TestPulseRestoresBudgetOnPressureResetOrCalmHost(t *testing.T) {
 			p.resetTimers()
 			return p.next(at, g.sample(), true)
 		},
-		"host calm": func(p *memoryPolicy, at time.Time) uint64 {
-			return p.next(at, g.sample(), false)
+		"guest grows after warning clears": func(p *memoryPolicy, at time.Time) uint64 {
+			s := g.sample()
+			s.Available -= testGiB
+			return p.next(at, s, false)
 		},
 	}
 	for name, step := range cases {
@@ -211,10 +248,10 @@ func TestPulseNeverCapsWithoutHostPressureOrForABusyGuest(t *testing.T) {
 		s            ResourceSample
 		hostPressure bool
 	}{
-		"calm host":        {pulseGuest{maximum, 7 * testGiB, 1 * testGiB, 0}.sample(), false},
-		"little to return": {pulseGuest{maximum, 7 * testGiB, 5 * testGiB, 0}.sample(), true},
-		"guest pressure":   {ResourceSample{Total: 7 * testGiB, Available: 512 * testMiB}, true},
-		"guest stall":      {ResourceSample{Total: 7 * testGiB, Available: 5 * testGiB, Stall: 2}, true},
+		"calm host":       {pulseGuest{maximum, 7 * testGiB, 1 * testGiB, 0}.sample(), false},
+		"no safe surplus": {pulseGuest{maximum, 7 * testGiB, 5*testGiB + 256*testMiB, 0}.sample(), true},
+		"guest pressure":  {ResourceSample{Total: 7 * testGiB, Available: 512 * testMiB}, true},
+		"guest stall":     {ResourceSample{Total: 7 * testGiB, Available: 5 * testGiB, Stall: 2}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := memoryPolicy{maximum: maximum, target: maximum, pulse: true}
@@ -267,7 +304,7 @@ func TestPulseTotalTimeIsBoundedForSlowAcknowledgements(t *testing.T) {
 		t.Fatal("pulse ended before the second step")
 	}
 	g.balloon = g.maximum - p.target
-	if got := p.next(at.Add(pulseDurationLimit), g.sample(), true); got != g.maximum {
+	if got := p.next(at.Add(pulseBaseTimeout), g.sample(), true); got != g.maximum {
 		t.Fatalf("slow acknowledgements kept guest capped at %d", got)
 	}
 }

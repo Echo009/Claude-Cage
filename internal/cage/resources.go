@@ -204,6 +204,7 @@ type ResourceStatus struct {
 }
 
 const (
+	resourceSampleInterval = 2 * time.Second
 	// Require sustained host memory pressure before shrinking the guest balloon,
 	// so transient host spikes do not cap guest headroom.
 	hostPressureReclaimDelay = 10 * time.Second
@@ -214,8 +215,9 @@ const (
 	pulseStepMax = 1 << 30
 	// A step the guest has not reflected by then ends the pulse.
 	pulseStepTimeout = 20 * time.Second
-	// Repeated slow acknowledgements must not keep the guest capped.
-	pulseDurationLimit = 30 * time.Second
+	// Large guests need at least one sample per step. Allow for that when
+	// setting a deadline, but never keep extending it as the guest changes.
+	pulseBaseTimeout = 30 * time.Second
 	// Guest use growing by more than this since the pulse began ends it.
 	pulseGrowthLimit = 256 << 20
 	// A new pulse waits until the previous balloon is below this, so an old
@@ -227,9 +229,8 @@ const (
 
 // memoryPolicy keeps the guest at its full configured maximum during normal
 // operation so sudden bursts (such as opening multiple browser windows) use
-// available capacity immediately without waiting on polling. It only shrinks
-// the traditional balloon after sustained host memory pressure, and restores
-// the full maximum in one step once host pressure clears.
+// available capacity immediately without waiting on polling. Only sustained
+// host pressure can start a reclamation cycle.
 // The requested target is not a measurement of the guest or host's resident RAM.
 //
 // pulse selects a different reclamation for hypervisors without free page
@@ -239,15 +240,15 @@ const (
 // burst OOM for as long as host pressure lasts. A pulse lowers the target in
 // small acknowledged steps towards what the guest uses plus a reserve, then
 // restores the full maximum; it restores it at once whenever the guest shows
-// pressure, its use grows, the target falls below its need, a step goes
-// unacknowledged, or host pressure ends. How much of the ballooned memory the
+// pressure, its use grows, the target falls below its need or a step goes
+// unacknowledged. How much of the ballooned memory the
 // host process gives back is up to the hypervisor and is not assumed here.
 type memoryPolicy struct {
 	maximum, target   uint64
 	hostPressureSince time.Time
 	hostCalmSince     time.Time
 	pulse             bool
-	pulseSince        time.Time // a pulse in flight, started then
+	pulseDeadline     time.Time
 	stepSince         time.Time // its current step, requested then
 	lastPulse         time.Time
 	pulseUse          uint64 // guest use when the pulse started
@@ -258,7 +259,7 @@ func (p *memoryPolicy) resetTimers() {
 	p.hostCalmSince = time.Time{}
 	// An unobserved pulse cannot continue; the next decision restores the
 	// maximum. lastPulse keeps the spacing between pulses.
-	p.pulseSince = time.Time{}
+	p.pulseDeadline = time.Time{}
 }
 
 func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) uint64 {
@@ -325,25 +326,24 @@ func (p *memoryPolicy) pulseNeed(s ResourceSample) (use, floor uint64) {
 	return use, floor
 }
 
-// pulseStep lowers the target by a quarter of what remains above floor, at
-// least 256 MiB and at most pulseStepMax, never below floor.
+// Each step must be acknowledged before asking for the next one.
 func (p *memoryPolicy) pulseStep(floor uint64) uint64 {
-	const unit = uint64(256 << 20)
-	step := min(uint64(pulseStepMax), max(unit, (p.target-floor)/4/unit*unit))
-	return max(floor, p.target-step)
+	return p.target - min(uint64(pulseStepMax), p.target-floor)
 }
 
 func (p *memoryPolicy) nextPulse(now time.Time, s ResourceSample, hostPressure, pressure bool) uint64 {
-	const mib = uint64(1 << 20)
 	use, floor := p.pulseNeed(s)
+	if !hostPressure {
+		p.hostPressureSince = time.Time{}
+	}
 	if p.target < p.maximum {
-		// Restore the whole budget unless every sign says the guest stays idle.
-		// A capped target with no pulse in flight (a reboot, a failed probe) is
-		// restored as well.
-		if p.pulseSince.IsZero() || now.Sub(p.pulseSince) >= pulseDurationLimit ||
-			pressure || !hostPressure || use > p.pulseUse+pulseGrowthLimit ||
+		// The warning starts a sweep; it doesn't measure how many pages to
+		// return. Even if it clears after one step, finish the safe surplus.
+		// A loss of observations or a guest restart clears the deadline.
+		if !now.Before(p.pulseDeadline) ||
+			pressure || use > p.pulseUse+pulseGrowthLimit ||
 			floor > p.target || now.Sub(p.stepSince) >= pulseStepTimeout {
-			p.pulseSince = time.Time{}
+			p.pulseDeadline = time.Time{}
 			return p.maximum
 		}
 		// The next step waits until the guest reflects this one.
@@ -351,14 +351,14 @@ func (p *memoryPolicy) nextPulse(now time.Time, s ResourceSample, hostPressure, 
 			return p.target
 		}
 		if p.target <= floor {
-			p.pulseSince = time.Time{}
+			p.pulseDeadline = time.Time{}
 			return p.maximum
 		}
 		p.stepSince = now
 		return p.pulseStep(floor)
 	}
-	p.pulseSince = time.Time{}
-	if !hostPressure || pressure || floor+512*mib > p.maximum {
+	p.pulseDeadline = time.Time{}
+	if !hostPressure || pressure || floor >= p.maximum {
 		p.hostPressureSince = time.Time{}
 		return p.maximum
 	}
@@ -369,7 +369,10 @@ func (p *memoryPolicy) nextPulse(now time.Time, s ResourceSample, hostPressure, 
 		(!p.lastPulse.IsZero() && now.Sub(p.lastPulse) < pulseReclaimInterval) {
 		return p.maximum
 	}
-	p.pulseSince, p.stepSince, p.lastPulse, p.pulseUse = now, now, now, use
+	steps := (p.maximum - floor + pulseStepMax - 1) / pulseStepMax
+	window := max(pulseBaseTimeout, time.Duration(steps+2)*resourceSampleInterval)
+	p.pulseDeadline = now.Add(min(window, pulseReclaimInterval))
+	p.stepSince, p.lastPulse, p.pulseUse = now, now, use
 	return p.pulseStep(floor)
 }
 
@@ -397,7 +400,7 @@ func startResourceManager(parent context.Context, dir string, maximum uint64, cp
 		var previous ResourceSample
 		var bootTotal uint64
 		var lastError string
-		ticker := time.NewTicker(2 * time.Second)
+		ticker := time.NewTicker(resourceSampleInterval)
 		defer ticker.Stop()
 		for {
 			select {
