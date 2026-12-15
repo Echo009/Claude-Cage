@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "./api";
+import { InlineSelect } from "./inline-select";
 import { SafetyMessage } from "./safety-message";
 import { useTranslation } from "./interface-language.mjs";
 import { useWindowVisibility } from "./window-visibility";
@@ -12,6 +13,100 @@ const allocationFrom = (data) => ({
   disk_gib: data.disk_gib,
 });
 
+function reclaimFeedback(sample, tr) {
+  if (sample.active) return tr("正在回收内存…");
+  switch (sample.result) {
+    case undefined: return "";
+    case "complete": return tr("本次回收已完成。");
+    case "nothing_to_release": return tr("暂无可回收的内存。");
+    case "host_pressure_ended":
+    case "guest_pressure":
+    case "guest_use_grew":
+    case "below_guest_need":
+    case "guest_restarted":
+    case "mode_changed": return tr("本次回收已停止。");
+    default: return tr("回收未完成，请稍后重试。");
+  }
+}
+
+function MemoryReclaimSettings({ data, running, busy, readError, onSaving, onMode }) {
+  const tr = useTranslation();
+  const mode = data.memory_reclaim_mode;
+  const manual = mode === "manual";
+  const observation = data.observation;
+  const sample = observation?.memory_reclaim;
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(null);
+  const [sending, setSending] = useState(false);
+  const observed = pending && sample?.request && (pending.id ? sample.request === pending.id : sample.request !== pending.previous);
+  useEffect(() => {
+    if (!pending) return;
+    if (observed || !running) {
+      setPending(null);
+      setError("");
+      return;
+    }
+    // Allow the hostagent's 30s request lifetime plus one resource poll.
+    const timer = setTimeout(() => {
+      setPending(null);
+      setError(tr("回收未完成，请稍后重试。"));
+    }, 35000);
+    return () => clearTimeout(timer);
+  }, [pending, observed, running, tr]);
+  const fresh = () => {
+    const age = Date.now() - Date.parse(observation?.observed_at);
+    return age >= -5000 && age < 10000;
+  };
+  const ready = running && !readError && !observation?.error && observation?.guest && sample?.mode === mode && fresh();
+  const canRelease = manual && ready && sample.active === false && !busy && !pending;
+  const submit = async (body) => {
+    if (busy || body.mode === mode || (body.release && (!canRelease || !fresh()))) return;
+    setError("");
+    setSending(Boolean(body.release));
+    onSaving(true);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error(tr("操作失败"))), 10000);
+    try {
+      const reply = await api("/environment/resources/reclaim", body, "POST", {}, { signal: controller.signal });
+      if (!reply?.ok || (body.release ? !reply.request : reply.mode !== body.mode)) throw new Error(tr("操作失败"));
+      if (body.release) setPending({ id: reply.request });
+      else onMode(reply.mode);
+    } catch (e) {
+      // A lost response can still mean the agent accepted the request.
+      if (body.release && !e.status) setPending({ previous: sample.request });
+      setError(e.message);
+    } finally {
+      clearTimeout(timer);
+      setSending(false);
+      onSaving(false);
+    }
+  };
+  let feedback = "";
+  if (manual && !running) feedback = tr("环境未运行");
+  else if (pending) feedback = tr("已请求回收，等待采样。");
+  else if (running && !ready) feedback = tr("等待采样");
+  else if (ready && (manual ? sample.trigger === "manual" : mode === "smart" && sample.trigger === "host_warning")) {
+    feedback = reclaimFeedback(sample, tr);
+  }
+  return <div className="resource-runtime">
+    <div className="resource-runtime-heading">
+      <h5>{tr("内存回收")}</h5>
+      <InlineSelect aria-label={tr("内存回收")} aria-describedby="resource-reclaim-help" value={mode} disabled={busy} onValueChange={value => submit({ mode: value })}>
+        <option value="standard">{tr("标准（默认）")}</option>
+        <option value="smart">{tr("智能")}</option>
+        <option value="manual">{tr("手动")}</option>
+      </InlineSelect>
+    </div>
+    <p className="field-help" id="resource-reclaim-help">
+      {manual ? tr("保留标准保护，每次点击只请求回收一次。") : mode === "smart" ? tr("主机持续发出内存警告时分步回收，警告解除后停止。") : tr("仅在主机内存持续严重紧张时回收。")}
+      {" "}{tr("切换模式会立即保存，无需重启。")}
+    </p>
+    {manual && <button type="button" className="text-button" disabled={!canRelease} onClick={() => submit({ release: true })}>{tr("一键释放内存")}</button>}
+    {error ? <p role="alert" className="error-message"><SafetyMessage message={error} /></p>
+      : !sending && feedback && <p role="status" className="field-help">{feedback}</p>}
+  </div>;
+}
+
 export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
   const tr = useTranslation();
   const windowVisible = useWindowVisibility();
@@ -19,6 +114,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
   const [error, setError] = useState("");
   const [readError, setReadError] = useState("");
   const [starting, setStarting] = useState(false);
+  const [savingReclaim, setSavingReclaim] = useState(false);
   const [draft, setDraft] = useState(null);
   const [saved, setSaved] = useState(false);
   useEffect(() => {
@@ -41,7 +137,8 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
     finally { setStarting(false); }
   };
   useEffect(() => {
-    if (!windowVisible) return;
+    // Drop any pre-write poll and read the saved mode and agent status afresh.
+    if (!windowVisible || savingReclaim) return;
     let live = true;
     let timer;
     const refresh = async () => {
@@ -53,7 +150,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
     };
     refresh();
     return () => { live = false; clearTimeout(timer); };
-  }, [status.vm_running, status.job?.running, windowVisible]);
+  }, [status.vm_running, status.job?.running, windowVisible, savingReclaim]);
   const shrinkingDisk = Boolean(
     data?.configured_disk_bytes > 0 &&
       data?.disk_gib > 0 &&
@@ -79,7 +176,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
   const fresh = observation && Date.now() - Date.parse(observation.observed_at) < 10000;
   const resourceError = error || readError || data?.resource_error;
   const resourcesVerified = data?.resources_verified === true && !resourceError;
-  const busy = starting || status.job?.running;
+  const busy = starting || status.job?.running || savingReclaim;
   const dirty = draft && data && (draft.automatic !== data.automatic || (!draft.automatic && (draft.memory_gib !== data.memory_gib || draft.cpus !== data.cpus || draft.disk_gib !== data.disk_gib)));
   useEffect(() => {
     onDirtyChange?.(Boolean(dirty));
@@ -147,6 +244,9 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
         </div>
       )}
     </form> : !resourceError && <p role="status" className="field-help">{tr("正在读取资源配置…")}</p>}
+    {data?.memory_reclaim_mode && <MemoryReclaimSettings key={data.memory_reclaim_mode}
+      data={data} running={data.running && status.vm_running} busy={busy} readError={readError}
+      onSaving={setSavingReclaim} onMode={mode => setData(current => ({ ...current, memory_reclaim_mode: mode }))} />}
     {data?.running && <div className="resource-runtime">
       <div className="resource-runtime-heading"><h5>{tr("当前运行")}</h5>{data.restart_required && <button className="text-button" disabled={busy} onClick={apply}>{tr("重启并应用已保存配置")}</button>}</div>
       <div className="setting-summary-row"><span>{tr("本次启动的内存上限")}</span><strong>{gib(data.configured_memory_bytes)}</strong></div>

@@ -21,6 +21,7 @@ export function operationName(path = "", method = "GET") {
   if (path.startsWith("/api/mobile/cli")) return reading ? "读取会话消息" : "提交会话操作";
   if (path.startsWith("/api/mobile/browser")) return "连接电脑上的浏览器";
   if (path.startsWith("/api/mobile/desktop")) return "连接电脑上的 Claude Desktop";
+  if (path === "/environment/resources/reclaim") return "内存回收";
   if (path.startsWith("/environment/resources")) return reading ? "读取资源配置" : "应用资源配置";
   if (path === "/environment/initialization") return reading ? "读取初始化进度" : "保存初始化状态";
   if (path.startsWith("/environment/versions")) return "读取环境组件版本";
