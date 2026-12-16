@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Columns2, Rows2, Archive, ArrowLeft, ArrowRight, ChevronRight, FolderOpen,
-  Globe2, Cookie, Settings, Puzzle, ScanEye, Maximize2, MoreHorizontal, PanelLeftOpen, Plus, RefreshCw, X } from "lucide-react";
+  Globe2, Cookie, Settings, Puzzle, ScanEye, Maximize2, PanelLeftOpen, Plus, RefreshCw, X } from "lucide-react";
+import { BrowserMenu } from "./browser-menu";
 import { BrowserVaultBar } from "./password-vault";
 import { WorkspaceTabs } from "./workspace-tabs";
 import { BrowserFavorites } from "./browser-favorites";
@@ -100,38 +101,9 @@ export function BrowserHeader({ loginReturn, vault, onManageVault, tab, tabs, me
   sidebarButton, exitButton, splitDrag, onSelect, onClose, onRename, onPin, onReorder, onNew,
   location, menu, back, forward, action, onNavigate, onOpen, onNewPrivate, onNewRegular, onCloseBrowser, onSettings, onReload, downloads, onStatus, onEditor, onRecover, recoveringEditor }) {
   const tr = useTranslation();
-  const [toolsOpen, setToolsOpen] = useState(false);
   const [cookiesOpen, setCookiesOpen] = useState(false);
-  const toolsTrigger = useRef(), toolsMenu = useRef();
-  useEffect(() => { setToolsOpen(false); setCookiesOpen(false); }, [tab.id]);
-  useEffect(() => {
-    if (!toolsOpen) return;
-    toolsMenu.current?.querySelector('[role="menuitem"]:not(:disabled)')?.focus();
-    const dismiss = event => {
-      if (!toolsMenu.current?.contains(event.target) && !toolsTrigger.current?.contains(event.target)) setToolsOpen(false);
-    };
-    document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
-  }, [toolsOpen]);
-  const menuKey = event => {
-    if (event.key === "Tab") {
-      setTimeout(() => {
-        if (!toolsMenu.current?.contains(document.activeElement) && document.activeElement !== toolsTrigger.current) setToolsOpen(false);
-      }, 0);
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault(); event.stopPropagation(); setToolsOpen(false); toolsTrigger.current?.focus();
-      return;
-    }
-    if (event.target.getAttribute("role") !== "menuitem") return;
-    const items = [...toolsMenu.current.querySelectorAll('[role="menuitem"]:not(:disabled)')];
-    const index = items.indexOf(event.target);
-    const next = event.key === "ArrowDown" ? (index + 1) % items.length :
-      event.key === "ArrowUp" ? (index - 1 + items.length) % items.length :
-      event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : -1;
-    if (next >= 0) { event.preventDefault(); items[next].focus(); }
-  };
+  const toolsTrigger = useRef();
+  useEffect(() => { setCookiesOpen(false); }, [tab.id]);
   const closeButton = onCloseBrowser && <button className="icon-button browser-close" aria-label={tr("关闭浏览器")}
     title={tr("关闭浏览器并返回之前的页面")} onClick={onCloseBrowser}><X size={16} /></button>;
   return <header className={`chrome browser-chrome ${compact ? "split-chrome" : ""}`} data-browser-tab={tab.id}>
@@ -202,39 +174,23 @@ export function BrowserHeader({ loginReturn, vault, onManageVault, tab, tabs, me
       <BrowserAddressBar tab={tab} tabs={tabs} ready={ready} onNavigate={onNavigate} onSelect={onSelect} />
       <BrowserFavorites current={tab} shortcuts={focused} ready={ready && !busy} onOpen={onOpen} />
       <BrowserDownloads downloads={downloads} ready={ready && !busy} onStatus={onStatus} />
-      <button className="icon-button browser-more-trigger" aria-label={tr("浏览器菜单")} title={tr("浏览器菜单")}
-        ref={toolsTrigger} aria-haspopup="menu"
-        aria-expanded={toolsOpen} aria-controls={`browser-menu-${tab.id}`}
-        onKeyDown={event => {
-          if (event.key === "ArrowDown") {
-            event.preventDefault(); setToolsOpen(true);
-            if (toolsOpen) toolsMenu.current?.querySelector('[role="menuitem"]:not(:disabled)')?.focus();
-          }
-        }}
-        onClick={() => { setCookiesOpen(false); setToolsOpen(!toolsOpen); }}><MoreHorizontal size={17} /></button>
-      {vertical && exitButton}
-      {vertical && closeButton}
-    <div className="browser-more-menu" hidden={!toolsOpen} ref={toolsMenu}
-      id={`browser-menu-${tab.id}`} role="menu" aria-label={tr("浏览器菜单")} onKeyDown={menuKey}
-      onClick={event => {
-        const item = event.target.closest('[role="menuitem"]');
-        if (item && !item.closest(".vault-browser")) { setToolsOpen(false); toolsTrigger.current?.focus(); }
-      }}>
-      <div className="browser-more-actions">
-        <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={onNewPrivate}><ScanEye size={16} />{tr("新建无痕标签")}</button>
-        {tab.incognito && <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={onNewRegular}><Globe2 size={16} />{tr("新建普通标签")}</button>}
-        {!tab.login && tab.kind !== "browser-settings" && <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => setCookiesOpen(true)}><Cookie size={16} />{tr("管理 Cookie")}</button>}
-        <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => onSettings('extensions')}><Puzzle size={16} />{tr("扩展")}</button>
-        <BrowserHistory menu shortcuts={focused} ready={ready && !busy} onOpen={onOpen} returnFocusRef={toolsTrigger} />
-        <BrowserDownloads menu anchorRef={toolsTrigger} downloads={downloads} ready={ready && !busy} onStatus={onStatus} />
-        {tab.kind === "editor" && <button className="browser-menu-item" role="menuitem" aria-label={tr("恢复编辑器")} title={tr("单独重启编辑器")}
-          disabled={!ready || busy || recoveringEditor} onClick={onRecover}>
-          <RefreshCw size={16} className={recoveringEditor ? "spin" : ""} /><span>{tr("恢复编辑器")}</span>
-        </button>}
-      </div>
-      {vault && !tab.login && !tab.incognito && tab.kind === "web" && <BrowserVaultBar menu tab={tab} vault={vault} ready={ready} onManage={onManageVault} />}
-      <div className="browser-settings-menu-row"><button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => onSettings('general')}><Settings size={16} />{tr("设置")}</button></div>
-    </div>
+      <BrowserMenu id={`browser-menu-${tab.id}`} triggerRef={toolsTrigger} onToggle={() => setCookiesOpen(false)}
+        trailing={vertical && <>{exitButton}{closeButton}</>}>
+        <div className="browser-more-actions">
+          <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={onNewPrivate}><ScanEye size={16} />{tr("新建无痕标签")}</button>
+          {tab.incognito && <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={onNewRegular}><Globe2 size={16} />{tr("新建普通标签")}</button>}
+          {!tab.login && tab.kind !== "browser-settings" && <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => setCookiesOpen(true)}><Cookie size={16} />{tr("管理 Cookie")}</button>}
+          <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => onSettings('extensions')}><Puzzle size={16} />{tr("扩展")}</button>
+          <BrowserHistory menu shortcuts={focused} ready={ready && !busy} onOpen={onOpen} returnFocusRef={toolsTrigger} />
+          <BrowserDownloads menu anchorRef={toolsTrigger} downloads={downloads} ready={ready && !busy} onStatus={onStatus} />
+          {tab.kind === "editor" && <button className="browser-menu-item" role="menuitem" aria-label={tr("恢复编辑器")} title={tr("单独重启编辑器")}
+            disabled={!ready || busy || recoveringEditor} onClick={onRecover}>
+            <RefreshCw size={16} className={recoveringEditor ? "spin" : ""} /><span>{tr("恢复编辑器")}</span>
+          </button>}
+        </div>
+        {vault && !tab.login && !tab.incognito && tab.kind === "web" && <BrowserVaultBar menu tab={tab} vault={vault} ready={ready} onManage={onManageVault} />}
+        <div className="browser-settings-menu-row"><button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => onSettings('general')}><Settings size={16} />{tr("设置")}</button></div>
+      </BrowserMenu>
     </div>
     {cookiesOpen && <BrowserCookies key={`${tab.id}:${tab.url}`} tab={tab} onClose={() => { setCookiesOpen(false); toolsTrigger.current?.focus(); }} />}
     {tab.incognito && <p className="browser-private-note">{tab.login ? tr("本次授权使用独立的无痕会话，授权结束后清理。") : tr("无痕会话 · 关闭全部无痕标签后清理网站数据；下载和主动保存的收藏会保留。")}</p>}

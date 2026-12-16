@@ -7,6 +7,8 @@ const browserInstance = {
   browser_profile: true, browser_standalone: true, browser_only: true, running: true, generation: 1,
 };
 const second = { ...browserInstance, number: 2, id: "c".repeat(24), account_id: "d".repeat(24), label: "个人浏览器" };
+const desktop = { ...browserInstance, number: 3, id: "e".repeat(24), account_id: "f".repeat(24),
+  label: "并排打开的工作账号", browser_only: false, browser_standalone: false, account_bound: true };
 const actions = [];
 let created = false;
 const { page, browser, errors, state } = await createWorkbench({
@@ -29,7 +31,7 @@ const { page, browser, errors, state } = await createWorkbench({
       return route.fulfill({ json: browserInstance });
     });
     await page.route("**/api/desktop-instances", route => route.fulfill({ json: {
-      supported: true, instances: created ? [browserInstance, second] : [], accounts: [], redirects: {},
+      supported: true, instances: created ? [browserInstance, second, desktop] : [], accounts: [], redirects: {},
     }}));
     await page.route("**/api/desktop-instances/" + id + "/browser*", route => {
       const action = new URL(route.request().url()).pathname.split("/").at(-1);
@@ -37,10 +39,10 @@ const { page, browser, errors, state } = await createWorkbench({
       actions.push(action);
       return route.fulfill({ json: { id: action, running: false } });
     });
-    await page.route("**/api/desktop-instances/" + id + "/vnc-credentials",
-      route => route.fulfill({ json: { native_input: false, display_scale: 1 } }));
-    await page.route("**/api/desktop-instances/" + second.id + "/vnc-credentials",
-      route => route.fulfill({ json: { native_input: false, display_scale: 1 } }));
+    for (const instance of [browserInstance, second, desktop]) {
+      await page.route("**/api/desktop-instances/" + instance.id + "/vnc-credentials",
+        route => route.fulfill({ json: { native_input: false, display_scale: 1 } }));
+    }
     await page.route("**/api/terminals", route => {
       if (route.request().method() !== "POST") return route.fallback();
       const request = route.request().postDataJSON();
@@ -91,17 +93,66 @@ try {
   await accountPage.getByRole("button", { name: "创建并打开浏览器" }).click();
 
   const pane = page.getByRole("region", { name: "#01 研发浏览器" });
-  await pane.getByText("账号出口 · 测试节点").waitFor();
-  await pane.getByRole("button", { name: "查询出口 IP" }).click();
+  const header = pane.locator("header");
+  const screen = pane.locator(".account-desktop-screen");
+  const more = pane.getByRole("button", { name: "浏览器菜单" });
+  const menu = pane.getByRole("menu", { name: "浏览器菜单" });
+  const resume = pane.getByRole("button", { name: "返回 Code 授权页" });
+  const cancel = menu.getByRole("menuitem", { name: "取消授权" });
+  const checkRow = async () => {
+    const bar = await header.boundingBox();
+    assert.ok(bar.height <= 44, "account toolbar stays one row high: " + bar.height);
+    for (const button of await header.getByRole("button").all()) {
+      const box = await button.boundingBox();
+      assert.ok(box.x >= bar.x && box.x + box.width <= bar.x + bar.width &&
+        Math.abs(box.y + box.height / 2 - bar.y - bar.height / 2) <= 1, "all controls stay on the same line inside the pane");
+    }
+  };
+  const lookup = pane.getByRole("button", { name: /查询出口 IP/ });
+  await lookup.getByText("测试节点", { exact: true }).waitFor();
+  await checkRow();
+  await lookup.hover();
+  assert.match(await page.getByRole("tooltip").textContent(), /查询出口 IP/);
+  await lookup.click();
   await pane.getByRole("button", { name: "claude.ai" }).click();
   await pane.getByRole("button", { name: "授权 Code" }).click();
-  await pane.getByRole("button", { name: "取消授权" }).waitFor();
+  await resume.waitFor();
+  for (const width of [1280, 810, 550]) {
+    await page.setViewportSize({ width, height: 850 });
+    await checkRow();
+    const before = await screen.boundingBox();
+    await more.press("ArrowDown");
+    await cancel.waitFor();
+    assert.deepEqual(await screen.boundingBox(), before);
+    assert.equal(await menu.getByRole("menuitem").first().evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press("End");
+    assert.equal(await menu.getByRole("menuitem", { name: "关闭实例" }).evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden" });
+    assert.equal(await more.evaluate(el => el === document.activeElement), true);
+    assert.deepEqual(await screen.boundingBox(), before);
+  }
+  // Keep the account number and all login actions accessible even in a narrow split.
+  const navigation = page.getByRole("navigation", { name: "主导航" });
+  const desktops = navigation.getByRole("button", { name: "Claude Desktop", exact: true });
+  if (await desktops.getAttribute("aria-expanded") === "false") await desktops.click();
+  await navigation.getByRole("button", { name: /^#03/ }).press("Shift+F10");
+  await navigation.getByRole("group", { name: /^#03/ }).getByRole("button", { name: "并排打开" }).click();
+  const other = page.getByRole("region", { name: "#03 并排打开的工作账号" });
+  await other.waitFor();
+  await checkRow();
+  const number = await header.locator("strong svg").boundingBox();
+  assert.ok(number.x + number.width <= (await lookup.boundingBox()).x);
+  await other.getByRole("button", { name: "浏览器菜单" }).click();
+  await other.getByRole("menuitem", { name: "退出分屏" }).click();
+  await other.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1280, height: 850 });
   await pane.getByRole("button", { name: "邮箱验证" }).click();
   await page.getByRole("dialog", { name: "邮箱验证" }).getByText(/邮箱验证码/).waitFor();
   await page.keyboard.press("Escape");
   await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "Claude 账号管理", exact: true }).click();
   await accountPage.getByRole("button", { name: "返回登录窗口" }).click();
-  await pane.getByRole("button", { name: "取消授权" }).waitFor();
+  await resume.waitFor();
   state.terminals.push({ id: "parallel", kind: "claude-login", background_login: true,
     claude_account_id: second.account_id, browser_instance_id: second.id });
   const openMail = page.getByRole("button", { name: "打开浏览器", exact: true });
@@ -123,19 +174,19 @@ try {
   await back.click();
   await help.getByRole("button", { name: "#02 个人浏览器" }).waitFor({ state: "hidden", timeout: 8000 });
   await help.getByRole("button", { name: "#01 研发浏览器" }).click();
-  await pane.getByRole("button", { name: "返回 Code 授权页" }).waitFor();
+  await resume.waitFor();
   assert.equal(actions.at(-1), "code-login", "returning to email verification must not restart OAuth");
-  await pane.getByRole("button", { name: "返回 Code 授权页" }).click();
-  await pane.getByRole("button", { name: "取消授权" }).click();
-  await pane.getByRole("button", { name: "取消授权" }).waitFor({ state: "hidden" });
+  await resume.click();
+  await more.click();
+  await cancel.press("Enter");
+  await resume.waitFor({ state: "hidden" });
   assert.deepEqual(actions, ["browser", "browser-ip", "browser-claude", "code-login", "browser-resume"]);
-  const navigation = page.getByRole("navigation", { name: "主导航" });
   await navigation.getByRole("button", { name: "账号浏览器", exact: true }).click();
   await navigation.getByRole("button", { name: "#01 研发浏览器", exact: true }).click();
   await pane.getByRole("button", { name: "授权 Code" }).waitFor();
   await navigation.getByRole("button", { name: "Claude 账号管理", exact: true }).click();
   await accountPage.getByRole("button", { name: "授权 Code", exact: true }).click();
-  await pane.getByRole("button", { name: "取消授权" }).waitFor();
+  await resume.waitFor();
   state.terminals = [];
   await accountPage.getByRole("button", { name: "添加账号", exact: true }).waitFor();
   assert.equal(actions.at(-1), "code-login");
@@ -143,7 +194,7 @@ try {
   await page.getByRole("button", { name: /^在 .* 新建终端$/ }).first().click();
   await page.getByRole("menuitem", { name: /Claude 终端$/ }).press("Enter");
   await page.getByRole("button", { name: "创建 Claude Code 终端" }).click();
-  await pane.getByRole("button", { name: "返回 Code 授权页" }).click();
+  await resume.click();
   assert.equal(actions.at(-1), "browser-resume");
   state.terminals = [{ ...state.terminals[0], kind: "claude", title: "项目继续", browser_instance_id: "" }];
   await pane.waitFor({ state: "hidden" });

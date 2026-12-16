@@ -158,7 +158,82 @@
 .desktop-create-actions > button {min-height:32px;padding:6px 10px;font-size:.85rem;}
 .desktop-create-actions > .primary {flex:1;}
 
-.account-desktop-pane > .account-browser-header {flex-wrap:wrap;gap:6px 10px;}
-.account-browser-heading {display:grid;gap:3px;min-width:0;}
-.account-browser-heading small {color:var(--muted);font-weight:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.account-browser-actions {display:flex;flex-wrap:wrap;gap:4px;margin-inline-start:auto;}
+.account-desktop-pane:has(> .account-browser-header) { container: account-browser / inline-size; }
+.account-desktop-pane > .account-browser-header {
+  height: var(--workbench-header-height);
+  padding: 0;
+  padding-inline: 12px 8px;
+  gap: 6px;
+  background: var(--toolbar, var(--paper));
+  color: var(--toolbar-ink, var(--ink));
+  font-size: .9286rem;
+}
+.account-browser-header > .account-desktop-title {
+  min-width: 20px;
+  gap: 7px;
+  margin-inline-end: 0;
+  font-weight: 560;
+}
+.account-browser-header :is(.account-browser-route, .account-browser-mail, .account-browser-code) {
+  min-width: 30px;
+  height: 28px;
+  min-height: 28px;
+  gap: 6px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  font-size: .8571rem;
+}
+.account-browser-header :is(.account-browser-route, .account-browser-mail) {
+  color: inherit;
+  background: transparent;
+}
+.account-desktop-pane > .account-browser-header > .account-browser-route {
+  flex: 0 1 auto;
+  max-width: 32%;
+  margin-inline-end: auto;
+  color: var(--muted);
+}
+.account-browser-header .account-browser-route[data-blocked="true"] {
+  color: var(--warning);
+  opacity: 1;
+}
+.account-browser-header .heading-actions { max-width: 62%; }
+.account-browser-header button svg { flex: none; }
+.account-browser-header button > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.account-browser-header .account-browser-code { margin-inline: 4px; }
+.account-browser-header .browser-more-menu {
+  inset-inline: auto 40px;
+  width: min(220px, calc(100% - 48px));
+  color: var(--ink);
+}
+.account-browser-header .browser-menu-item {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+@container account-browser (max-width: 660px) {
+  .account-browser-header .account-browser-mail { width: 30px; padding: 0; }
+  .account-browser-header .account-browser-mail > span { display: none; }
+}
+@container account-browser (max-width: 520px) {
+  .account-browser-header .account-browser-route { width: 30px; padding: 0; }
+  .account-browser-header .account-browser-route > span { display: none; }
+}
+@container account-browser (max-width: 380px) {
+  .account-browser-header .heading-actions { max-width: none; }
+  .account-browser-header .account-browser-code { width: 30px; padding: 0; margin: 0; }
+  .account-browser-header .account-browser-code > span { display: none; }
+}
+@container account-browser (max-width: 225px) {
+  .account-desktop-pane > .account-browser-header { padding-inline: 2px; gap: 0; }
+  .account-browser-header .account-desktop-label { display: none; }
+  .account-browser-header .heading-actions { gap: 0; }
+  .account-browser-header > .desktop-toolbar-toggle,
+  .account-browser-header button:not(.browser-menu-item) { width: min(26px, 15cqi); min-width: 0; margin: 0; }
+  .account-browser-header .browser-more-menu { inset-inline: 4px; width: auto; }
+}

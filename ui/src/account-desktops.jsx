@@ -5,8 +5,15 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Monitor,
+  CircleAlert,
+  CircleX,
   Columns2,
+  CornerUpLeft,
+  Globe2,
+  LogIn,
+  Maximize2,
+  Monitor,
+  Network,
   Pencil,
   Power,
   Plus,
@@ -15,6 +22,8 @@ import {
   X,
 } from "lucide-react";
 import RFB from "../.generated/novnc/core/rfb.js";
+import { BrowserMenu } from "./browser-menu";
+import claudeLogo from "./claude-logo.svg";
 import { LoginReturn } from "./login-return";
 import { InlineSelect } from "./inline-select";
 import { api, native, nativeAvailable } from "./api";
@@ -80,6 +89,57 @@ function DesktopRowAction({ label, icon: Icon, disabled, className = "", onClick
       <Icon size={14} />
     </button>
   );
+}
+
+function AccountBrowserTools({ account, route, blocked, run, authorizing, enrolling, act,
+  onAuthorize, onCancel, onExitSplit, busy, close }) {
+  const tr = useTranslation();
+  const lookup = blocked ? tr("已绑定节点不可用") : tr("查询出口 IP");
+  const routeHint = [tr("账号出口"), route, blocked ? lookup : lookup + " (IP.SB)"].filter(Boolean).join(" · ");
+  const action = authorizing ? tr("返回 Code 授权页") : tr("授权 Code");
+  const ActionIcon = authorizing ? CornerUpLeft : LogIn;
+  const RouteIcon = blocked ? CircleAlert : Network;
+  const claude = <img src={claudeLogo} width="16" height="16" alt="" />;
+  return <>
+    <button type="button" className="account-browser-route" data-blocked={blocked} aria-label={routeHint}
+      title={routeHint} disabled={run || blocked} onClick={() => act("browser-ip")}>
+      <RouteIcon size={14} /><span aria-hidden="true">{blocked ? lookup : route}</span>
+    </button>
+    <div className="heading-actions">
+      {authorizing ? <LoginReturn compact /> :
+        <button className="icon-button" aria-label="claude.ai" disabled={run || blocked}
+          onClick={() => act("browser-claude")}>{claude}</button>}
+      {(authorizing || !account.account_bound) && <button type="button" className="primary account-browser-code"
+        aria-label={action} disabled={run || blocked || (!authorizing && enrolling)}
+        onClick={authorizing ? () => act("browser-resume") : onAuthorize}>
+        <ActionIcon size={15} /><span aria-hidden="true">{action}</span>
+      </button>}
+      <BrowserMenu id={`account-browser-menu-${account.id}`}>
+        <div className="browser-more-actions">
+          <button className="browser-menu-item" role="menuitem" disabled={run} onClick={() => act("browser")}>
+            <Globe2 size={16} />{tr("打开账号浏览器")}
+          </button>
+          {authorizing && <button className="browser-menu-item" role="menuitem" disabled={run || blocked}
+            onClick={() => act("browser-claude")}>{claude}claude.ai</button>}
+          {account.browser_only && !authorizing && <button className="browser-menu-item" role="menuitem"
+            disabled={run || blocked || enrolling} onClick={() => act("start")}>
+            <Monitor size={16} />{tr("打开 Desktop")}
+          </button>}
+          {onCancel && <button className="browser-menu-item" role="menuitem" disabled={run} onClick={onCancel}>
+            <CircleX size={16} />{tr("取消授权")}
+          </button>}
+          {onExitSplit && <button className="browser-menu-item" role="menuitem" disabled={busy} onClick={onExitSplit}>
+            <Maximize2 size={16} />{tr("退出分屏")}
+          </button>}
+        </div>
+        <div className="browser-settings-menu-row">
+          <button className="browser-menu-item" role="menuitem" disabled={busy} onClick={close}>
+            <Power size={16} />{tr("关闭实例")}
+          </button>
+        </div>
+      </BrowserMenu>
+    </div>
+  </>;
 }
 
 function DesktopCreateForm({ catalog, accountID, onAccountChange, disabled, pending, onSubmit, onCancel, flat = false }) {
@@ -640,7 +700,7 @@ export function DesktopPane({
   claudeDesktop = false,
   path: instancePath = entry(account.id),
   heading,
-  headerActions,
+  browserTools,
   showHeader = true,
   toolbarCollapsible = false,
   inputLabel = "Claude Desktop 输入",
@@ -927,12 +987,12 @@ export function DesktopPane({
       onFocusCapture={onFocus}
     >
       {showHeader && !collapsed && (
-        <header className={[headerActions && "account-browser-header", canCollapse && "desktop-toolbar-collapsible"].filter(Boolean).join(" ") || undefined}>
+        <header className={[browserTools && "chrome account-browser-header", canCollapse && "desktop-toolbar-collapsible"].filter(Boolean).join(" ") || undefined}>
           <strong className="account-desktop-title" title={title(account)}>
             {heading ?? <DesktopAccountLabel account={account} />}
           </strong>
-          {headerActions}
-          {onExitSplit && (
+          {browserTools && <AccountBrowserTools {...browserTools} account={account} onExitSplit={onExitSplit} busy={busy} close={close} />}
+          {!browserTools && onExitSplit && (
             <DesktopRowAction
               label={tr("退出分屏")}
               icon={X}
@@ -940,9 +1000,7 @@ export function DesktopPane({
               onClick={onExitSplit}
             />
           )}
-          <button disabled={busy} onClick={close}>
-            {tr(closeLabel)}
-          </button>
+          {!browserTools && <button disabled={busy} onClick={close}>{tr(closeLabel)}</button>}
           {canCollapse && (
             <button
               type="button"
@@ -1165,32 +1223,21 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
             );
           }
           const node = a.proxy_node_id && proxySources.flatMap(source => source.nodes).find(item => item.id === a.proxy_node_id);
-          const route = a.proxy_node_id ? node?.name || tr("已绑定节点不可用") : tr("跟随环境出口");
+          const route = a.proxy_node_id ? node?.name : tr("跟随环境出口");
           const blocked = Boolean(a.proxy_node_id && (!node || node.blocked_reason || node.relay_required));
           const run = Boolean(model.pending) || !ready || desktopUpdating;
-          const authorizing = (enrollmentID && enrollmentAccountID === a.account_id) || loginBrowsers.includes(a.id);
+          const enrollingHere = enrollmentID && enrollmentAccountID === a.account_id;
+          const authorizing = enrollingHere || loginBrowsers.includes(a.id);
           return <DesktopPane
             key={a.id}
             account={a}
-            heading={a.browser_profile && <span className="account-browser-heading">
-              <DesktopAccountLabel account={a} />
-              <small title={route}>{tr("账号出口")} · {route}{node?.blocked_reason || node?.relay_required ? " · " + tr("已绑定节点不可用") : ""}</small>
-            </span> || undefined}
-            headerActions={a.browser_profile && <span className="account-browser-actions">
-              <button disabled={run} onClick={() => model.act(a, "browser")}
-                title={tr("打开账号浏览器")}>{tr("浏览器")}</button>
-              <button disabled={run || blocked} onClick={() => model.act(a, "browser-ip")}
-                title="IP.SB">{tr("查询出口 IP")}</button>
-              <button disabled={run || blocked} onClick={() => model.act(a, "browser-claude")}>claude.ai</button>
-              {!a.account_bound && <button disabled={run || blocked || Boolean(enrollmentID) || authorizing}
-                onClick={() => authorizeAccount(a.account_id, undefined, true).catch(error => onStatus(error.message))}>{tr("授权 Code")}</button>}
-              {a.browser_only && <button disabled={run || blocked || Boolean(enrollmentID) || authorizing}
-                onClick={() => model.act(a, "start")}>{tr("打开 Desktop")}</button>}
-              {authorizing && <LoginReturn />}
-              {authorizing && <button disabled={run || blocked}
-                onClick={() => model.act(a, "browser-resume")}>{tr("返回 Code 授权页")}</button>}
-              {enrollmentID && enrollmentAccountID === a.account_id && <button disabled={run} onClick={() => cancelLogin().catch(error => onStatus(error.message))}>{tr("取消授权")}</button>}
-            </span> || undefined}
+            browserTools={a.browser_profile && {
+              route, blocked, run, authorizing, enrolling: Boolean(enrollmentID),
+              act: action => model.act(a, action),
+              onAuthorize: () => authorizeAccount(a.account_id, undefined, true).catch(error => onStatus(error.message)),
+              onCancel: enrollingHere
+                ? () => cancelLogin().catch(error => onStatus(error.message)) : undefined,
+            }}
             toolbarCollapsible={a.number > 0}
             claudeDesktop={!a.browser_only}
             ready={ready && !(desktopUpdating && !a.browser_only)}
