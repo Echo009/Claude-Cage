@@ -106,6 +106,13 @@ type memoryReleaseRequest struct {
 // ErrMemoryReleasePending means the last request has not finished publishing.
 var ErrMemoryReleasePending = errors.New("memory release already pending")
 
+// MemoryReleasePending reports whether a release still holds its reservation.
+// Only the hostagent removes the file, including after publishing a result.
+func MemoryReleasePending(instanceDir string) bool {
+	_, err := os.Lstat(filepath.Join(instanceDir, memoryReleaseRequestFile))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
 // RequestMemoryRelease asks the running hostagent for one manual reclaim pass.
 func RequestMemoryRelease(instanceDir string, now time.Time) (string, error) {
 	var raw [8]byte
@@ -367,6 +374,9 @@ func (r *reclaimPulse) finish(now time.Time, result string) {
 	}
 	if r.last.Steps > 0 && !r.last.RestorePending {
 		r.restore, r.last.RestorePending = true, true
+		// A driver may reject every restore. Bound that wait separately
+		// from the guest's acknowledgement after a successful submission.
+		r.restoreBy = now.Add(pulseRestoreTimeout)
 	}
 	if result == reclaimRestoring {
 		r.last.Result = result
@@ -430,6 +440,9 @@ func (r *reclaimPulse) target(dir string, p *memoryPolicy, status ResourceStatus
 		r.finish(now, interrupted)
 	}
 	if r.restore {
+		if r.last.RestorePending && !now.Before(r.restoreBy) {
+			r.restoreTimedOut(now)
+		}
 		return r.maximum
 	}
 	if r.last.RestorePending {

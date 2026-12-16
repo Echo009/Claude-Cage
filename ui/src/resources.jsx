@@ -31,10 +31,8 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
   const { mode, manual, ready, canRelease, feedback, settled, unverified: replaced, conflictResolved } =
     reclaimView({ data, running, busy, fresh, pending, conflict, unverified }, tr);
   useEffect(() => {
-    if (settled) {
-      setPending(null);
-      setError("");
-    }
+    // A release can finish after a later, unrelated mode save failed.
+    if (settled) setPending(null);
   }, [settled]);
   useEffect(() => setUnverified(replaced), [replaced]);
   useEffect(() => {
@@ -96,8 +94,9 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
       {ready && " " + tr("切换模式会立即保存，无需重启。")}
     </p>
     {manual && <button type="button" className="text-button" disabled={!canRelease} onClick={() => submit({ release: true, request_id: newReleaseID() })}>{tr("一键释放内存")}</button>}
-    {error ? <p role="alert" className="error-message"><SafetyMessage message={error} /></p>
-      : !sending?.release && feedback && <p role="status" className="field-help">{feedback}</p>}
+    {error && <p role="alert" className="error-message"><SafetyMessage message={error} /></p>}
+    {!sending?.release && feedback && (!error || observation?.memory_reclaim?.restore_pending) &&
+      <p role="status" className="field-help">{feedback}</p>}
   </div>;
 }
 
@@ -167,7 +166,8 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
   };
   const observation = data?.observation;
   const guest = observation?.guest;
-  const fresh = windowVisible && !readError && !observation?.error && observationIsFresh(data);
+  const currentSample = windowVisible && !readError && observationIsFresh(data);
+  const fresh = currentSample && !observation?.error;
   const resourceError = error || readError || data?.resource_error;
   const resourcesVerified = data?.resources_verified === true && !resourceError;
   const busy = starting || status.job?.running || savingReclaim;
@@ -254,7 +254,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
     {(resourceError || observation?.error) && <p role="alert" className="error-message"><SafetyMessage message={resourceError || observation.error} /></p>}
     {data?.running && <details className="resource-observation-note"><summary>{tr("资源统计说明")}</summary><p className="field-help">{tr("内存用量不含可回收缓存；这些数值反映环境内部状态，主机系统监视器还会统计虚拟化开销。")}</p></details>}
     {data?.memory_reclaim_mode && <MemoryReclaimSettings
-      data={data} running={data.running && status.vm_running} busy={busy} fresh={fresh}
+      data={data} running={data.running && status.vm_running} busy={busy} fresh={currentSample}
       onSaving={setSavingReclaim} onMode={mode => setData(current => ({ ...current, memory_reclaim_mode: mode }))} />}
   </section>;
 }

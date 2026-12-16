@@ -48,6 +48,7 @@ func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goo
 	}
 	if !s.op.TryLock() {
 		if in.Release != nil {
+			s.reclaimLockContended.Store(true)
 			w.Header().Set("X-Cage-Recovery", reclaimOperationBusy)
 		}
 		http.Error(w, "另一个操作仍在进行，请稍候", http.StatusConflict)
@@ -102,7 +103,6 @@ func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goo
 		id, err = cage.RequestMemoryReleaseWithID(dir, now, raw)
 	}
 	if errors.Is(err, cage.ErrMemoryReleasePending) {
-		// This one only once the agent publishes the pending request.
 		w.Header().Set("X-Cage-Recovery", reclaimRequestPending)
 		http.Error(w, "已有内存回收请求等待处理。", http.StatusConflict)
 		return
@@ -129,6 +129,22 @@ const (
 	reclaimWaitSample     = "memory-reclaim-sample"
 	reclaimRequestPending = "memory-reclaim-pending"
 )
+
+// A successful resource read says nothing about the operation lock. Only
+// probe after a refused click so routine polling doesn't compete for s.op.
+func (s *Server) reclaimBlocker(dir string) string {
+	if s.reclaimLockContended.Load() {
+		if !s.op.TryLock() {
+			return reclaimOperationBusy
+		}
+		s.reclaimLockContended.Store(false)
+		s.op.Unlock()
+	}
+	if cage.MemoryReleasePending(dir) {
+		return reclaimRequestPending
+	}
+	return ""
+}
 
 // runningAgentSample reports whether the hostagent recorded for the running
 // instance wrote status. It records the instance and samples resources in

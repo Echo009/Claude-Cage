@@ -97,6 +97,7 @@ type Server struct {
 	browserTabOpenUntil                              time.Time
 	guestLink                                        guestLink
 	op                                               sync.Mutex
+	reclaimLockContended                             atomic.Bool
 	profile, configPath, exe, origin, token, session string
 	mu                                               sync.Mutex
 	preferences                                      Preferences

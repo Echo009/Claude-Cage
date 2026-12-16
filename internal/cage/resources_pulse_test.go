@@ -196,6 +196,7 @@ type fakeVZ struct {
 	sets                      []uint64
 	probe                     chan struct{}
 	onSet                     func()
+	editProbe                 func(string) string
 }
 
 func (g *fakeVZ) read(context.Context, string) ([]byte, error) {
@@ -206,8 +207,12 @@ func (g *fakeVZ) read(context.Context, string) ([]byte, error) {
 	if !g.lag {
 		g.balloon = g.maximum - g.target
 	}
-	return []byte(fmt.Sprintf("MemTotal: %d\nMemAvailable: %d\nSwapTotal: 0\nSwapFree: 0\noom_kill %d\nballoon_inflate %d\nballoon_deflate 0\npage_size 4096\nmemory_psi some avg10=%d\nboot %08d-1234-1234-1234-123456789012\n",
-		g.bootTotal>>10, g.sample().Available>>10, g.kills, g.balloon/4096, g.stall, g.boot)), nil
+	data := fmt.Sprintf("MemTotal: %d\nMemAvailable: %d\nSwapTotal: 0\nSwapFree: 0\noom_kill %d\nballoon_inflate %d\nballoon_deflate 0\npage_size 4096\nmemory_psi some avg10=%d\nboot %08d-1234-1234-1234-123456789012\n",
+		g.bootTotal>>10, g.sample().Available>>10, g.kills, g.balloon/4096, g.stall, g.boot)
+	if g.editProbe != nil {
+		data = g.editProbe(data)
+	}
+	return []byte(data), nil
 }
 
 func (g *fakeVZ) set(_ context.Context, value uint64) error {
@@ -315,6 +320,47 @@ func TestStandardModeKeepsTheReleasedPolicy(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPulseRequiresCompleteMeasurements(t *testing.T) {
+	for _, field := range []string{"memory_psi some avg10=0", "avg10=0", "balloon_inflate 0", "balloon_deflate 0", "page_size 4096"} {
+		t.Run(field, func(t *testing.T) {
+			runReclaimManager(t, MemoryReclaimManual, func(t *testing.T, g *fakeVZ) {
+				g.advance(t, resourceSampleInterval)
+				id := g.request(t)
+				g.editProbe = func(data string) string { return strings.Replace(data, field, "unavailable", 1) }
+				s := g.advance(t, resourceSampleInterval)
+				if s.Error == "" || s.Reclaim.Request != id || s.Reclaim.Result != reclaimProbeFailed || len(g.sets) != 0 {
+					t.Fatalf("incomplete manual probe: %+v, targets %v", s.Reclaim, g.sets)
+				}
+				g.mode, g.warning = MemoryReclaimSmart, true
+				if s = g.advance(t, time.Minute); s.Error == "" || len(g.sets) != 0 {
+					t.Fatalf("incomplete smart probe: %+v, targets %v", s.Reclaim, g.sets)
+				}
+				g.mode = MemoryReclaimStandard
+				if s = g.advance(t, resourceSampleInterval); s.Error != "" || s.Guest == nil {
+					t.Fatalf("standard mode rejected legacy probe: %+v", s)
+				}
+			})
+		})
+	}
+}
+
+func TestPulseMissingCounterCannotConfirmRecovery(t *testing.T) {
+	runReclaimManager(t, MemoryReclaimManual, func(t *testing.T, g *fakeVZ) {
+		g.advance(t, resourceSampleInterval)
+		g.request(t)
+		g.advance(t, resourceSampleInterval)
+		g.editProbe = func(data string) string { return strings.Replace(data, "balloon_deflate 0", "", 1) }
+		s := g.advance(t, 2*resourceSampleInterval)
+		if s.Error == "" || s.Reclaim.Result != reclaimProbeFailed || !s.Reclaim.RestorePending || g.target != g.maximum {
+			t.Fatalf("missing counter authorized recovery: %+v, targets %v", s.Reclaim, g.sets)
+		}
+		g.editProbe = nil
+		if got := g.advance(t, resourceSampleInterval).Reclaim; got.RestorePending || got.Active {
+			t.Fatalf("valid confirmation ignored: %+v", got)
+		}
+	})
 }
 
 func TestSmartModeStopsAndRestoresTheBudget(t *testing.T) {
@@ -628,6 +674,46 @@ func TestRejectedRestoreKeepsTheRestoringPass(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestRejectedRestoreTimesOutAndKeepsRetrying(t *testing.T) {
+	logged := reclaimEvents(t)
+	runReclaimManager(t, MemoryReclaimManual, func(t *testing.T, g *fakeVZ) {
+		g.advance(t, resourceSampleInterval)
+		id := g.request(t)
+		g.rejectRestore = 100
+		for i := 0; g.rejectRestore == 100; i++ {
+			if i > 20 {
+				t.Fatal("restore not attempted", g.sets)
+			}
+			g.advance(t, resourceSampleInterval)
+		}
+		if got := g.advance(t, pulseRestoreTimeout-resourceSampleInterval).Reclaim; got.Result != reclaimRestoring {
+			t.Fatalf("timed out early: %+v", got)
+		}
+		s := g.advance(t, resourceSampleInterval)
+		if got := s.Reclaim; s.Error == "" || got.Result != reclaimRestoreTimeout || got.Active || !got.RestorePending || got.Request != id {
+			t.Fatalf("continuous rejection not reported: %+v", got)
+		}
+		n := len(g.sets)
+		g.advance(t, time.Minute)
+		if len(g.sets) <= n || logged("result="+reclaimRestoreTimeout) != 1 {
+			t.Fatalf("incorrect retry or timeout count: %v", g.sets)
+		}
+		for _, target := range g.sets[s.Reclaim.Steps:] {
+			if target != g.maximum {
+				t.Fatalf("lowered during restoration: %v", g.sets)
+			}
+		}
+		if _, err := RequestMemoryRelease(g.dir, time.Now()); !errors.Is(err, ErrMemoryReleasePending) {
+			t.Fatal("second request during recovery:", err)
+		}
+		g.rejectRestore = 0
+		if got := g.advance(t, 2*resourceSampleInterval).Reclaim; got.RestorePending || got.Result != reclaimRestoreTimeout || g.target != g.maximum {
+			t.Fatalf("late recovery lost timeout: %+v", got)
+		}
+		g.request(t)
+	})
 }
 
 func TestManualReleaseRetainedDuringStatusWriteFailure(t *testing.T) {

@@ -72,6 +72,7 @@ type ResourceSample struct {
 	DiskAvail         uint64  `json:"disk_avail_bytes,omitempty"`
 	Boot              string  `json:"boot_id"`
 	cpuTotal, cpuIdle uint64
+	reclaimIncomplete bool // Missing measurements must not count as zero for VZ reclaim.
 }
 
 func psiAverage(fields []string, name string) (float64, bool) {
@@ -105,6 +106,7 @@ func parseResources(data []byte) (ResourceSample, error) {
 			if err != nil || n > 1<<40 {
 				return s, errors.New("invalid balloon observation")
 			}
+			seen[key] = true
 			if key == "balloon_inflate" {
 				inflated = n
 			}
@@ -131,15 +133,12 @@ func parseResources(data []byte) (ResourceSample, error) {
 			case "oom_kill":
 				s.OOMKills = n
 			}
-		case "some":
+		case "some", "memory_psi":
 			if avg, ok := psiAverage(f[1:], "avg10"); ok {
 				s.Stall = avg
+				seen["memory_psi"] = true
 			}
-		case "memory_psi":
-			if avg, ok := psiAverage(f[1:], "avg10"); ok {
-				s.Stall = avg
-			}
-			if avg, ok := psiAverage(f[1:], "avg300"); ok {
+			if avg, ok := psiAverage(f[1:], "avg300"); key == "memory_psi" && ok {
 				s.MemoryStall300 = avg
 			}
 		case "io_psi":
@@ -177,8 +176,10 @@ func parseResources(data []byte) (ResourceSample, error) {
 	if !seen["MemAvailable"] || !seen["oom_kill"] || s.Total < 256<<20 || s.Available > s.Total || s.SwapFree > s.SwapTotal || len(s.Boot) != 36 || math.IsNaN(s.Stall) || s.Stall < 0 || s.Stall > 100 {
 		return s, errors.New("incomplete guest resource observation")
 	}
+	validPageSize := pageSize >= 4096 && pageSize <= 65536 && pageSize&(pageSize-1) == 0
+	s.reclaimIncomplete = !seen["memory_psi"] || !seen["balloon_inflate"] || !seen["balloon_deflate"] || !validPageSize
 	if inflated != 0 || deflated != 0 {
-		if inflated < deflated || pageSize < 4096 || pageSize > 65536 || pageSize&(pageSize-1) != 0 {
+		if inflated < deflated || !validPageSize {
 			return s, errors.New("invalid balloon counters")
 		}
 		s.Balloon = (inflated - deflated) * pageSize
@@ -332,9 +333,18 @@ func startResourceManager(parent context.Context, dir string, maximum uint64, cp
 			probeCtx, finishProbe := context.WithTimeout(ctx, 3*time.Second)
 			data, err := read(probeCtx, resourceProbe)
 			finishProbe()
+			mode := MemoryReclaimStandard
+			if hooks.mode != nil {
+				mode = hooks.mode()
+			}
 			var sample ResourceSample
 			if err == nil {
 				sample, err = parseResources(data)
+				// Legacy probes are sufficient for the standard policy, but cannot
+				// authorize a pulse or confirm recovery after a mode change.
+				if err == nil && sample.reclaimIncomplete && (mode != MemoryReclaimStandard || r.last.Active || r.last.RestorePending) {
+					err = errors.New("missing memory pressure or balloon measurement")
+				}
 				if err == nil && sample.Total > maximum {
 					err = errors.New("guest memory exceeds VM capacity")
 				}
@@ -402,7 +412,7 @@ func startResourceManager(parent context.Context, dir string, maximum uint64, cp
 				return
 			}
 			if hooks.mode != nil {
-				target = r.target(dir, &p, status, hooks.mode(), interrupted)
+				target = r.target(dir, &p, status, mode, interrupted)
 				status.Reclaim = &r.last
 			}
 			if target != p.target || r.restore {

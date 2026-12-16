@@ -113,6 +113,10 @@ func TestMemoryReclaimResponsesForInterface(t *testing.T) {
 	earlier := "5f0c2d7e9a1b3c4d"
 	number(earlier)
 	publish(agent, cage.MemoryReclaimStatus{Trigger: "manual", Request: earlier, Result: "complete", Steps: 1})
+	s.op.Lock()
+	record("operation_rejected", http.StatusConflict)
+	record("operation_still_busy", 0)
+	s.op.Unlock()
 	first := record("idle", http.StatusOK)
 	record("pending_elsewhere", http.StatusConflict)
 	publish(agent, cage.MemoryReclaimStatus{Active: true, RestorePending: true, Trigger: "manual", Request: first, Result: "restoring", Steps: 2})
@@ -120,8 +124,10 @@ func TestMemoryReclaimResponsesForInterface(t *testing.T) {
 	published()
 	publish(agent, cage.MemoryReclaimStatus{Trigger: "manual", Request: first, Result: "complete", Steps: 2})
 	second := record("complete", http.StatusOK)
-	published()
 	publish(agent, cage.MemoryReclaimStatus{Trigger: "manual", Request: second, Result: "complete", Steps: 1})
+	// The result can be visible just before the reservation disappears.
+	record("published_still_reserved", http.StatusConflict)
+	published()
 	record("newer_request_complete", 0)
 	// The running record names the current agent; this sample is older.
 	publish(agent+1, cage.MemoryReclaimStatus{Trigger: "manual", Request: second, Result: "complete", Steps: 1})
@@ -174,7 +180,7 @@ func reclaimResources(t *testing.T, s *Server, agent int, ids map[string]string)
 		t.Fatalf("resources returned %d: %s", w.Code, body)
 	}
 	view := map[string]any{}
-	for _, key := range []string{"running", "memory_reclaim_mode", "memory_reclaim_restart_required", "memory_reclaim_sample_current"} {
+	for _, key := range []string{"running", "memory_reclaim_mode", "memory_reclaim_restart_required", "memory_reclaim_sample_current", "memory_reclaim_blocker"} {
 		if value, ok := full[key]; ok {
 			view[key] = value
 		}

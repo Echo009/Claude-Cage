@@ -57,17 +57,24 @@ export function pendingRelease(reply, requestID, sentAt, now) {
   };
 }
 
-// A release refused with 409, and what makes the refusal outdated. The
-// handler names its reason in X-Cage-Recovery; the translated text is never
-// compared. Waiting for a new sample ends with the next sample of the running
-// agent, even one in the same state. A busy operation is transient, while
-// another window's pending request needs a change in reclaim state.
+// Match the refusal against a subsequent resource read, never translated
+// text. A lock or reservation can disappear without a new guest sample.
 export function refusedRelease(recovery, observation, now) {
-  return {
-    key: reclaimStateKey(observation),
-    sample: recovery === "memory-reclaim-sample" ? observation?.observed_at ?? null : undefined,
-    busyAt: recovery === "memory-reclaim-busy" ? now : undefined,
-  };
+  return { recovery, at: now, key: reclaimStateKey(observation), sample: observation?.observed_at };
+}
+
+function refusalEnded(conflict, data, busy) {
+  if (!(data.readStartedAt > conflict.at)) return false;
+  const { observation, memory_reclaim_blocker: blocker } = data;
+  if (conflict.recovery === "memory-reclaim-busy") {
+    return !busy && blocker !== "memory-reclaim-busy";
+  }
+  if (conflict.recovery === "memory-reclaim-pending" && blocker !== undefined) {
+    const sample = observation.memory_reclaim;
+    return blocker !== "memory-reclaim-pending" || sample.active || sample.restore_pending;
+  }
+  return reclaimStateKey(observation) !== conflict.key ||
+    (conflict.recovery === "memory-reclaim-sample" && observation.observed_at !== conflict.sample);
 }
 
 // Everything the panel derives from one read of the resources endpoint.
@@ -80,8 +87,12 @@ export function reclaimView({ data, running, busy, fresh, pending, conflict, unv
   const sample = observation?.memory_reclaim;
   // Only a fresh sample from the agent of the running instance can speak
   // for its reclaim state.
-  const ready = Boolean(running && !data.memory_reclaim_restart_required && data.memory_reclaim_sample_current === true &&
+  const current = Boolean(running && !data.memory_reclaim_restart_required && data.memory_reclaim_sample_current === true &&
     fresh && observation?.guest && sample?.mode === mode);
+  // A failed target write can still report an ongoing recovery and timeout.
+  const ready = current && !observation.error;
+  const progressing = current && (sample.active || sample.restore_pending);
+  const blocker = manual && data.memory_reclaim_blocker;
   // After POST the panel redraws with the cached read. Only a read started
   // after the click can answer or supersede this window's request.
   const latest = ready && (!pending || data.readStartedAt > pending.sentAt) ? sample.request : undefined;
@@ -93,21 +104,22 @@ export function reclaimView({ data, running, busy, fresh, pending, conflict, unv
   // 30s request lifetime plus one poll can justify a retry.
   const expired = Boolean(pending && ready && !observed && !superseded && data.readStartedAt >= pending.deadline);
   const replaced = manual && latest && (superseded || latest === unverified) ? latest : null;
-  const canRelease = Boolean(manual && ready && sample.active === false && !sample.restore_pending && !busy &&
+  const conflictResolved = Boolean(conflict && (!running || !manual ||
+    ((ready || progressing) && refusalEnded(conflict, data, busy))));
+  const canRelease = Boolean(manual && ready && sample.active === false && !sample.restore_pending && !busy && !blocker &&
+    (!conflict || conflictResolved) &&
     (!pending || expired || superseded));
-  const conflictResolved = Boolean(conflict && (!running || !manual || (ready && (
-    reclaimStateKey(observation) !== conflict.key ||
-    (conflict.sample !== undefined && observation.observed_at !== conflict.sample) ||
-    (conflict.busyAt !== undefined && !busy && data.readStartedAt > conflict.busyAt)
-  ))));
   let feedback = "";
   if (manual && !running) feedback = tr("环境未运行");
   else if (data.memory_reclaim_restart_required) feedback = tr("请重启环境以应用内存回收模式。");
-  else if (expired) feedback = tr("回收未完成，请稍后重试。");
+  // Agent progress takes precedence over this window's unconfirmed click.
+  // It does not acknowledge the click unless the IDs also match.
+  else if (progressing) feedback = reclaimFeedback(sample, tr);
+  else if (expired) feedback = pending.previous === undefined ? tr("暂时无法确认") : tr("回收未完成，请稍后重试。");
   else if (pending && !observed && !superseded) feedback = tr("已请求回收，等待采样。");
   else if (running && !ready) feedback = tr("等待采样");
-  // The agent's actual progress comes first, whoever requested it.
-  else if (ready && (sample.active || sample.restore_pending)) feedback = reclaimFeedback(sample, tr);
+  else if (blocker === "memory-reclaim-busy") feedback = tr("另一个操作仍在进行，请稍候");
+  else if (blocker === "memory-reclaim-pending") feedback = tr("已有内存回收请求等待处理。");
   else if (replaced) feedback = tr("已有较新的回收请求，无法核实此前请求的结果。");
   else if (ready && showsReclaimFeedback(mode, sample)) feedback = reclaimFeedback(sample, tr);
   return {
