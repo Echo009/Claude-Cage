@@ -11,12 +11,13 @@ const resources = {
   automatic: true, memory_gib: 12, cpus: 5, disk_gib: 24, max_memory_gib: 12, max_cpus: 5,
   recommended_memory_bytes: 12 * 2 ** 30, recommended_cpus: 5,
   configured_memory_bytes: 12 * 2 ** 30, configured_cpus: 5,
-  running: true, memory_reclaim_mode: "standard", restart_required: true,
+  running: true, memory_reclaim_mode: "standard", restart_required: true, memory_reclaim_sample_current: true,
 };
 let sample = { mode: "standard", active: false };
 let serverOffset = 0;
 let failRead = false;
 let reject = false;
+let pendingElsewhere = false;
 let immediateResult;
 let holdRead;
 let releaseID = 0;
@@ -62,6 +63,8 @@ const { browser, page, errors } = await createWorkbench({
         resources.memory_reclaim_mode = body.mode;
         return route.fulfill({ json: { ok: true, mode: body.mode } });
       }
+      // Another window's request still holds the reservation.
+      if (pendingElsewhere) return route.fulfill({ status: 409, contentType: "text/plain; charset=utf-8", body: "已有内存回收请求等待处理。\n" });
       const request = String(++releaseID).padStart(16, "0");
       if (immediateResult) sample = { mode: "manual", active: false, trigger: "manual", request, result: immediateResult };
       return route.fulfill({ json: { ok: true, request } });
@@ -185,6 +188,44 @@ try {
   assert.equal(await release.isDisabled(), true, "a late matching result still wins while restoration is pending");
   sample = { ...sample, restore_pending: false };
   await panel.locator("button:enabled").and(release).waitFor();
+
+  // After a quick restart the previous agent's sample is still fresh, but
+  // only the running agent's sample can enable a release.
+  resources.memory_reclaim_sample_current = false;
+  await panel.getByRole("status").filter({ hasText: /^等待采样$/ }).waitFor();
+  assert.equal(await release.isDisabled(), true, "the replaced agent's sample cannot authorize a release");
+  resources.memory_reclaim_sample_current = true;
+  await panel.locator("button:enabled").and(release).waitFor();
+
+  // Request 6 completes while hidden, then another window's request replaces
+  // it. The agent keeps only the latest result: unverifiable, not failed.
+  await release.click();
+  await feedback("已请求回收，等待采样。");
+  assert.equal(releaseID, 6);
+  await visible(false);
+  await page.clock.fastForward(36000);
+  sample = { mode: "manual", active: false, trigger: "manual", request: "00000000000000aa", result: "complete", steps: 1 };
+  await visible(true);
+  await feedback("已有较新的回收请求，无法核实此前请求的结果。");
+  assert.equal(await panel.getByText("回收未完成，请稍后重试。").count(), 0, "a replaced result is not a failure");
+  await panel.locator("button:enabled").and(release).waitFor();
+
+  // A second window is refused while another request is pending. Once the
+  // agent reports that request, the refusal is outdated.
+  pendingElsewhere = true;
+  await release.click();
+  const refused = panel.getByRole("alert").filter({ hasText: "已有内存回收请求等待处理。" });
+  await refused.waitFor();
+  sample = { ...sample, active: true, request: "00000000000000bb", result: "restoring", restore_pending: true, steps: 2 };
+  await feedback("已达到回收目标，正在恢复环境内存上限…");
+  assert.equal(await refused.count(), 0, "the outdated conflict no longer covers the agent's progress");
+  assert.equal(await release.isDisabled(), true);
+  sample = { ...sample, active: false, result: "complete", restore_pending: false };
+  await feedback("本次回收已完成。");
+  await panel.locator("button:enabled").and(release).waitFor();
+  assert.equal(await refused.count(), 0);
+  pendingElsewhere = false;
+
   // A smart pass interrupted by the switch to manual still holds the release
   // until the guest confirms the full budget, and the page says why.
   sample = { mode: "manual", active: false, trigger: "host_warning", result: "mode_changed", restore_pending: true, steps: 2 };
@@ -196,6 +237,18 @@ try {
   sample = { ...sample, restore_pending: false };
   await panel.locator("button:enabled").and(release).waitFor();
   assert.equal(await panel.getByText("恢复环境内存上限超时。").count(), 0, "a finished smart pass stays quiet in manual mode");
+  // A failed save is not outdated by later samples.
+  reject = true;
+  await chooseInline(mode, "smart");
+  const saveFailed = panel.getByRole("alert").filter({ hasText: "保存内存回收模式失败。" });
+  await saveFailed.waitFor();
+  reject = false;
+  sample = { ...sample, request: "00000000000000cc", trigger: "manual", result: "complete" };
+  for (let reads = 0; reads < 2; reads++) {
+    await (await page.waitForResponse(response => response.url().endsWith("/api/environment/resources") && response.request().method() === "GET")).finished();
+  }
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await saveFailed.count(), 1, "save errors stay until the next action");
   await chooseInline(mode, "smart");
   await mode.getByText("智能", { exact: true }).waitFor();
   sample = { mode: "smart", active: false, trigger: "manual", request: "0000000000000005", result: "step_timeout", restore_pending: true, steps: 1 };

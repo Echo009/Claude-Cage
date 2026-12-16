@@ -464,6 +464,7 @@
   "本次回收已停止。": "Libération de mémoire interrompue.",
   "本次回收已停止，正在恢复环境内存上限…": "Libération de mémoire interrompue. Rétablissement de la limite de mémoire de l’environnement…",
   "回收未完成，请稍后重试。": "La libération de mémoire n’a pas abouti. Réessayez plus tard.",
+  "已有较新的回收请求，无法核实此前请求的结果。": "Une demande de libération de mémoire plus récente existe. Le résultat de la demande précédente ne peut pas être vérifié.",
   "内存用量不含可回收缓存；这些数值反映环境内部状态，主机系统监视器还会统计虚拟化开销。": "L'utilisation de la mémoire n'inclut pas le cache récupérable ; ces valeurs reflètent l'état interne de l'environnement, tandis que le moniteur système de l'hôte compte aussi le surcoût de la virtualisation.",
   "内容已编辑": "Le contenu a été modifié",
   "内置": "Intégré",

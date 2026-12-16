@@ -153,8 +153,12 @@ func (s *Server) resourceStatusForHost(w http.ResponseWriter, r *http.Request, g
 	}
 	if cage.VZMemoryControl(goos, s.instanceDir()) {
 		view["memory_reclaim_mode"] = cage.LoadMemoryReclaimMode(s.configPath)
+		// Usage stays visible, but only the current agent's sample can enable
+		// a release or report its reclaim state.
+		current := running && observation != nil && runningAgentSample(s.instanceDir(), *observation)
+		view["memory_reclaim_sample_current"] = current
 		// Older hostagents publish usage, but do not read live mode changes.
-		if running && observation != nil && observation.Reclaim == nil {
+		if current && observation.Reclaim == nil {
 			view["memory_reclaim_restart_required"] = true
 			view["restart_required"] = true
 		}

@@ -1,8 +1,12 @@
 package workbench
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -60,7 +64,7 @@ func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goo
 	status, err := cage.ReadResourceStatus(dir)
 	now := time.Now()
 	age := now.Sub(status.ObservedAt)
-	if err != nil || status.Error != "" || status.Guest == nil || age < -5*time.Second || age > 10*time.Second ||
+	if err != nil || !runningAgentSample(dir, status) || status.Error != "" || status.Guest == nil || age < -5*time.Second || age > 10*time.Second ||
 		status.Reclaim == nil || status.Reclaim.Mode != cage.MemoryReclaimManual ||
 		status.Reclaim.Active || status.Reclaim.RestorePending {
 		http.Error(w, "请等待当前回收结束或新的内存采样。", http.StatusConflict)
@@ -76,4 +80,21 @@ func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goo
 		return
 	}
 	jsonReply(w, map[string]any{"ok": true, "request": id})
+}
+
+// runningAgentSample reports whether the hostagent recorded for the running
+// instance wrote status. It records the instance and samples resources in
+// the same process. After a quick restart the previous agent's last sample
+// stays within the freshness window for a few seconds; it must neither
+// authorize a request nor speak for the new agent.
+func runningAgentSample(dir string, status cage.ResourceStatus) bool {
+	f, err := os.Open(filepath.Join(dir, "cage-running.json"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var record struct {
+		PID int `json:"pid"`
+	}
+	return json.NewDecoder(io.LimitReader(f, 4096)).Decode(&record) == nil && record.PID > 0 && record.PID == status.PID
 }

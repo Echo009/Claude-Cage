@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "./api";
 import { InlineSelect } from "./inline-select";
-import { reclaimFeedback, showsReclaimFeedback } from "./memory-reclaim-state.mjs";
+import { observationIsFresh, reclaimStateKey, reclaimView } from "./memory-reclaim-state.mjs";
 import { SafetyMessage } from "./safety-message";
 import { useTranslation } from "./interface-language.mjs";
 import { useWindowVisibility } from "./window-visibility";
@@ -20,51 +20,53 @@ async function readResources() {
   return { ...await api("/environment/resources"), readStartedAt };
 }
 
-function observationIsFresh(data) {
-  if (!data?.observation) return false;
-  const age = Number.isFinite(data.observation_age_ms)
-    ? data.observation_age_ms + (performance.now() - data.readStartedAt)
-    : Date.now() - Date.parse(data.observation.observed_at);
-  return age >= -5000 && age < 10000;
-}
-
 function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode }) {
   const tr = useTranslation();
-  const mode = data.memory_reclaim_mode;
-  const manual = mode === "manual";
   const observation = data.observation;
   const sample = observation?.memory_reclaim;
   const [error, setError] = useState("");
   const [pending, setPending] = useState(null);
+  const [conflict, setConflict] = useState(null);
+  const [unverified, setUnverified] = useState(null);
   const [sending, setSending] = useState(null);
-  const ready = running && !data.memory_reclaim_restart_required && fresh && observation.guest && sample?.mode === mode;
-  const observed = pending && ready && sample.request && (pending.id ? sample.request === pending.id : sample.request !== pending.previous);
-  // Polling pauses when hidden. Only a fresh read started after the agent's
-  // 30s request lifetime plus one poll can justify a retry. Keep matching late IDs.
-  const expired = pending && ready && !observed && data.readStartedAt >= pending.deadline;
+  const { mode, manual, ready, canRelease, feedback, settled, unverified: replaced, conflictResolved } =
+    reclaimView({ data, running, busy, fresh, pending, conflict, unverified }, tr);
   useEffect(() => {
-    if (pending && (observed || !running || !manual)) {
+    if (settled) {
       setPending(null);
       setError("");
     }
-  }, [pending, observed, running, manual]);
-  const canRelease = manual && ready && sample.active === false && !sample.restore_pending && !busy && (!pending || expired);
+  }, [settled]);
+  useEffect(() => setUnverified(replaced), [replaced]);
+  useEffect(() => {
+    // Keep save errors; only a refused release is outdated by a later sample.
+    if (conflictResolved) {
+      setConflict(null);
+      setError("");
+    }
+  }, [conflictResolved]);
   const submit = async (body) => {
     if (busy || body.mode === mode || (body.release && (!canRelease || !observationIsFresh(data)))) return;
     setError("");
+    setConflict(null);
     setSending(body);
-    if (body.release) setPending(null);
+    const previous = sample?.request;
+    if (body.release) {
+      setPending(null);
+      setUnverified(null);
+    }
     onSaving(true);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error(tr("操作失败"))), 10000);
     try {
       const reply = await api("/environment/resources/reclaim", body, "POST", {}, { signal: controller.signal });
       if (!reply?.ok || (body.release ? !reply.request : reply.mode !== body.mode)) throw new Error(tr("操作失败"));
-      if (body.release) setPending({ id: reply.request, deadline: performance.now() + 35000 });
+      if (body.release) setPending({ id: reply.request, previous, deadline: performance.now() + 35000 });
       else onMode(reply.mode);
     } catch (e) {
       // A lost response can still mean the agent accepted the request.
-      if (body.release && !e.status) setPending({ previous: sample.request, deadline: performance.now() + 35000 });
+      if (body.release && !e.status) setPending({ previous, deadline: performance.now() + 35000 });
+      if (body.release && e.status === 409) setConflict(reclaimStateKey(observation));
       setError(e.message);
     } finally {
       clearTimeout(timer);
@@ -72,15 +74,6 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
       onSaving(false);
     }
   };
-  let feedback = "";
-  if (manual && !running) feedback = tr("环境未运行");
-  else if (data.memory_reclaim_restart_required) feedback = tr("请重启环境以应用内存回收模式。");
-  else if (expired) feedback = tr("回收未完成，请稍后重试。");
-  else if (pending && !observed) feedback = tr("已请求回收，等待采样。");
-  else if (running && !ready) feedback = tr("等待采样");
-  else if (ready && showsReclaimFeedback(mode, sample)) {
-    feedback = reclaimFeedback(sample, tr);
-  }
   // Native disabled blurs the combobox before a keyboard selection is saved.
   const blockWhileSaving = event => {
     if (sending?.mode && event.key !== "Tab") event.stopPropagation();

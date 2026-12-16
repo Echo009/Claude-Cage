@@ -33,28 +33,40 @@ func TestReclaimRouteRequiresSessionAndVZ(t *testing.T) {
 	}
 }
 
-func TestReclaimSettingsAndManualRequest(t *testing.T) {
-	s := testServer(t)
+// reclaimInstance prepares a VZ instance directory with no running agent.
+func reclaimInstance(t *testing.T) (s *Server, dir string, write func(name string, value any)) {
+	t.Helper()
+	s = testServer(t)
 	if err := writePrivate(filepath.Join(s.profile, "environment.json"), cage.EnvironmentRecord{Directory: t.TempDir()}); err != nil {
 		t.Fatal(err)
 	}
-	dir := s.instanceDir()
+	dir = s.instanceDir()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	write := func(name string, value any) {
+	write = func(name string, value any) {
 		t.Helper()
 		if err := writePrivate(filepath.Join(dir, name), value); err != nil {
 			t.Fatal(err)
 		}
 	}
 	write("vz-identifier", struct{}{})
+	return s, dir, write
+}
+
+func postReclaim(s *Server, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, releaseEndpoint, strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	s.handleMemoryReclaim(w, r, "darwin")
+	return w
+}
+
+func TestReclaimSettingsAndManualRequest(t *testing.T) {
+	s, _, write := reclaimInstance(t)
 	post := func(body string, want int) string {
 		t.Helper()
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPost, releaseEndpoint, strings.NewReader(body))
-		r.Header.Set("Content-Type", "application/json")
-		s.handleMemoryReclaim(w, r, "darwin")
+		w := postReclaim(s, body)
 		if w.Code != want {
 			t.Fatalf("%s returned %d, want %d: %s", body, w.Code, want, w.Body.String())
 		}
@@ -86,25 +98,31 @@ func TestReclaimSettingsAndManualRequest(t *testing.T) {
 	status := cage.ResourceStatus{Version: 1, PID: os.Getpid(), UpdatedAt: now, ObservedAt: now, Guest: &cage.ResourceSample{}}
 	write("cage-resources.json", status)
 	post(release, 409) // old hostagent
-	checkAgent := func(legacy bool) {
+	checkAgent := func(legacy, current bool) {
 		t.Helper()
 		w := httptest.NewRecorder()
 		s.resourceStatusForHost(w, httptest.NewRequest(http.MethodGet, "/api/environment/resources", nil), "darwin")
 		var view struct {
 			Mode       string `json:"memory_reclaim_mode"`
 			NeedsAgent bool   `json:"memory_reclaim_restart_required"`
+			Current    *bool  `json:"memory_reclaim_sample_current"`
 			Restart    bool   `json:"restart_required"`
 			Age        *int64 `json:"observation_age_ms"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.Mode != "manual" ||
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.Mode != "manual" || view.Current == nil || *view.Current != current ||
 			view.NeedsAgent != legacy || legacy && !view.Restart || view.Age == nil || *view.Age < 0 || *view.Age > 10000 {
-			t.Fatalf("wrong restart or sample information for legacy=%v: %s", legacy, w.Body.String())
+			t.Fatalf("wrong restart or sample information for legacy=%v current=%v: %s", legacy, current, w.Body.String())
 		}
 	}
-	checkAgent(true)
+	checkAgent(true, true)
+	// A legacy sample left by the previous agent says nothing about the new one.
+	status.PID = os.Getpid() + 1
+	write("cage-resources.json", status)
+	checkAgent(false, false)
+	status.PID = os.Getpid()
 	status.Reclaim = &cage.MemoryReclaimStatus{Mode: cage.MemoryReclaimSmart}
 	write("cage-resources.json", status)
-	checkAgent(false)
+	checkAgent(false, true)
 	post(release, 409) // mode not applied yet
 	status.Reclaim.Mode = cage.MemoryReclaimManual
 	status.Reclaim.Active = true
@@ -119,6 +137,12 @@ func TestReclaimSettingsAndManualRequest(t *testing.T) {
 	write("cage-resources.json", status)
 	post(release, 409)
 	status.ObservedAt = now
+	// After a quick restart the previous agent's last sample is still fresh.
+	status.PID = os.Getpid() + 1
+	write("cage-resources.json", status)
+	post(release, 409)
+	checkAgent(false, false)
+	status.PID = os.Getpid()
 	write("cage-resources.json", status)
 	var result struct {
 		Request string `json:"request"`

@@ -72,6 +72,7 @@ Issue 按涉及的主机系统带有三个标签：`macOS 主机`、`Windows 主
 | 打开本机文件、通知与询问 | `internal/workbench/desktop_file_open.go`、`internal/desktop` | `desktop_file_open_unix.go` | `desktop_file_open_windows.go` | `desktop_file_open_unix.go` |
 | 按 Agent 活动防止空闲休眠 | `ui/src/agent-awake-settings.jsx`、`internal/workbench` | 本地虚拟机，`internal/keepawake/keepawake_darwin.go` | 不适用（仅 macOS 本地虚拟机） | 不适用（仅 macOS 本地虚拟机） |
 | 宿主资源度量 | `internal/cage/resources.go` | `internal/host/memory_darwin.go` | `memory_windows.go` | `memory_linux.go` |
+| 内存回收模式（标准、智能、手动） | `internal/cage/memory_reclaim.go`、`internal/workbench/memory_reclaim.go`、`ui/src/memory-reclaim-state.mjs` | 仅 vz（Apple Silicon）实例显示该选项，主机内存警告级别取自 `memory_darwin.go`；Intel 的 QEMU + HVF 不显示，沿用标准策略 | 不适用（QEMU 自行向主机归还空闲页，沿用标准策略） | 不适用（同 Windows） |
 | 代理核心的网卡与路由 | `internal/managedproxy/interface.go` | `platform_other.go` | `platform_windows.go`、`physical_interface_windows.go` | `platform_linux.go`、`interface_linux.go` |
 | 虚拟机驱动 | `internal/vm`、`third_party/lima/pkg/driver/qemu` | vz（Apple Silicon）、QEMU + HVF（Intel） | QEMU + WHPX（`cpu_windows_amd64.go`） | QEMU + KVM |
 | CI | `.github/workflows/ci.yml` | `macos-build.yml` | `windows-build.yml`、`scripts/ci-windows-build.ps1` | `linux-build.yml` |

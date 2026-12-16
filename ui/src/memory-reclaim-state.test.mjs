@@ -1,13 +1,59 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { reclaimFeedback, showsReclaimFeedback } from "./memory-reclaim-state.mjs";
+import { observationIsFresh, reclaimFeedback, reclaimStateKey, reclaimView, showsReclaimFeedback } from "./memory-reclaim-state.mjs";
 
 const tr = text => text;
-const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const restoringAfterStop = "本次回收已停止，正在恢复环境内存上限…";
 const interruptions = ["host_pressure_ended", "guest_use_grew", "guest_pressure", "below_guest_need",
   "step_timeout", "deadline", "set_failed", "probe_failed", "mode_changed"];
+
+// Responses of the real Go handlers, recorded by
+// TestMemoryReclaimResponsesForInterface in internal/workbench.
+const { steps } = JSON.parse(readFileSync(new URL("../../internal/workbench/testdata/memory-reclaim-responses.json", import.meta.url), "utf8"));
+const step = name => {
+  const found = steps.find(candidate => candidate.name === name);
+  assert.ok(found, `missing fixture step ${name}`);
+  return found;
+};
+
+// One window's MemoryReclaimSettings: the state it keeps between reads and
+// the effects resources.jsx applies after each render.
+function reclaimWindow() {
+  let state = { pending: null, conflict: null, unverified: null, error: "" };
+  let last;
+  return {
+    read(name, now, change = sample => sample) {
+      const { resources } = step(name);
+      const data = { ...resources, observation: { ...resources.observation, memory_reclaim: change(resources.observation.memory_reclaim) }, readStartedAt: now };
+      const fresh = !data.observation.error && observationIsFresh(data, now);
+      for (;;) {
+        const view = reclaimView({ data, running: true, busy: false, fresh, ...state }, tr);
+        const next = { ...state, unverified: view.unverified };
+        if (view.settled) Object.assign(next, { pending: null, error: "" });
+        if (view.conflictResolved) Object.assign(next, { conflict: null, error: "" });
+        last = { data, view };
+        if (JSON.stringify(next) === JSON.stringify(state)) break;
+        state = next;
+      }
+      return { canRelease: last.view.canRelease, shown: state.error || last.view.feedback, error: state.error };
+    },
+    // The click on the release button, answered as the handler answered it.
+    release(reply, now) {
+      assert.equal(last.view.canRelease, true, "the button was disabled");
+      const previous = last.data.observation.memory_reclaim?.request;
+      state = { pending: null, conflict: null, unverified: null, error: "" };
+      if (reply.status === 200) state.pending = { id: reply.request, previous, deadline: now + 35000 };
+      else {
+        // A lost response can still mean the agent accepted the request.
+        if (!reply.status) state.pending = { previous, deadline: now + 35000 };
+        if (reply.status === 409) state.conflict = reclaimStateKey(last.data.observation);
+        state.error = reply.error;
+      }
+    },
+    failSave(message) { state.error = message; },
+  };
+}
 
 test("an interrupted pass that still waits for the full budget says so instead of stopped or failed", () => {
   for (const result of interruptions) {
@@ -44,9 +90,71 @@ test("a pending recovery or active pass is explained in every mode, whatever sta
   assert.equal(showsReclaimFeedback("manual", undefined), false);
 });
 
-test("the resources panel uses the shared reclaim feedback", () => {
-  const source = read("./resources.jsx");
-  assert.match(source, /from "\.\/memory-reclaim-state\.mjs"/);
-  assert.match(source, /ready && showsReclaimFeedback\(mode, sample\)/);
-  assert.doesNotMatch(source, /function reclaimFeedback/);
+test("a refused release is outdated once the agent reports another state; save errors stay", () => {
+  const second = reclaimWindow();
+  second.read("pending_elsewhere", 1000);
+  second.release(step("pending_elsewhere").release, 1000);
+  assert.deepEqual(second.read("pending_elsewhere", 5000), { canRelease: true, shown: "已有内存回收请求等待处理。", error: "已有内存回收请求等待处理。" },
+    "nothing changed yet: the refusal still applies");
+  assert.deepEqual(second.read("restoring", 9000), { canRelease: false, shown: "已达到回收目标，正在恢复环境内存上限…", error: "" });
+  assert.deepEqual(second.read("complete", 13000), { canRelease: true, shown: "本次回收已完成。", error: "" });
+  second.release(step("complete").release, 13000);
+
+  const saving = reclaimWindow();
+  saving.read("idle", 0);
+  saving.failSave("保存内存回收模式失败。");
+  assert.equal(saving.read("restoring", 4000).error, "保存内存回收模式失败。");
+  assert.equal(saving.read("current_agent_sample", 8000).error, "保存内存回收模式失败。");
+});
+
+test("a result replaced by a newer request is unverifiable, not failed, and current progress comes first", () => {
+  const first = reclaimWindow();
+  first.read("idle", 0);
+  first.release(step("idle").release, 0);
+  assert.equal(first.read("idle", 1000).shown, "已请求回收，等待采样。");
+  // Hidden while its request completed and another window's replaced it.
+  const late = 40000;
+  assert.deepEqual(first.read("newer_request_complete", late), { canRelease: true, shown: "已有较新的回收请求，无法核实此前请求的结果。", error: "" });
+  assert.equal(first.read("newer_request_complete", late + 4000).shown, "已有较新的回收请求，无法核实此前请求的结果。");
+
+  const progress = reclaimWindow();
+  progress.read("idle", 0);
+  progress.release(step("idle").release, 0);
+  const other = sample => ({ ...sample, request: "00000000000000ff" });
+  assert.deepEqual(progress.read("restoring", late, other), { canRelease: false, shown: "已达到回收目标，正在恢复环境内存上限…", error: "" });
+  assert.equal(progress.read("complete", late + 4000, other).shown, "已有较新的回收请求，无法核实此前请求的结果。");
+  // The panel speaks for the latest request again once another one appears.
+  assert.equal(progress.read("newer_request_complete", late + 8000).shown, "本次回收已完成。");
+
+  // Its own result, even late, is still reported as its own.
+  const own = reclaimWindow();
+  own.read("idle", 0);
+  own.release(step("idle").release, 0);
+  assert.equal(own.read("complete", late).shown, "本次回收已完成。");
+});
+
+test("only the running agent's sample can enable a release, as the handler decides", () => {
+  const panel = reclaimWindow();
+  const previous = step("previous_agent_sample");
+  assert.equal(previous.resources.memory_reclaim_sample_current, false);
+  assert.equal(previous.release.status, 409);
+  assert.deepEqual(panel.read("previous_agent_sample", 0), { canRelease: false, shown: "等待采样", error: "" });
+  const current = step("current_agent_sample");
+  assert.equal(current.release.status, 200);
+  assert.equal(panel.read("current_agent_sample", 4000).canRelease, true);
+  panel.release(current.release, 4000);
+  assert.equal(panel.read("current_agent_sample", 5000).shown, "已请求回收，等待采样。");
+
+  // A request whose answer was lost is matched by the next request ID.
+  const lost = reclaimWindow();
+  lost.read("idle", 0);
+  lost.release({ error: "操作失败" }, 0);
+  assert.equal(lost.read("idle", 4000).shown, "操作失败");
+  assert.deepEqual(lost.read("complete", 8000), { canRelease: true, shown: "本次回收已完成。", error: "" });
+
+  // The handler accepts a sample under ten seconds old; so does the panel.
+  for (const name of ["idle", "complete", "newer_request_complete"]) {
+    assert.equal(observationIsFresh({ ...step(name).resources, readStartedAt: 0 }, 9999), true, name);
+    assert.equal(observationIsFresh({ ...step(name).resources, readStartedAt: 0 }, 10000), false, name);
+  }
 });
