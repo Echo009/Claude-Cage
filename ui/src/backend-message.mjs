@@ -72,6 +72,15 @@ export const browserControlFailureCodes = [
 export const backendMessageKeys = [
   ...browserSSHFailureCodes,
   ...browserControlFailureCodes,
+  // POST /environment/resources/reclaim
+  "请单独选择回收模式或请求一次内存回收。",
+  "此环境不支持内存回收设置。",
+  "无效的内存回收模式。",
+  "保存内存回收模式失败。",
+  "请在环境运行时选择手动回收。",
+  "请等待当前回收结束或新的内存采样。",
+  "已有内存回收请求等待处理。",
+  "无法提交内存回收请求。",
   // A running VM whose base share unmounted. Restart is not implied.
   "share.unmounted",
   "客机磁盘空间不足，无法保存浏览器主页。请在设置的“环境与恢复”中查看客机磁盘用量并清理 APT 安装包缓存，再重新检测。",

@@ -11,10 +11,11 @@ const resources = {
   automatic: true, memory_gib: 12, cpus: 5, disk_gib: 24, max_memory_gib: 12, max_cpus: 5,
   recommended_memory_bytes: 12 * 2 ** 30, recommended_cpus: 5,
   configured_memory_bytes: 12 * 2 ** 30, configured_cpus: 5,
-  running: true, memory_reclaim_mode: "standard",
+  running: true, memory_reclaim_mode: "standard", restart_required: true,
 };
 let sample = { mode: "standard", active: false };
-let stale = false;
+let serverOffset = 0;
+let failRead = false;
 let reject = false;
 let immediateResult;
 let holdRead;
@@ -25,6 +26,7 @@ const { browser, page, errors } = await createWorkbench({
   url: origin,
   beforeNavigate: async (page, state) => {
     state.status.ready = state.status.vm_running = true;
+    await page.clock.install();
     await page.route("**/*", route => {
       const url = new URL(route.request().url());
       if (url.origin !== origin) return route.abort();
@@ -38,8 +40,9 @@ const { browser, page, errors } = await createWorkbench({
         allocationWrites.push(route.request().postDataJSON());
         return route.fulfill({ json: { ok: true } });
       }
+      if (failRead) return route.fulfill({ status: 503, contentType: "text/plain", body: "读取资源失败" });
       const json = { ...resources, observation: resources.running ? {
-        observed_at: new Date(Date.now() - (stale ? 30000 : 0)).toISOString(),
+        observed_at: new Date(Date.now() + serverOffset).toISOString(),
         guest: { total_bytes: 12 * 2 ** 30, available_bytes: 8 * 2 ** 30 },
         memory_reclaim: sample,
       } : null };
@@ -54,7 +57,7 @@ const { browser, page, errors } = await createWorkbench({
       assert.equal(route.request().method(), "POST");
       const body = route.request().postDataJSON();
       actions.push(body);
-      if (reject) return route.fulfill({ status: 409, contentType: "text/plain; charset=utf-8", body: "测试保存失败" });
+      if (reject) return route.fulfill({ status: 500, contentType: "text/plain; charset=utf-8", body: "保存内存回收模式失败。\n" });
       if (body.mode) {
         resources.memory_reclaim_mode = body.mode;
         return route.fulfill({ json: { ok: true, mode: body.mode } });
@@ -69,8 +72,14 @@ const { browser, page, errors } = await createWorkbench({
 const panel = page.getByRole("region", { name: "计算资源" });
 const mode = panel.getByRole("combobox", { name: "内存回收" });
 const release = panel.getByRole("button", { name: "一键释放内存" });
+const restart = panel.getByRole("button", { name: "重启并应用已保存配置" });
+const usage = panel.locator(".setting-summary-row").filter({ hasText: "环境内存用量" });
 const memory = panel.getByLabel("内存上限（GiB）");
 const feedback = text => panel.getByText(text, { exact: true }).waitFor();
+const visible = value => page.evaluate(value => {
+  window.cageWindowVisible = value;
+  window.dispatchEvent(new Event("cage-window-visibility"));
+}, value);
 async function open(container = false) {
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: "环境与恢复", exact: true }).click();
@@ -98,19 +107,27 @@ try {
   await memory.fill("6");
   reject = true;
   await chooseInline(mode, "manual");
-  await panel.getByRole("alert").filter({ hasText: "测试保存失败" }).waitFor();
+  await panel.getByRole("alert").filter({ hasText: "保存内存回收模式失败。" }).waitFor();
   assert.equal(await mode.innerText(), "智能");
   assert.equal(await memory.inputValue(), "6");
   reject = false;
-  await chooseInline(mode, "manual");
+  await mode.focus();
+  const before = await restart.boundingBox();
+  await mode.press("End");
+  await page.keyboard.press("Enter");
   await release.waitFor();
+  assert.equal(await mode.evaluate(node => document.activeElement === node), true);
+  assert.deepEqual(await restart.boundingBox(), before, "changing mode must not move restart");
   assert.equal(await release.isDisabled(), true, "wait for the agent to apply manual mode");
   sample = { mode: "manual", active: false, trigger: "manual", request: "old", result: "complete" };
-  stale = true;
-  await panel.locator(".setting-summary-row").filter({ hasText: "环境内存用量" }).getByText("等待采样").waitFor();
+  serverOffset = -30000;
+  await usage.getByText("等待采样").waitFor();
   assert.equal(await release.isDisabled(), true, "a stale observation cannot authorize release");
-  stale = false;
+  serverOffset = 60000;
+  resources.observation_age_ms = 0;
   await feedback("本次回收已完成。");
+  await usage.getByText("4.0 GiB").waitFor();
+  assert.equal(await release.isEnabled(), true, "use the same server age despite client clock skew");
 
   await release.dblclick();
   await feedback("已请求回收，等待采样。");
@@ -120,7 +137,10 @@ try {
   sample = { mode: "manual", active: true, trigger: "manual", request: "0000000000000001", steps: 1, requested_bytes: 2 ** 30 };
   await feedback("正在回收内存…");
   assert.equal(await release.isDisabled(), true);
-  sample = { ...sample, active: false, result: "complete", acknowledged_bytes: 2 ** 30 };
+  sample = { ...sample, result: "restoring", restore_pending: true, acknowledged_bytes: 2 ** 30 };
+  await feedback("已达到回收目标，正在恢复环境内存上限…");
+  assert.equal(await release.isDisabled(), true);
+  sample = { ...sample, active: false, result: "complete", restore_pending: false };
   await feedback("本次回收已完成。");
   immediateResult = "nothing_to_release";
   await release.click();
@@ -131,6 +151,51 @@ try {
   assert.equal(await memory.inputValue(), "6");
   assert.equal(await panel.getByRole("button", { name: "保存资源配置" }).isEnabled(), true);
   assert.deepEqual(actions, [{ mode: "smart" }, { mode: "manual" }, { mode: "manual" }, { release: true }, { release: true }, { release: true }]);
+  assert.deepEqual(allocationWrites, []);
+
+  immediateResult = null;
+  await release.click();
+  await feedback("已请求回收，等待采样。");
+  await visible(false);
+  await page.clock.fastForward(36000);
+  sample = { ...sample, request: "0000000000000004", result: "complete" };
+  holdRead = new Promise(resolve => { resume = resolve; });
+  const resumed = page.waitForRequest("**/api/environment/resources");
+  await visible(true);
+  await resumed;
+  assert.equal(await release.isDisabled(), true, "wait for a new read even after the request lifetime");
+  assert.equal(await panel.getByText("回收未完成，请稍后重试。").count(), 0);
+  resume();
+  await feedback("本次回收已完成。");
+  assert.equal(releaseID, 4);
+
+  await release.click();
+  await feedback("已请求回收，等待采样。");
+  await visible(false);
+  await page.clock.fastForward(36000);
+  failRead = true;
+  await visible(true);
+  await panel.getByRole("alert").filter({ hasText: "读取资源失败" }).waitFor();
+  assert.equal(await release.isDisabled(), true, "a failed read cannot authorize a retry");
+  failRead = false;
+  await feedback("回收未完成，请稍后重试。");
+  assert.equal(await release.isEnabled(), true, "a fresh read with no matching ID permits retry after expiry");
+  sample = { ...sample, request: "0000000000000005", result: "restore_timeout", restore_pending: true };
+  await feedback("恢复环境内存上限超时。");
+  assert.equal(await release.isDisabled(), true, "a late matching result still wins while restoration is pending");
+  sample = { ...sample, restore_pending: false };
+  await panel.locator("button:enabled").and(release).waitFor();
+
+  sample = undefined;
+  resources.memory_reclaim_restart_required = true;
+  await feedback("请重启环境以应用内存回收模式。");
+  await chooseInline(mode, "smart");
+  await mode.getByText("智能", { exact: true }).waitFor();
+  await chooseInline(mode, "manual");
+  await release.waitFor();
+  assert.equal(await release.isDisabled(), true);
+  assert.equal(await panel.getByText(/无需重启/).count(), 0);
+  assert.equal(await restart.isEnabled(), true);
   assert.deepEqual(allocationWrites, []);
   await panel.getByRole("button", { name: "恢复默认" }).click();
   resources.running = false;
