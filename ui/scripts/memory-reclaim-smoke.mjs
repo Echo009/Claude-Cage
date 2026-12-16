@@ -185,6 +185,24 @@ try {
   assert.equal(await release.isDisabled(), true, "a late matching result still wins while restoration is pending");
   sample = { ...sample, restore_pending: false };
   await panel.locator("button:enabled").and(release).waitFor();
+  // A smart pass interrupted by the switch to manual still holds the release
+  // until the guest confirms the full budget, and the page says why.
+  sample = { mode: "manual", active: false, trigger: "host_warning", result: "mode_changed", restore_pending: true, steps: 2 };
+  await feedback("本次回收已停止，正在恢复环境内存上限…");
+  assert.equal(await release.isDisabled(), true, "a pending recovery blocks release with an explanation");
+  sample = { ...sample, result: "restore_timeout" };
+  await feedback("恢复环境内存上限超时。");
+  assert.equal(await release.isDisabled(), true);
+  sample = { ...sample, restore_pending: false };
+  await panel.locator("button:enabled").and(release).waitFor();
+  assert.equal(await panel.getByText("恢复环境内存上限超时。").count(), 0, "a finished smart pass stays quiet in manual mode");
+  await chooseInline(mode, "smart");
+  await mode.getByText("智能", { exact: true }).waitFor();
+  sample = { mode: "smart", active: false, trigger: "manual", request: "0000000000000005", result: "step_timeout", restore_pending: true, steps: 1 };
+  await feedback("本次回收已停止，正在恢复环境内存上限…");
+  sample = { mode: "manual", active: false, trigger: "manual", request: "0000000000000005", result: "restore_timeout" };
+  await chooseInline(mode, "manual");
+  await release.waitFor();
 
   sample = undefined;
   resources.memory_reclaim_restart_required = true;

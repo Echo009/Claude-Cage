@@ -461,6 +461,7 @@
   "本次回收已完成。": "Bannaynta xusuusta waa la dhammaystiray.",
   "暂无可回收的内存。": "Hadda ma jirto xusuus la bannayn karo.",
   "本次回收已停止。": "Bannaynta xusuusta way joogsatay.",
+  "本次回收已停止，正在恢复环境内存上限…": "Bannaynta xusuusta way joogsatay. Xadka xusuusta deegaanka ayaa la soo celinayaa…",
   "回收未完成，请稍后重试。": "Bannaynta xusuusta lama dhammaystirin. Mar kale isku day goor dambe.",
   "内存用量不含可回收缓存；这些数值反映环境内部状态，主机系统监视器还会统计虚拟化开销。": "Isticmaalka xusuusta kuma jiro kaydka (cache) dib loo soo ceshan karo; tirooyinkani waxay muujinayaan xaaladda gudaha deegaanka, kormeeraha nidaamka ee kombiyuutarka martigeliyuhuna wuxuu sidoo kale tiriyaa kharashka virtualization-ka.",
   "内容已编辑": "Waxa ku jira waa la tafatiray",

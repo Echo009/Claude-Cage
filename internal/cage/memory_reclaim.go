@@ -371,6 +371,32 @@ func (r *reclaimPulse) finish(now time.Time, result string) {
 		r.last.Trigger, result, r.last.Steps, r.last.RequestedBytes, r.last.AcknowledgedBytes, now.Sub(r.last.StartedAt).Milliseconds()))
 }
 
+// rejected handles a target the VM did not accept. A rejected step ends the
+// pass. A pass that reached its floor keeps restoring: the full budget is
+// retried and only the guest's confirmation or the timeout decides its result.
+func (r *reclaimPulse) rejected(now time.Time) {
+	if r.last.Result != reclaimRestoring {
+		r.finish(now, reclaimSetFailed)
+	}
+}
+
+// restoreTimedOut reports, once, that the guest has not confirmed the full
+// budget, and asks for it again. A pass an interruption already ended keeps
+// its end time; the timeout replaces its result because it is still pending.
+func (r *reclaimPulse) restoreTimedOut(now time.Time) {
+	r.restore = true
+	switch {
+	case r.last.Result == reclaimRestoreTimeout:
+	case r.last.Active:
+		r.finish(now, reclaimRestoreTimeout)
+	default:
+		interrupted := r.last.Result
+		r.last.Result = reclaimRestoreTimeout
+		diagnostics.Log("info", "resources", fmt.Sprintf("memory reclaim restore trigger=%s interrupted=%s result=%s steps=%d",
+			r.last.Trigger, interrupted, reclaimRestoreTimeout, r.last.Steps))
+	}
+}
+
 // target consumes requests even on a failed probe or a guest restart. A
 // second click during a pass must neither queue a new pass nor replace the
 // active pass's acknowledgement and result.
@@ -407,8 +433,7 @@ func (r *reclaimPulse) target(dir string, p *memoryPolicy, status ResourceStatus
 			r.finish(now, reclaimComplete)
 			r.last.RestorePending = false
 		} else if !now.Before(r.restoreBy) {
-			r.finish(now, reclaimRestoreTimeout)
-			r.restore = true
+			r.restoreTimedOut(now)
 		}
 		return r.maximum
 	}

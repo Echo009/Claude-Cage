@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "./api";
 import { InlineSelect } from "./inline-select";
+import { reclaimFeedback, showsReclaimFeedback } from "./memory-reclaim-state.mjs";
 import { SafetyMessage } from "./safety-message";
 import { useTranslation } from "./interface-language.mjs";
 import { useWindowVisibility } from "./window-visibility";
@@ -25,24 +26,6 @@ function observationIsFresh(data) {
     ? data.observation_age_ms + (performance.now() - data.readStartedAt)
     : Date.now() - Date.parse(data.observation.observed_at);
   return age >= -5000 && age < 10000;
-}
-
-function reclaimFeedback(sample, tr) {
-  if (sample.result === "restoring") return tr("已达到回收目标，正在恢复环境内存上限…");
-  if (sample.active) return tr("正在回收内存…");
-  switch (sample.result) {
-    case undefined: return "";
-    case "restore_timeout": return tr("恢复环境内存上限超时。");
-    case "complete": return tr("本次回收已完成。");
-    case "nothing_to_release": return tr("暂无可回收的内存。");
-    case "host_pressure_ended":
-    case "guest_pressure":
-    case "guest_use_grew":
-    case "below_guest_need":
-    case "guest_restarted":
-    case "mode_changed": return tr("本次回收已停止。");
-    default: return tr("回收未完成，请稍后重试。");
-  }
 }
 
 function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode }) {
@@ -95,7 +78,7 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
   else if (expired) feedback = tr("回收未完成，请稍后重试。");
   else if (pending && !observed) feedback = tr("已请求回收，等待采样。");
   else if (running && !ready) feedback = tr("等待采样");
-  else if (ready && (manual ? sample.trigger === "manual" : mode === "smart" && sample.trigger === "host_warning")) {
+  else if (ready && showsReclaimFeedback(mode, sample)) {
     feedback = reclaimFeedback(sample, tr);
   }
   // Native disabled blurs the combobox before a keyboard selection is saved.

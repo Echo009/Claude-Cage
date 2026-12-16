@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
 // Values below are synthetic inputs for the controller, not measurements.
@@ -186,6 +189,7 @@ type fakeVZ struct {
 	mode                      MemoryReclaimMode
 	warning, critical         bool
 	probeFailure, reject, lag bool
+	rejectRestore             int // reject this many full-budget targets
 	boot, kills               int
 	stall                     int
 	target                    uint64
@@ -209,6 +213,10 @@ func (g *fakeVZ) read(context.Context, string) ([]byte, error) {
 func (g *fakeVZ) set(_ context.Context, value uint64) error {
 	g.sets = append(g.sets, value)
 	if g.reject {
+		return errors.New("rejected")
+	}
+	if value == g.maximum && g.rejectRestore > 0 {
+		g.rejectRestore--
 		return errors.New("rejected")
 	}
 	g.target = value
@@ -480,6 +488,146 @@ func TestManualReleaseWaitsForGuestRecovery(t *testing.T) {
 		}
 		g.request(t)
 	})
+}
+
+// reclaimEvents records this test's diagnostics. Tests using it must not run
+// in parallel: the default store is process-wide.
+func reclaimEvents(t *testing.T) func(substring string) int {
+	t.Helper()
+	store := diagnostics.New(t.TempDir())
+	previous := diagnostics.Default()
+	diagnostics.SetDefault(store)
+	t.Cleanup(func() { diagnostics.SetDefault(previous) })
+	return func(substring string) int {
+		events, err := store.EventsSince(time.Time{}, "resources")
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, event := range events {
+			if strings.Contains(event.Message, substring) {
+				n++
+			}
+		}
+		return n
+	}
+}
+
+// A pass interrupted after lowering the target is no longer active, yet the
+// guest must still confirm the full budget. If it does not, the timeout
+// replaces the interruption once, the budget keeps being reasserted and a
+// late recovery does not turn the pass into a success.
+func TestInterruptedPassReportsRestoreTimeout(t *testing.T) {
+	for reason, interrupt := range map[string]func(*fakeVZ){
+		reclaimHostCalm:    func(g *fakeVZ) { g.warning = false },
+		reclaimGuestGrew:   func(g *fakeVZ) { g.used += pulseGrowthLimit + testMiB },
+		reclaimModeChanged: func(g *fakeVZ) { g.mode = MemoryReclaimManual },
+	} {
+		t.Run(reason, func(t *testing.T) {
+			logged := reclaimEvents(t)
+			runReclaimManager(t, MemoryReclaimSmart, func(t *testing.T, g *fakeVZ) {
+				g.warning = true
+				if got := g.advance(t, hostPressureReclaimDelay+2*resourceSampleInterval).Reclaim; !got.Active || got.Steps != 2 {
+					t.Fatalf("pass did not continue: %+v", got)
+				}
+				g.lag = true // the guest ignores the restored budget
+				interrupt(g)
+				got := g.advance(t, resourceSampleInterval).Reclaim
+				if got.Active || !got.RestorePending || got.Result != reason || got.Trigger != "host_warning" || g.target != g.maximum {
+					t.Fatalf("interruption not recorded: %+v, targets %v", got, g.sets)
+				}
+				ended := got.EndedAt
+				got = g.advance(t, pulseRestoreTimeout-resourceSampleInterval).Reclaim
+				if got.Result != reason || !got.RestorePending {
+					t.Fatalf("timed out early: %+v", got)
+				}
+				got = g.advance(t, resourceSampleInterval).Reclaim
+				if got.Active || !got.RestorePending || got.Result != reclaimRestoreTimeout || got.Steps != 2 || !got.EndedAt.Equal(ended) {
+					t.Fatalf("restore timeout not reported: %+v", got)
+				}
+				sets := len(g.sets)
+				got = g.advance(t, 2*pulseRestoreTimeout).Reclaim
+				if got.Result != reclaimRestoreTimeout || !got.RestorePending || len(g.sets) <= sets {
+					t.Fatalf("budget not reasserted: %+v, targets %v", got, g.sets)
+				}
+				for _, target := range g.sets[got.Steps:] {
+					if target != g.maximum {
+						t.Fatalf("recovery lowered the target: %v", g.sets)
+					}
+				}
+				g.lag = false
+				got = g.advance(t, resourceSampleInterval).Reclaim
+				if got.Active || got.RestorePending || got.Result != reclaimRestoreTimeout {
+					t.Fatalf("late recovery hid the timeout: %+v", got)
+				}
+				if n := logged("result=" + reclaimRestoreTimeout); n != 1 {
+					t.Fatalf("restore timeout logged %d times", n)
+				}
+				if g.mode == MemoryReclaimManual {
+					if got := g.advance(t, resourceSampleInterval).Reclaim; got.RestorePending {
+						t.Fatalf("recovery still pending: %+v", got)
+					}
+					id := g.request(t)
+					if got := g.advance(t, resourceSampleInterval).Reclaim; !got.Active || got.Request != id {
+						t.Fatalf("recovery kept blocking manual release: %+v", got)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A pass that reached its floor keeps restoring when the VM rejects the
+// full budget once: the retry, not the rejection, decides the result.
+func TestRejectedRestoreKeepsTheRestoringPass(t *testing.T) {
+	for _, confirmed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("confirmed=%v", confirmed), func(t *testing.T) {
+			logged := reclaimEvents(t)
+			runReclaimManager(t, MemoryReclaimManual, func(t *testing.T, g *fakeVZ) {
+				g.bootTotal = g.maximum
+				g.advance(t, resourceSampleInterval)
+				id := g.request(t)
+				if !confirmed {
+					g.onSet = func() { g.lag = g.target == g.maximum }
+				}
+				g.rejectRestore = 1
+				var status ResourceStatus
+				for i := 0; g.rejectRestore > 0; i++ {
+					if i > 20 {
+						t.Fatal("pass never restored the budget", g.sets)
+					}
+					status = g.advance(t, resourceSampleInterval)
+				}
+				got := status.Reclaim
+				if status.Error == "" || !got.Active || !got.RestorePending || got.Result != reclaimRestoring || !got.EndedAt.IsZero() || got.Request != id {
+					t.Fatalf("rejected restore ended the pass: %+v, %+v", status, got)
+				}
+				if _, err := RequestMemoryRelease(g.dir, time.Now()); !errors.Is(err, ErrMemoryReleasePending) {
+					t.Fatal("request during the retried restore:", err)
+				}
+				status = g.advance(t, resourceSampleInterval)
+				if status.Error != "" || g.target != g.maximum || status.Reclaim.Result != reclaimRestoring {
+					t.Fatalf("restore not retried: %+v, %+v", status, status.Reclaim)
+				}
+				steps := status.Reclaim.Steps
+				if confirmed {
+					got = g.advance(t, resourceSampleInterval).Reclaim
+					if got.Active || got.RestorePending || got.Result != reclaimComplete || got.RequestedBytes != got.AcknowledgedBytes || len(g.sets) != steps+2 {
+						t.Fatalf("confirmed recovery not completed: %+v, targets %v", got, g.sets)
+					}
+					g.request(t)
+				} else {
+					got = g.advance(t, pulseRestoreTimeout).Reclaim
+					if got.Active || !got.RestorePending || got.Result != reclaimRestoreTimeout || got.EndedAt.IsZero() {
+						t.Fatalf("restore timeout not reported: %+v", got)
+					}
+				}
+				if n := logged("result=" + reclaimSetFailed); n != 0 {
+					t.Fatalf("rejected restore reported as a failed pass %d times", n)
+				}
+			})
+		})
+	}
 }
 
 func TestManualReleaseRetainedDuringStatusWriteFailure(t *testing.T) {

@@ -413,8 +413,8 @@ func startResourceManager(parent context.Context, dir string, maximum uint64, cp
 					status.Error = "调整环境内存失败：虚拟机没有接受新的内存目标，当前分配保持不变。请在设置中导出诊断包。"
 					detail = fmt.Sprintf("%s: %v", status.Error, e)
 					// Without an accepted step no acknowledgement can follow:
-					// end the pass and keep asking for the full budget.
-					r.finish(time.Now(), reclaimSetFailed)
+					// end a lowering pass and keep asking for the full budget.
+					r.rejected(time.Now())
 				} else {
 					r.accepted(time.Now(), p.target, target)
 					p.target, status.Target = target, target
