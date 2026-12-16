@@ -42,12 +42,16 @@ export function reclaimStateKey(observation) {
   return JSON.stringify([observation?.pid, sample?.mode, sample?.request, sample?.active, sample?.restore_pending, sample?.result]);
 }
 
-// The server may have seen a request this window missed. With a lost
-// response we can only compare against the last request this window saw.
-export function pendingRelease(reply, seen, sentAt, now) {
+// Use the same 8 random bytes as a server-assigned release ID. The window
+// needs its ID before sending, since a lost response can still mean success.
+export function newReleaseID() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(8)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function pendingRelease(reply, requestID, sentAt, now) {
   return {
-    id: reply?.request,
-    previous: typeof reply?.previous === "string" ? reply.previous : seen,
+    id: reply?.request ?? requestID,
+    previous: reply?.previous,
     sentAt,
     deadline: now + 35000,
   };
@@ -56,12 +60,13 @@ export function pendingRelease(reply, seen, sentAt, now) {
 // A release refused with 409, and what makes the refusal outdated. The
 // handler names its reason in X-Cage-Recovery; the translated text is never
 // compared. Waiting for a new sample ends with the next sample of the running
-// agent, even one in the same state. Any other refusal, such as a request
-// still pending elsewhere, ends only once the agent reports another state.
-export function refusedRelease(recovery, observation) {
+// agent, even one in the same state. A busy operation is transient, while
+// another window's pending request needs a change in reclaim state.
+export function refusedRelease(recovery, observation, now) {
   return {
     key: reclaimStateKey(observation),
     sample: recovery === "memory-reclaim-sample" ? observation?.observed_at ?? null : undefined,
+    busyAt: recovery === "memory-reclaim-busy" ? now : undefined,
   };
 }
 
@@ -80,11 +85,10 @@ export function reclaimView({ data, running, busy, fresh, pending, conflict, unv
   // After POST the panel redraws with the cached read. Only a read started
   // after the click can answer or supersede this window's request.
   const latest = ready && (!pending || data.readStartedAt > pending.sentAt) ? sample.request : undefined;
-  const observed = Boolean(pending && latest && (pending.id ? latest === pending.id : latest !== pending.previous));
-  // The agent keeps only the latest result. A request published after this
-  // window's own means that result can no longer be read: unverifiable, not
-  // a failure.
-  const superseded = Boolean(pending?.id && latest && latest !== pending.id && latest !== pending.previous);
+  const observed = Boolean(pending && latest && latest === pending.id);
+  // Only a receipt tells us which request preceded ours. Without it a
+  // different ID might be older, so wait for an exact match or the deadline.
+  const superseded = Boolean(pending?.previous !== undefined && latest && !observed && latest !== pending.previous);
   // Polling pauses when hidden. Only a fresh read started after the agent's
   // 30s request lifetime plus one poll can justify a retry.
   const expired = Boolean(pending && ready && !observed && !superseded && data.readStartedAt >= pending.deadline);
@@ -93,7 +97,8 @@ export function reclaimView({ data, running, busy, fresh, pending, conflict, unv
     (!pending || expired || superseded));
   const conflictResolved = Boolean(conflict && (!running || !manual || (ready && (
     reclaimStateKey(observation) !== conflict.key ||
-    (conflict.sample !== undefined && observation.observed_at !== conflict.sample)
+    (conflict.sample !== undefined && observation.observed_at !== conflict.sample) ||
+    (conflict.busyAt !== undefined && !busy && data.readStartedAt > conflict.busyAt)
   ))));
   let feedback = "";
   if (manual && !running) feedback = tr("环境未运行");

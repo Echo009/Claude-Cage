@@ -24,14 +24,14 @@ function reclaimWindow() {
   let last;
   return {
     // The fixture normalizes sample times; observedAt tells samples apart.
-    read(name, now, change = sample => sample, observedAt) {
+    read(name, now, change = sample => sample, observedAt, busy = false) {
       const { resources } = step(name);
       const observation = { ...resources.observation, memory_reclaim: change(resources.observation.memory_reclaim) };
       if (observedAt) observation.observed_at = observation.updated_at = observedAt;
       const data = { ...resources, observation, readStartedAt: now };
       const fresh = !data.observation.error && observationIsFresh(data, now);
       for (;;) {
-        const view = reclaimView({ data, running: true, busy: false, fresh, ...state }, tr);
+        const view = reclaimView({ data, running: true, busy, fresh, ...state }, tr);
         const next = { ...state, unverified: view.unverified };
         if (view.settled) Object.assign(next, { pending: null, error: "" });
         if (view.conflictResolved) Object.assign(next, { conflict: null, error: "" });
@@ -42,15 +42,13 @@ function reclaimWindow() {
       return { canRelease: last.view.canRelease, shown: state.error || last.view.feedback, error: state.error };
     },
     // The click on the release button, answered as the handler answered it.
-    release(reply, sentAt, now = sentAt) {
+    release(reply, sentAt, now = sentAt, requestID = reply.request) {
       assert.equal(last.view.canRelease, true, "the button was disabled");
-      const previous = last.data.observation.memory_reclaim?.request;
       state = { pending: null, conflict: null, unverified: null, error: "" };
-      if (reply.status === 200) state.pending = pendingRelease(reply, previous, sentAt, now);
-      else {
-        // A lost response can still mean the agent accepted the request.
-        if (!reply.status) state.pending = pendingRelease(null, previous, sentAt, now);
-        if (reply.status === 409) state.conflict = refusedRelease(reply.recovery, last.data.observation);
+      if (reply.status === 200 || !reply.status) {
+        state.pending = pendingRelease(reply.status ? reply : null, requestID, sentAt, now);
+      } else {
+        if (reply.status === 409) state.conflict = refusedRelease(reply.recovery, last.data.observation, now);
         state.error = reply.error;
       }
     },
@@ -184,6 +182,33 @@ test("a refusal is outdated by its own reason: a wait for a sample by any new sa
   assert.equal(elsewhere.read("pending_elsewhere", 4000, undefined, "2026-01-01T00:00:04Z").error, "已有内存回收请求等待处理。");
 });
 
+test("a lost POST response can only be confirmed by the ID sent with that click", () => {
+  const ownID = step("complete").release.request;
+  const lost = reclaimWindow();
+  lost.read("idle", 0);
+  lost.release({ error: "操作失败" }, 500, 1000, ownID);
+  const waiting = { canRelease: false, shown: "已请求回收，等待采样。", error: "" };
+  assert.deepEqual(lost.read("idle", 0), waiting);
+  assert.deepEqual(lost.read("complete", 4000), waiting, "another window's completion cannot acknowledge this click");
+  assert.deepEqual(lost.read("newer_request_complete", 8000), { canRelease: true, shown: "本次回收已完成。", error: "" });
+
+  const missing = reclaimWindow();
+  missing.read("idle", 0);
+  missing.release({ error: "操作失败" }, 500, 1000, ownID);
+  assert.deepEqual(missing.read("complete", 35999), waiting);
+  assert.deepEqual(missing.read("complete", 36000), { canRelease: true, shown: "回收未完成，请稍后重试。", error: "" });
+});
+
+test("an operation-busy refusal clears on a new idle read even when the sample has not changed", () => {
+  const panel = reclaimWindow();
+  panel.read("idle", 0);
+  const refusal = { status: 409, recovery: "memory-reclaim-busy", error: "Operation busy" };
+  panel.release(refusal, 1000, 1100);
+  assert.equal(panel.read("idle", 0).error, refusal.error, "cached read");
+  assert.equal(panel.read("idle", 4000, undefined, undefined, true).error, refusal.error, "job still running");
+  assert.deepEqual(panel.read("idle", 8000), { canRelease: true, shown: "本次回收已完成。", error: "" });
+});
+
 test("only the running agent's sample can enable a release, as the handler decides", () => {
   const panel = reclaimWindow();
   const previous = step("previous_agent_sample");
@@ -195,13 +220,6 @@ test("only the running agent's sample can enable a release, as the handler decid
   assert.equal(panel.read("current_agent_sample", 4000).canRelease, true);
   panel.release(current.release, 4000);
   assert.equal(panel.read("current_agent_sample", 5000).shown, "已请求回收，等待采样。");
-
-  // A request whose answer was lost is matched by the next request ID.
-  const lost = reclaimWindow();
-  lost.read("idle", 0);
-  lost.release({ error: "操作失败" }, 0);
-  assert.equal(lost.read("idle", 4000).shown, "操作失败");
-  assert.deepEqual(lost.read("complete", 8000), { canRelease: true, shown: "本次回收已完成。", error: "" });
 
   // The handler accepts a sample under ten seconds old; so does the panel.
   for (const name of ["idle", "complete", "newer_request_complete"]) {

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "./api";
 import { InlineSelect } from "./inline-select";
-import { observationIsFresh, pendingRelease, reclaimView, refusedRelease } from "./memory-reclaim-state.mjs";
+import { newReleaseID, observationIsFresh, pendingRelease, reclaimView, refusedRelease } from "./memory-reclaim-state.mjs";
 import { SafetyMessage } from "./safety-message";
 import { useTranslation } from "./interface-language.mjs";
 import { useWindowVisibility } from "./window-visibility";
@@ -23,7 +23,6 @@ async function readResources() {
 function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode }) {
   const tr = useTranslation();
   const observation = data.observation;
-  const sample = observation?.memory_reclaim;
   const [error, setError] = useState("");
   const [pending, setPending] = useState(null);
   const [conflict, setConflict] = useState(null);
@@ -39,7 +38,7 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
   }, [settled]);
   useEffect(() => setUnverified(replaced), [replaced]);
   useEffect(() => {
-    // Keep save errors; only a refused release is outdated by a later sample.
+    // A later read can clear a refused release, never an unrelated save error.
     if (conflictResolved) {
       setConflict(null);
       setError("");
@@ -50,7 +49,6 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
     setError("");
     setConflict(null);
     setSending(body);
-    const previous = sample?.request;
     const sentAt = performance.now();
     if (body.release) {
       setPending(null);
@@ -62,13 +60,16 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
     try {
       const reply = await api("/environment/resources/reclaim", body, "POST", {}, { signal: controller.signal });
       if (!reply?.ok || (body.release ? !reply.request : reply.mode !== body.mode)) throw new Error(tr("操作失败"));
-      if (body.release) setPending(pendingRelease(reply, previous, sentAt, performance.now()));
+      if (body.release) setPending(pendingRelease(reply, body.request_id, sentAt, performance.now()));
       else onMode(reply.mode);
     } catch (e) {
-      // A lost response can still mean the agent accepted the request.
-      if (body.release && !e.status) setPending(pendingRelease(null, previous, sentAt, performance.now()));
-      if (body.release && e.status === 409) setConflict(refusedRelease(e.recovery, observation));
-      setError(e.message);
+      if (body.release && !e.status) {
+        // Don't retry a possibly accepted request. Poll for this click's ID.
+        setPending(pendingRelease(null, body.request_id, sentAt, performance.now()));
+      } else {
+        if (body.release && e.status === 409) setConflict(refusedRelease(e.recovery, observation, performance.now()));
+        setError(e.message);
+      }
     } finally {
       clearTimeout(timer);
       setSending(null);
@@ -94,7 +95,7 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
       {manual ? tr("保留标准保护，每次点击只请求回收一次。") : mode === "smart" ? tr("主机持续发出内存警告时分步回收，警告解除后停止。") : tr("仅在主机内存持续严重紧张时回收。")}
       {ready && " " + tr("切换模式会立即保存，无需重启。")}
     </p>
-    {manual && <button type="button" className="text-button" disabled={!canRelease} onClick={() => submit({ release: true })}>{tr("一键释放内存")}</button>}
+    {manual && <button type="button" className="text-button" disabled={!canRelease} onClick={() => submit({ release: true, request_id: newReleaseID() })}>{tr("一键释放内存")}</button>}
     {error ? <p role="alert" className="error-message"><SafetyMessage message={error} /></p>
       : !sending?.release && feedback && <p role="status" className="field-help">{feedback}</p>}
   </div>;

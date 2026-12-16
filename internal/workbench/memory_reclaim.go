@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,8 +23,9 @@ func (s *Server) memoryReclaim(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goos string) {
 	var in struct {
-		Mode    *string `json:"mode"`
-		Release *bool   `json:"release"`
+		Mode      *string `json:"mode"`
+		Release   *bool   `json:"release"`
+		RequestID *string `json:"request_id"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -32,7 +34,22 @@ func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goo
 		http.Error(w, "请单独选择回收模式或请求一次内存回收。", http.StatusBadRequest)
 		return
 	}
+	var raw [8]byte
+	if in.RequestID != nil {
+		id := *in.RequestID
+		if in.Release == nil || len(id) != hex.EncodedLen(len(raw)) {
+			http.Error(w, "无法提交内存回收请求。", http.StatusBadRequest)
+			return
+		}
+		if _, err := hex.Decode(raw[:], []byte(id)); err != nil || hex.EncodeToString(raw[:]) != id {
+			http.Error(w, "无法提交内存回收请求。", http.StatusBadRequest)
+			return
+		}
+	}
 	if !s.op.TryLock() {
+		if in.Release != nil {
+			w.Header().Set("X-Cage-Recovery", reclaimOperationBusy)
+		}
 		http.Error(w, "另一个操作仍在进行，请稍候", http.StatusConflict)
 		return
 	}
@@ -73,7 +90,17 @@ func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goo
 		http.Error(w, "请等待当前回收结束或新的内存采样。", http.StatusConflict)
 		return
 	}
-	id, err := cage.RequestMemoryRelease(dir, now)
+	var id string
+	if in.RequestID == nil {
+		// Older clients rely on the server to assign the ID.
+		id, err = cage.RequestMemoryRelease(dir, now)
+	} else {
+		if *in.RequestID == status.Reclaim.Request {
+			http.Error(w, "无法提交内存回收请求。", http.StatusBadRequest)
+			return
+		}
+		id, err = cage.RequestMemoryReleaseWithID(dir, now, raw)
+	}
 	if errors.Is(err, cage.ErrMemoryReleasePending) {
 		// This one only once the agent publishes the pending request.
 		w.Header().Set("X-Cage-Recovery", reclaimRequestPending)
@@ -98,6 +125,7 @@ func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goo
 
 // X-Cage-Recovery codes of a refused release.
 const (
+	reclaimOperationBusy  = "memory-reclaim-busy"
 	reclaimWaitSample     = "memory-reclaim-sample"
 	reclaimRequestPending = "memory-reclaim-pending"
 )

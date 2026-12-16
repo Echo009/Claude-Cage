@@ -213,6 +213,47 @@ func TestReclaimReleaseNamesPreviousRequestAndRefusalReason(t *testing.T) {
 	release(http.StatusOK, "")
 }
 
+func TestReclaimCorrelatesLostResponseAndDistinguishesBusy(t *testing.T) {
+	s, dir, write := reclaimInstance(t)
+	if err := writePrivate(cage.MemoryReclaimPath(s.configPath), map[string]cage.MemoryReclaimMode{"mode": cage.MemoryReclaimManual}); err != nil {
+		t.Fatal(err)
+	}
+	write("cage-running.json", map[string]int{"pid": os.Getpid()})
+	now := time.Now()
+	write("cage-resources.json", cage.ResourceStatus{Version: 1, PID: os.Getpid(), UpdatedAt: now, ObservedAt: now,
+		Guest: &cage.ResourceSample{}, Reclaim: &cage.MemoryReclaimStatus{Mode: cage.MemoryReclaimManual, Request: "0000000000000002"}})
+	const click = `{"release":true,"request_id":"0123456789abcdef"}`
+	s.op.Lock()
+	busy := postReclaim(s, click)
+	s.op.Unlock()
+	if busy.Code != 409 || busy.Header().Get("X-Cage-Recovery") != "memory-reclaim-busy" {
+		t.Errorf("busy operation: %d %v", busy.Code, busy.Header())
+	}
+	for _, body := range []string{
+		`{"release":true,"request_id":""}`, `{"release":true,"request_id":"abcd"}`,
+		`{"release":true,"request_id":"not-a-request-id"}`, `{"release":true,"request_id":"0000000000000002"}`,
+		`{"mode":"smart","request_id":"0123456789abcdef"}`,
+	} {
+		if w := postReclaim(s, body); w.Code != 400 {
+			t.Errorf("accepted invalid input %s: %d", body, w.Code)
+		}
+	}
+	w := postReclaim(s, click)
+	var reply struct{ Request, Previous string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.Request != "0123456789abcdef" || reply.Previous != "0000000000000002" {
+		t.Fatalf("wrong receipt: %d %s", w.Code, w.Body.String())
+	}
+	// The hostagent must see the very same ID even if the response never arrives.
+	data, err := os.ReadFile(filepath.Join(dir, "memory-release-request.json"))
+	var reserved struct{ ID string }
+	if err != nil || json.Unmarshal(data, &reserved) != nil || reserved.ID != reply.Request {
+		t.Fatalf("reservation: %s (%v)", data, err)
+	}
+	if again := postReclaim(s, click); again.Code != 409 || again.Header().Get("X-Cage-Recovery") != "memory-reclaim-pending" {
+		t.Fatalf("pending release: %d %v", again.Code, again.Header())
+	}
+}
+
 func TestVZWarningDiagnosticPreservesHostPressure(t *testing.T) {
 	status := cage.ResourceStatus{Guest: &cage.ResourceSample{}, ObservedAt: time.Now(), HostWarning: true, Reclaim: &cage.MemoryReclaimStatus{Mode: cage.MemoryReclaimSmart}}
 	if line := formatResourcePressure(status, nil); !strings.Contains(line, "host_pressure=false host_memory_warning=true") {

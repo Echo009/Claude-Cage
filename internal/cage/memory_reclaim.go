@@ -112,6 +112,12 @@ func RequestMemoryRelease(instanceDir string, now time.Time) (string, error) {
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", err
 	}
+	return RequestMemoryReleaseWithID(instanceDir, now, raw)
+}
+
+// RequestMemoryReleaseWithID reserves the same one-shot request using an ID
+// known to the caller before submission, even if the response is lost.
+func RequestMemoryReleaseWithID(instanceDir string, now time.Time, raw [8]byte) (string, error) {
 	request := memoryReleaseRequest{ID: hex.EncodeToString(raw[:]), RequestedAt: now.UTC()}
 	data, err := json.Marshal(request)
 	if err != nil {
