@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "./api";
 import { InlineSelect } from "./inline-select";
-import { observationIsFresh, reclaimStateKey, reclaimView } from "./memory-reclaim-state.mjs";
+import { observationIsFresh, pendingRelease, reclaimView, refusedRelease } from "./memory-reclaim-state.mjs";
 import { SafetyMessage } from "./safety-message";
 import { useTranslation } from "./interface-language.mjs";
 import { useWindowVisibility } from "./window-visibility";
@@ -51,6 +51,7 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
     setConflict(null);
     setSending(body);
     const previous = sample?.request;
+    const sentAt = performance.now();
     if (body.release) {
       setPending(null);
       setUnverified(null);
@@ -61,12 +62,12 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
     try {
       const reply = await api("/environment/resources/reclaim", body, "POST", {}, { signal: controller.signal });
       if (!reply?.ok || (body.release ? !reply.request : reply.mode !== body.mode)) throw new Error(tr("操作失败"));
-      if (body.release) setPending({ id: reply.request, previous, deadline: performance.now() + 35000 });
+      if (body.release) setPending(pendingRelease(reply, previous, sentAt, performance.now()));
       else onMode(reply.mode);
     } catch (e) {
       // A lost response can still mean the agent accepted the request.
-      if (body.release && !e.status) setPending({ previous, deadline: performance.now() + 35000 });
-      if (body.release && e.status === 409) setConflict(reclaimStateKey(observation));
+      if (body.release && !e.status) setPending(pendingRelease(null, previous, sentAt, performance.now()));
+      if (body.release && e.status === 409) setConflict(refusedRelease(e.recovery, observation));
       setError(e.message);
     } finally {
       clearTimeout(timer);

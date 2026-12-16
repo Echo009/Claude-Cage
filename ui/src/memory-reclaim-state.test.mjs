@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { observationIsFresh, reclaimFeedback, reclaimStateKey, reclaimView, showsReclaimFeedback } from "./memory-reclaim-state.mjs";
+import { observationIsFresh, pendingRelease, reclaimFeedback, reclaimView, refusedRelease, showsReclaimFeedback } from "./memory-reclaim-state.mjs";
 
 const tr = text => text;
 const restoringAfterStop = "本次回收已停止，正在恢复环境内存上限…";
@@ -23,9 +23,12 @@ function reclaimWindow() {
   let state = { pending: null, conflict: null, unverified: null, error: "" };
   let last;
   return {
-    read(name, now, change = sample => sample) {
+    // The fixture normalizes sample times; observedAt tells samples apart.
+    read(name, now, change = sample => sample, observedAt) {
       const { resources } = step(name);
-      const data = { ...resources, observation: { ...resources.observation, memory_reclaim: change(resources.observation.memory_reclaim) }, readStartedAt: now };
+      const observation = { ...resources.observation, memory_reclaim: change(resources.observation.memory_reclaim) };
+      if (observedAt) observation.observed_at = observation.updated_at = observedAt;
+      const data = { ...resources, observation, readStartedAt: now };
       const fresh = !data.observation.error && observationIsFresh(data, now);
       for (;;) {
         const view = reclaimView({ data, running: true, busy: false, fresh, ...state }, tr);
@@ -39,15 +42,15 @@ function reclaimWindow() {
       return { canRelease: last.view.canRelease, shown: state.error || last.view.feedback, error: state.error };
     },
     // The click on the release button, answered as the handler answered it.
-    release(reply, now) {
+    release(reply, sentAt, now = sentAt) {
       assert.equal(last.view.canRelease, true, "the button was disabled");
       const previous = last.data.observation.memory_reclaim?.request;
       state = { pending: null, conflict: null, unverified: null, error: "" };
-      if (reply.status === 200) state.pending = { id: reply.request, previous, deadline: now + 35000 };
+      if (reply.status === 200) state.pending = pendingRelease(reply, previous, sentAt, now);
       else {
         // A lost response can still mean the agent accepted the request.
-        if (!reply.status) state.pending = { previous, deadline: now + 35000 };
-        if (reply.status === 409) state.conflict = reclaimStateKey(last.data.observation);
+        if (!reply.status) state.pending = pendingRelease(null, previous, sentAt, now);
+        if (reply.status === 409) state.conflict = refusedRelease(reply.recovery, last.data.observation);
         state.error = reply.error;
       }
     },
@@ -131,6 +134,54 @@ test("a result replaced by a newer request is unverifiable, not failed, and curr
   own.read("idle", 0);
   own.release(step("idle").release, 0);
   assert.equal(own.read("complete", late).shown, "本次回收已完成。");
+});
+
+test("a release accepted after another window's unseen request waits for its own result (1 → 3 → 2 → 3)", () => {
+  // Window A last saw request 1. Before its next poll, window B's request 2
+  // was published; A's click is accepted as request 3 after it.
+  const accepted = step("complete").release;
+  assert.equal(step("idle").resources.observation.memory_reclaim.request, "0000000000000001");
+  assert.deepEqual([accepted.request, accepted.previous], ["0000000000000003", step("complete").resources.observation.memory_reclaim.request]);
+  const a = reclaimWindow();
+  a.read("idle", 0);
+  a.release(accepted, 1000, 1100);
+  assert.deepEqual(a.read("idle", 0), { canRelease: false, shown: "已请求回收，等待采样。", error: "" },
+    "the render immediately after POST still has the cached read of request 1");
+  assert.deepEqual(a.read("complete", 2000), { canRelease: false, shown: "已请求回收，等待采样。", error: "" },
+    "request 2 was published before request 3, so it neither answers nor replaces it");
+  assert.deepEqual(a.read("newer_request_complete", 6000), { canRelease: true, shown: "本次回收已完成。", error: "" });
+
+  // Request 3 never shows up: after its lifetime a retry is offered.
+  const lost = reclaimWindow();
+  lost.read("idle", 0);
+  lost.release(accepted, 0);
+  assert.deepEqual(lost.read("complete", 36000), { canRelease: true, shown: "回收未完成，请稍后重试。", error: "" });
+});
+
+test("a refusal is outdated by its own reason: a wait for a sample by any new sample, a pending request by its result", () => {
+  const refused = step("sample_expired_on_arrival").release;
+  assert.deepEqual([refused.status, refused.recovery], [409, "memory-reclaim-sample"]);
+  const panel = reclaimWindow();
+  assert.equal(panel.read("sample_expired_on_arrival", 0).canRelease, true);
+  // The reason is a code: the message may be translated.
+  const message = "Attendez la fin de la libération en cours ou la prochaine mesure de mémoire.";
+  panel.release({ ...refused, error: message }, 9900);
+  assert.equal(panel.read("sample_expired_on_arrival", 9950).shown, message, "the sample it was refused against");
+  // Two later samples with new times; process, request and state unchanged.
+  for (const [now, observedAt] of [[13000, "2026-01-01T00:00:04Z"], [17000, "2026-01-01T00:00:08Z"]]) {
+    assert.deepEqual(panel.read("same_state_new_sample", now, undefined, observedAt), { canRelease: true, shown: "本次回收已完成。", error: "" }, observedAt);
+  }
+  const accepted = step("same_state_new_sample").release;
+  assert.equal(accepted.status, 200, "the handler accepts a release on that sample");
+  panel.release(accepted, 17000);
+  assert.equal(panel.read("same_state_new_sample", 18000, undefined, "2026-01-01T00:00:12Z").shown, "已请求回收，等待采样。");
+
+  // A request pending elsewhere still applies to a new sample in the same state.
+  const elsewhere = reclaimWindow();
+  elsewhere.read("pending_elsewhere", 0);
+  assert.equal(step("pending_elsewhere").release.recovery, "memory-reclaim-pending");
+  elsewhere.release(step("pending_elsewhere").release, 0);
+  assert.equal(elsewhere.read("pending_elsewhere", 4000, undefined, "2026-01-01T00:00:04Z").error, "已有内存回收请求等待处理。");
 });
 
 test("only the running agent's sample can enable a release, as the handler decides", () => {

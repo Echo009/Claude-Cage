@@ -18,8 +18,11 @@ let serverOffset = 0;
 let failRead = false;
 let reject = false;
 let pendingElsewhere = false;
+let refuseSample = false;
+let publishedElsewhere;
 let immediateResult;
 let holdRead;
+let resumeRead;
 let releaseID = 0;
 const actions = [];
 const allocationWrites = [];
@@ -64,10 +67,23 @@ const { browser, page, errors } = await createWorkbench({
         return route.fulfill({ json: { ok: true, mode: body.mode } });
       }
       // Another window's request still holds the reservation.
-      if (pendingElsewhere) return route.fulfill({ status: 409, contentType: "text/plain; charset=utf-8", body: "已有内存回收请求等待处理。\n" });
+      if (pendingElsewhere) return route.fulfill({ status: 409, headers: { "X-Cage-Recovery": "memory-reclaim-pending" }, contentType: "text/plain; charset=utf-8", body: "已有内存回收请求等待处理。\n" });
+      // The sample expired just as the request arrived.
+      if (refuseSample) {
+        // Hold the next read so the test sees the refusal before any new sample.
+        holdRead = new Promise(resolve => { resumeRead = resolve; });
+        return route.fulfill({ status: 409, headers: { "X-Cage-Recovery": "memory-reclaim-sample" }, contentType: "text/plain; charset=utf-8", body: "请等待当前回收结束或新的内存采样。\n" });
+      }
+      // Another window's request was published after this page's last read.
+      if (publishedElsewhere) {
+        sample = publishedElsewhere;
+        publishedElsewhere = null;
+        holdRead = new Promise(resolve => { resumeRead = resolve; });
+      }
+      const previous = sample?.request ?? "";
       const request = String(++releaseID).padStart(16, "0");
       if (immediateResult) sample = { mode: "manual", active: false, trigger: "manual", request, result: immediateResult };
-      return route.fulfill({ json: { ok: true, request } });
+      return route.fulfill({ json: { ok: true, request, previous } });
     });
   },
 });
@@ -79,6 +95,7 @@ const restart = panel.getByRole("button", { name: "重启并应用已保存配�
 const usage = panel.locator(".setting-summary-row").filter({ hasText: "环境内存用量" });
 const memory = panel.getByLabel("内存上限（GiB）");
 const feedback = text => panel.getByText(text, { exact: true }).waitFor();
+const nextRead = () => page.waitForResponse(response => response.url().endsWith("/api/environment/resources") && response.request().method() === "GET");
 const visible = value => page.evaluate(value => {
   window.cageWindowVisible = value;
   window.dispatchEvent(new Event("cage-window-visibility"));
@@ -226,6 +243,41 @@ try {
   assert.equal(await refused.count(), 0);
   pendingElsewhere = false;
 
+  // This page last saw request bb. Before its next poll another window's
+  // request dd is published, and this click is accepted after it: 1 → 3 → 2 → 3.
+  publishedElsewhere = { mode: "manual", active: false, trigger: "manual", request: "00000000000000dd", result: "complete", steps: 1 };
+  await release.click();
+  await feedback("已请求回收，等待采样。");
+  assert.equal(releaseID, 7);
+  assert.equal(await release.isDisabled(), true, "the cached read cannot clear the accepted request");
+  const earlierResult = nextRead();
+  resumeRead();
+  await (await earlierResult).finished();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await panel.getByText("已有较新的回收请求，无法核实此前请求的结果。").count(), 0, "a request published before this one does not replace it");
+  assert.equal(await panel.getByText("已请求回收，等待采样。", { exact: true }).count(), 1);
+  assert.equal(await release.isDisabled(), true, "still waiting for this request");
+  sample = { ...sample, request: "0000000000000007" };
+  await feedback("本次回收已完成。");
+  await panel.locator("button:enabled").and(release).waitFor();
+
+  // The sample expired just as the click arrived. Two later samples report
+  // the same process, request and state at new times: the refusal is outdated.
+  refuseSample = true;
+  await release.click();
+  const waitSample = panel.getByRole("alert").filter({ hasText: "请等待当前回收结束或新的内存采样。" });
+  await waitSample.waitFor();
+  refuseSample = false;
+  const firstRead = nextRead();
+  resumeRead();
+  await (await firstRead).finished();
+  await (await nextRead()).finished();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await waitSample.count(), 0, "a new sample outdates a wait for a new sample");
+  await feedback("本次回收已完成。");
+  assert.equal(await release.isEnabled(), true);
+  assert.equal(releaseID, 7, "the refused click was not accepted");
+
   // A smart pass interrupted by the switch to manual still holds the release
   // until the guest confirms the full budget, and the page says why.
   sample = { mode: "manual", active: false, trigger: "host_warning", result: "mode_changed", restore_pending: true, steps: 2 };
@@ -281,5 +333,5 @@ try {
   await open(true);
   assert.equal(await mode.count(), 0);
   assert.deepEqual(errors, []);
-  console.log("Memory reclaim: modes, stale polls, draft isolation, one-shot feedback, failures and unsupported runtimes passed.");
+  console.log("Memory reclaim: modes, stale polls, draft isolation, one-shot feedback, request order, refusal reasons, failures and unsupported runtimes passed.");
 } finally { await browser.close(); }

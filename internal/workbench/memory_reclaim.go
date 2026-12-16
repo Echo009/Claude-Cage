@@ -67,11 +67,16 @@ func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goo
 	if err != nil || !runningAgentSample(dir, status) || status.Error != "" || status.Guest == nil || age < -5*time.Second || age > 10*time.Second ||
 		status.Reclaim == nil || status.Reclaim.Mode != cage.MemoryReclaimManual ||
 		status.Reclaim.Active || status.Reclaim.RestorePending {
+		// Windows tell the refusals apart by code, never by the translated
+		// text: this one is outdated by the next sample of the running agent.
+		w.Header().Set("X-Cage-Recovery", reclaimWaitSample)
 		http.Error(w, "请等待当前回收结束或新的内存采样。", http.StatusConflict)
 		return
 	}
 	id, err := cage.RequestMemoryRelease(dir, now)
 	if errors.Is(err, cage.ErrMemoryReleasePending) {
+		// This one only once the agent publishes the pending request.
+		w.Header().Set("X-Cage-Recovery", reclaimRequestPending)
 		http.Error(w, "已有内存回收请求等待处理。", http.StatusConflict)
 		return
 	}
@@ -79,8 +84,23 @@ func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goo
 		http.Error(w, "无法提交内存回收请求。", http.StatusInternalServerError)
 		return
 	}
-	jsonReply(w, map[string]any{"ok": true, "request": id})
+	// Request IDs carry no order. Name the latest request published before
+	// this one was accepted, so that a window that has not yet seen it can
+	// still tell it from a newer one. The agent publishes a result before
+	// releasing its reservation, so a result published after the check above
+	// is already in the status file.
+	previous := status.Reclaim.Request
+	if after, err := cage.ReadResourceStatus(dir); err == nil && after.PID == status.PID && after.Reclaim != nil && after.Reclaim.Request != id {
+		previous = after.Reclaim.Request
+	}
+	jsonReply(w, map[string]any{"ok": true, "request": id, "previous": previous})
 }
+
+// X-Cage-Recovery codes of a refused release.
+const (
+	reclaimWaitSample     = "memory-reclaim-sample"
+	reclaimRequestPending = "memory-reclaim-pending"
+)
 
 // runningAgentSample reports whether the hostagent recorded for the running
 // instance wrote status. It records the instance and samples resources in

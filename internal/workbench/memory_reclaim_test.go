@@ -145,10 +145,14 @@ func TestReclaimSettingsAndManualRequest(t *testing.T) {
 	status.PID = os.Getpid()
 	write("cage-resources.json", status)
 	var result struct {
-		Request string `json:"request"`
+		Request  string  `json:"request"`
+		Previous *string `json:"previous"`
 	}
 	if err := json.Unmarshal([]byte(post(release, 200)), &result); err != nil || result.Request == "" {
 		t.Fatalf("missing request ID: %v", err)
+	}
+	if result.Previous == nil || *result.Previous != "" {
+		t.Fatalf("no request was published before this one, got previous %v", result.Previous)
 	}
 	post(release, 409) // still pending
 	post(`{"mode":"standard"}`, 200)
@@ -156,6 +160,57 @@ func TestReclaimSettingsAndManualRequest(t *testing.T) {
 	if s.jobs.snapshot().Running {
 		t.Fatal("reclaim must not restart the environment")
 	}
+}
+
+// Request IDs carry no order, and a refusal's text is translated. The reply
+// names the request published before the new one, and a refusal its reason.
+func TestReclaimReleaseNamesPreviousRequestAndRefusalReason(t *testing.T) {
+	s, dir, write := reclaimInstance(t)
+	if err := writePrivate(cage.MemoryReclaimPath(s.configPath), map[string]cage.MemoryReclaimMode{"mode": cage.MemoryReclaimManual}); err != nil {
+		t.Fatal(err)
+	}
+	write("cage-running.json", map[string]int{"pid": os.Getpid()})
+	publish := func(observed time.Time, reclaim cage.MemoryReclaimStatus) {
+		t.Helper()
+		reclaim.Mode = cage.MemoryReclaimManual
+		write("cage-resources.json", cage.ResourceStatus{Version: 1, PID: os.Getpid(), UpdatedAt: observed, ObservedAt: observed,
+			Guest: &cage.ResourceSample{}, Reclaim: &reclaim})
+	}
+	release := func(want int, recovery string) map[string]any {
+		t.Helper()
+		w := postReclaim(s, `{"release":true}`)
+		if w.Code != want {
+			t.Fatalf("release returned %d, want %d: %s", w.Code, want, w.Body.String())
+		}
+		if got := w.Header().Get("X-Cage-Recovery"); got != recovery {
+			t.Errorf("release returned %d with recovery %q, want %q", w.Code, got, recovery)
+		}
+		var reply map[string]any
+		if want == http.StatusOK {
+			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return reply
+	}
+	// Another window's request was published after this window's last read.
+	const other = "00000000000000b2"
+	publish(time.Now(), cage.MemoryReclaimStatus{Trigger: "manual", Request: other, Result: "complete", Steps: 1})
+	if reply := release(http.StatusOK, ""); reply["previous"] != other || reply["request"] == other {
+		t.Errorf("reply must name the request published before it: %v", reply)
+	}
+	release(http.StatusConflict, reclaimRequestPending)
+	if err := os.Remove(filepath.Join(dir, "memory-release-request.json")); err != nil {
+		t.Fatal(err)
+	}
+	// The sample expired as the request arrived: the same state in a new
+	// sample is enough.
+	publish(time.Now().Add(-11*time.Second), cage.MemoryReclaimStatus{Trigger: "manual", Request: other, Result: "complete", Steps: 1})
+	release(http.StatusConflict, reclaimWaitSample)
+	publish(time.Now(), cage.MemoryReclaimStatus{Active: true, Trigger: "manual", Request: other})
+	release(http.StatusConflict, reclaimWaitSample)
+	publish(time.Now(), cage.MemoryReclaimStatus{Trigger: "manual", Request: other, Result: "complete", Steps: 1})
+	release(http.StatusOK, "")
 }
 
 func TestVZWarningDiagnosticPreservesHostPressure(t *testing.T) {

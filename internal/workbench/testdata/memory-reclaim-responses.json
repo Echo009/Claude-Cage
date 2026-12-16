@@ -41,7 +41,8 @@
       },
       "release": {
         "status": 200,
-        "request": "0000000000000002"
+        "request": "0000000000000002",
+        "previous": "0000000000000001"
       }
     },
     {
@@ -84,7 +85,8 @@
       },
       "release": {
         "status": 409,
-        "error": "已有内存回收请求等待处理。"
+        "error": "已有内存回收请求等待处理。",
+        "recovery": "memory-reclaim-pending"
       }
     },
     {
@@ -128,7 +130,8 @@
       },
       "release": {
         "status": 409,
-        "error": "请等待当前回收结束或新的内存采样。"
+        "error": "请等待当前回收结束或新的内存采样。",
+        "recovery": "memory-reclaim-sample"
       }
     },
     {
@@ -171,7 +174,8 @@
       },
       "release": {
         "status": 200,
-        "request": "0000000000000003"
+        "request": "0000000000000003",
+        "previous": "0000000000000002"
       }
     },
     {
@@ -253,7 +257,8 @@
       },
       "release": {
         "status": 409,
-        "error": "请等待当前回收结束或新的内存采样。"
+        "error": "请等待当前回收结束或新的内存采样。",
+        "recovery": "memory-reclaim-sample"
       }
     },
     {
@@ -292,7 +297,96 @@
       },
       "release": {
         "status": 200,
-        "request": "0000000000000004"
+        "request": "0000000000000004",
+        "previous": ""
+      }
+    },
+    {
+      "name": "sample_expired_on_arrival",
+      "resources": {
+        "memory_reclaim_mode": "manual",
+        "memory_reclaim_sample_current": true,
+        "observation": {
+          "cpu_percent": 0,
+          "cpus": 4,
+          "guest": {
+            "available_bytes": 8589934592,
+            "balloon_bytes": 0,
+            "boot_id": "00000000-1234-1234-1234-123456789012",
+            "memory_stall_percent": 0,
+            "oom_kills": 0,
+            "swap_free_bytes": 0,
+            "swap_total_bytes": 0,
+            "total_bytes": 12884901888
+          },
+          "host_pressure": false,
+          "maximum_bytes": 12884901888,
+          "memory_reclaim": {
+            "active": false,
+            "mode": "manual",
+            "request": "0000000000000004",
+            "result": "complete",
+            "steps": 1,
+            "trigger": "manual"
+          },
+          "observed_at": "2026-01-01T00:00:00Z",
+          "pid": 1000,
+          "pressure": false,
+          "target_bytes": 12884901888,
+          "updated_at": "2026-01-01T00:00:00Z",
+          "version": 1
+        },
+        "observation_age_ms": 0,
+        "running": true
+      },
+      "release": {
+        "status": 409,
+        "error": "请等待当前回收结束或新的内存采样。",
+        "recovery": "memory-reclaim-sample"
+      }
+    },
+    {
+      "name": "same_state_new_sample",
+      "resources": {
+        "memory_reclaim_mode": "manual",
+        "memory_reclaim_sample_current": true,
+        "observation": {
+          "cpu_percent": 0,
+          "cpus": 4,
+          "guest": {
+            "available_bytes": 8589934592,
+            "balloon_bytes": 0,
+            "boot_id": "00000000-1234-1234-1234-123456789012",
+            "memory_stall_percent": 0,
+            "oom_kills": 0,
+            "swap_free_bytes": 0,
+            "swap_total_bytes": 0,
+            "total_bytes": 12884901888
+          },
+          "host_pressure": false,
+          "maximum_bytes": 12884901888,
+          "memory_reclaim": {
+            "active": false,
+            "mode": "manual",
+            "request": "0000000000000004",
+            "result": "complete",
+            "steps": 1,
+            "trigger": "manual"
+          },
+          "observed_at": "2026-01-01T00:00:00Z",
+          "pid": 1000,
+          "pressure": false,
+          "target_bytes": 12884901888,
+          "updated_at": "2026-01-01T00:00:00Z",
+          "version": 1
+        },
+        "observation_age_ms": 0,
+        "running": true
+      },
+      "release": {
+        "status": 200,
+        "request": "0000000000000005",
+        "previous": "0000000000000004"
       }
     }
   ]

@@ -42,9 +42,31 @@ export function reclaimStateKey(observation) {
   return JSON.stringify([observation?.pid, sample?.mode, sample?.request, sample?.active, sample?.restore_pending, sample?.result]);
 }
 
+// The server may have seen a request this window missed. With a lost
+// response we can only compare against the last request this window saw.
+export function pendingRelease(reply, seen, sentAt, now) {
+  return {
+    id: reply?.request,
+    previous: typeof reply?.previous === "string" ? reply.previous : seen,
+    sentAt,
+    deadline: now + 35000,
+  };
+}
+
+// A release refused with 409, and what makes the refusal outdated. The
+// handler names its reason in X-Cage-Recovery; the translated text is never
+// compared. Waiting for a new sample ends with the next sample of the running
+// agent, even one in the same state. Any other refusal, such as a request
+// still pending elsewhere, ends only once the agent reports another state.
+export function refusedRelease(recovery, observation) {
+  return {
+    key: reclaimStateKey(observation),
+    sample: recovery === "memory-reclaim-sample" ? observation?.observed_at ?? null : undefined,
+  };
+}
+
 // Everything the panel derives from one read of the resources endpoint.
-// pending is the release this window submitted ({id, previous, deadline}),
-// conflict the reclaim state a release was refused against with 409, and
+// pending tracks this window's release, conflict a refusal with 409, and
 // unverified a later request that replaced this window's own result.
 export function reclaimView({ data, running, busy, fresh, pending, conflict, unverified }, tr) {
   const mode = data.memory_reclaim_mode;
@@ -55,7 +77,9 @@ export function reclaimView({ data, running, busy, fresh, pending, conflict, unv
   // for its reclaim state.
   const ready = Boolean(running && !data.memory_reclaim_restart_required && data.memory_reclaim_sample_current === true &&
     fresh && observation?.guest && sample?.mode === mode);
-  const latest = ready ? sample.request : undefined;
+  // After POST the panel redraws with the cached read. Only a read started
+  // after the click can answer or supersede this window's request.
+  const latest = ready && (!pending || data.readStartedAt > pending.sentAt) ? sample.request : undefined;
   const observed = Boolean(pending && latest && (pending.id ? latest === pending.id : latest !== pending.previous));
   // The agent keeps only the latest result. A request published after this
   // window's own means that result can no longer be read: unverifiable, not
@@ -67,6 +91,10 @@ export function reclaimView({ data, running, busy, fresh, pending, conflict, unv
   const replaced = manual && latest && (superseded || latest === unverified) ? latest : null;
   const canRelease = Boolean(manual && ready && sample.active === false && !sample.restore_pending && !busy &&
     (!pending || expired || superseded));
+  const conflictResolved = Boolean(conflict && (!running || !manual || (ready && (
+    reclaimStateKey(observation) !== conflict.key ||
+    (conflict.sample !== undefined && observation.observed_at !== conflict.sample)
+  ))));
   let feedback = "";
   if (manual && !running) feedback = tr("环境未运行");
   else if (data.memory_reclaim_restart_required) feedback = tr("请重启环境以应用内存回收模式。");
@@ -84,7 +112,6 @@ export function reclaimView({ data, running, busy, fresh, pending, conflict, unv
     // Kept while samples still show the replacing request; an unready read
     // neither confirms nor drops it.
     unverified: !manual || !running ? null : replaced ?? (ready ? null : unverified ?? null),
-    // A refusal is outdated once the agent reports a different state.
-    conflictResolved: Boolean(conflict &&(!running || !manual || (ready && reclaimStateKey(observation) !== conflict))),
+    conflictResolved,
   };
 }
