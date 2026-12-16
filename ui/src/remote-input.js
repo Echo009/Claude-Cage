@@ -22,7 +22,8 @@ export function installRemoteInput(
   const listeners = [],
     handled = new Set(),
     physical = new Set(),
-    remote = new Map();
+    remote = new Map(),
+    suspendedOption = new Map();
   let lastText = "",
     copyRequested = false,
     copyContext = "",
@@ -64,7 +65,7 @@ export function installRemoteInput(
   target.className = "remote-text-input";
   target.style.cssText = "position:fixed;left:0;top:0";
   container.append(target);
-  transport.setKeyboardTarget(target);
+  const releaseKeyboardKey = transport.setKeyboardTarget(target);
   const on = (object, type, fn, options) => {
     object.addEventListener(type, fn, options);
     listeners.push(() => object.removeEventListener(type, fn, options));
@@ -468,13 +469,19 @@ export function installRemoteInput(
     }
   });
   // Alt+click and Alt+drag need the modifier in the guest before the button.
-  on(container, "pointerdown", () => sendPendingAlt(), true);
+  on(container, "pointerdown", event => {
+    sendPendingAlt();
+    if (event.altKey) restoreOption();
+  }, true);
   on(container, "pointerup", () => {
     acted();
     setTimeout(() => void syncCaret(), 50);
   });
   // Scrolling moves the caret without moving focus.
-  on(container, "wheel", acted, { capture: true, passive: true });
+  on(container, "wheel", event => {
+    if (event.altKey) restoreOption();
+    acted();
+  }, { capture: true, passive: true });
   const say = (text) => {
     if (!disposed) onStatus(text);
   };
@@ -650,8 +657,29 @@ export function installRemoteInput(
     transport.sendKey(sym, code, true);
     remote.set(code, sym);
   };
+  // Option can be held by noVNC or by an earlier Command chord. Keep it
+  // released across word repeats, then restore it only for another gesture.
+  const suspendOption = () => {
+    for (const code of ["AltLeft", "AltRight"]) {
+      if (!physical.has(code) || suspendedOption.has(code)) continue;
+      let sym = remote.get(code);
+      if (sym !== undefined) {
+        transport.sendKey(sym, code, false);
+        remote.delete(code);
+      } else sym = releaseKeyboardKey?.(code);
+      if (sym != null) suspendedOption.set(code, sym);
+    }
+  };
+  const restoreOption = () => {
+    for (const [code, sym] of suspendedOption) {
+      transport.sendKey(sym, code, true);
+      remote.set(code, sym);
+    }
+    suspendedOption.clear();
+  };
   const release = () => {
     pendingAlt = null;
+    suspendedOption.clear();
     flushText();
     cancelCopy();
     cancelSymbols();
@@ -709,6 +737,10 @@ export function installRemoteInput(
           /^Key[A-Z]$/.test(code) &&
           !/^[a-z]$/i.test(event.key),
         key = malformedCommandLetter ? code[3].toLowerCase() : shortcutKey(event, code);
+      const wordEdit = mapping && event.altKey && !event.metaKey && !event.ctrlKey &&
+        (["ArrowLeft", "ArrowRight"].includes(event.key) ||
+         (!event.shiftKey && ["Backspace", "Delete"].includes(event.key)));
+      if (!wordEdit && event.altKey && event.key !== "Shift" && event.key !== "Alt") restoreOption();
       if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) physical.add(code);
       if (event.key === "Shift") {
         const sym = getKeysym(event);
@@ -766,11 +798,8 @@ export function installRemoteInput(
         }
         return;
       }
-      if (
-        mapping &&
-        event.metaKey &&
-        !["Meta", "Shift", "Control", "Alt", "CapsLock"].includes(event.key)
-      ) {
+      if (wordEdit || (mapping && event.metaKey &&
+          !["Meta", "Shift", "Control", "Alt", "CapsLock"].includes(event.key))) {
         let sym = getKeysym(event);
         if (
           (malformedCommandLetter || sym === null || sym < 32) &&
@@ -786,7 +815,10 @@ export function installRemoteInput(
               ? [0xffe2, "ShiftRight"]
               : [0xffe1, "ShiftLeft"];
           transport.sendKey(...modifier, true);
-          if (event.shiftKey) transport.sendKey(...shift, true);
+          // Ctrl must be down before releasing Option to avoid a lone Alt
+          // tap opening the application menu.
+          if (wordEdit) suspendOption();
+          if (event.shiftKey && !remote.has(shift[1])) transport.sendKey(...shift, true);
           transport.sendKey(sym, code, true);
           transport.sendKey(sym, code, false);
           if (event.shiftKey && !held("Shift")) transport.sendKey(...shift, false);
@@ -838,6 +870,7 @@ export function installRemoteInput(
       // noVNC ignores releases for keys it never sent. Let keyup through so a
       // modifier pressed before composition can still be released normally.
       physical.delete(code);
+      suspendedOption.delete(code);
       if (pendingAlt?.[1] === code) {
         const [sym] = pendingAlt;
         pendingAlt = null;

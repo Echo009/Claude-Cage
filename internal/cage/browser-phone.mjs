@@ -8,7 +8,8 @@ import { createConnection } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { phoneError, startPhoneProxy, webAddress } from "./browser-phone-network.mjs";
-import { PhoneHistoryStore } from "./browser-history.mjs";
+import { PhoneHistoryStore, navigationEntry } from "./browser-history.mjs";
+import { defaultBrowserExecutable, separateBrowserGroup, stopFailedBrowser } from "./browser-launch.mjs";
 
 const idleTimeout = 2 * 60 * 1000;
 const maxPhoneBrowsers = 8;
@@ -127,8 +128,10 @@ class BrowserPipe {
   constructor(binary, args, env) {
     this.calls = new Map();
     this.sequence = 0;
+    this.detached = separateBrowserGroup(binary);
     this.process = spawn(binary, args, {
       stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+      detached: this.detached,
       ...(env ? { env } : {}),
     });
     this.closed = new Promise(resolve => this.process.once("close", resolve));
@@ -141,8 +144,8 @@ class BrowserPipe {
     };
     this.process.on("error", disconnected);
     this.process.once("exit", disconnected);
-    for (const stream of this.process.stdio.slice(3)) stream.on("error", disconnected);
-    this.process.stdio[4].on("data", data => {
+    for (const stream of this.process.stdio.slice(3)) stream?.on("error", disconnected);
+    this.process.stdio[4]?.on("data", data => {
       let end;
       while ((end = data.indexOf(0)) !== -1) {
         buffered.push(data.subarray(0, end));
@@ -150,6 +153,7 @@ class BrowserPipe {
         try { event = JSON.parse(Buffer.concat(buffered)); } catch { disconnected(); return; }
         data = data.subarray(end + 1);
         buffered = [];
+        if (!event || typeof event !== "object") { disconnected(); return; }
         if (!event.id) { this.onEvent?.(event); continue; }
         const call = this.calls.get(event.id);
         if (!call) continue;
@@ -175,7 +179,8 @@ class BrowserPipe {
       });
     } finally { clearTimeout(timer); this.calls.delete(id); }
   }
-  async close() {
+  async close(failedStart = false) {
+    if (failedStart) return stopFailedBrowser(this.process, this.detached);
     if (!this.dead) void this.send("Browser.close").catch(() => {});
     const timeout = setTimeout(() => this.process.kill("SIGKILL"), 1800);
     try { await this.closed; } finally { clearTimeout(timeout); }
@@ -215,11 +220,11 @@ async function saveLanguage(profile, language) {
 }
 
 export class PhoneBrowser {
-  constructor({ binary = "/usr/bin/chromium", directory = "/home/cage-browser/phone-profiles",
+  constructor({ binary = defaultBrowserExecutable, launchBrowser = start => start(binary), directory = "/home/cage-browser/phone-profiles",
                 language = process.env.BROWSER_LANG || "en-US", connect, pipeFactory,
                 xserver = process.platform === "linux" ? "/usr/bin/Xtigervnc" : "",
                 displayFactory, maxSessions = maxPhoneBrowsers } = {}) {
-    this.binary = binary;
+    this.launchBrowser = launchBrowser;
     this.directory = directory;
     this.language = language;
     this.connect = connect;
@@ -231,7 +236,7 @@ export class PhoneBrowser {
     this.historyStore = new PhoneHistoryStore({ directory: this.directory, validateURL: webAddress });
     this.sessions = new Map(); // profile -> session
     this.sessionById = new Map(); // id -> profile
-    this.opening = new Set(); // profiles currently launching
+    this.opening = new Map(); // profile -> cancellable launch before session publication
     this.lanes = new Map(); // profile -> { queue, pending }
     this.usedDisplays = new Set();
   }
@@ -287,9 +292,14 @@ export class PhoneBrowser {
         if (this.sessions.size + this.opening.size >= this.maxSessions) {
           throw phoneError(409, "同时打开的远程浏览器数量已达上限");
         }
-        this.opening.add(profile);
-        try { await this.open(input.id, profile, size, url, signal); }
+        const controller = new AbortController();
+        const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+        const task = this.open(input.id, profile, size, url, combined);
+        this.opening.set(profile, { controller, task });
+        this.sessionById.set(input.id, profile);
+        try { await task; }
         catch (error) {
+          if (this.sessionById.get(input.id) === profile) this.sessionById.delete(input.id);
           if (error.status === 403 || error.status === 409) throw error;
           throw phoneError(503, "客机浏览器暂时无法启动，请稍后重新打开");
         } finally {
@@ -314,7 +324,29 @@ export class PhoneBrowser {
     else throw new Error("未知的手机浏览器操作");
     return { id: input.id };
   }
+  async connectPipe(binary, args, env, signal) {
+    signal?.throwIfAborted();
+    const pipe = await this.pipeFactory(binary, args, env);
+    let stopping;
+    const stop = () => { stopping ??= pipe.close(true); };
+    signal?.addEventListener("abort", stop, { once: true });
+    try {
+      signal?.throwIfAborted();
+      const { targetInfos } = await pipe.send("Target.getTargets");
+      const target = targetInfos.find(t => t.type === "page" && t.url === "about:blank");
+      if (!target) throw phoneError(503, "客机浏览器尚未就绪，请稍后重新打开");
+      const { sessionId } = await pipe.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+      if (!sessionId) throw phoneError(503, "客机浏览器尚未就绪，请稍后重新打开");
+      signal?.throwIfAborted();
+      return { pipe, target, sessionId };
+    } catch (error) {
+      stop();
+      await stopping;
+      throw error;
+    } finally { signal?.removeEventListener("abort", stop); }
+  }
   async open(id, profile, size, url, signal) {
+    signal?.throwIfAborted();
     const data = join(this.directory, profile);
     await saveLanguage(data, this.language);
     const proxy = await startPhoneProxy(this.connect);
@@ -337,12 +369,15 @@ export class PhoneBrowser {
     }
     const args = display ? baseArgs : ["--headless=new", ...baseArgs];
     const env = display ? { ...process.env, DISPLAY: display.display, XAUTHORITY: display.xauthority } : undefined;
-    let pipe;
-    try { pipe = await this.pipeFactory(this.binary, args, env); }
+    let pipe, target, sessionId;
+    try {
+      ({ pipe, target, sessionId } = await this.launchBrowser(
+        binary => this.connectPipe(binary, args, env, signal), signal));
+    }
     catch (error) { proxy.close(); await display?.close(); throw error; }
     const s = { id, profile, ...size, pipe, proxy, display, focusWorld: null, timer: null };
     this.sessions.set(profile, s);
-    this.sessionById.set(id, profile);
+    this.opening.delete(profile);
     let stopping;
     const stop = () => { stopping ??= this.dispose(s); };
     signal?.addEventListener("abort", stop, { once: true });
@@ -357,11 +392,7 @@ export class PhoneBrowser {
     });
     try {
       signal?.throwIfAborted();
-      const { targetInfos } = await pipe.send("Target.getTargets");
-      const target = targetInfos.find(t => t.type === "page" && t.url === "about:blank");
-      if (!target) throw phoneError(503, "客机浏览器尚未就绪，请稍后重新打开");
       s.targetId = target.targetId;
-      const { sessionId } = await pipe.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
       s.send = (method, params) => pipe.send(method, params, sessionId);
       pipe.onEvent = ({ method, params, sessionId: src }) => {
         if (method === "Target.targetCreated" && params.targetInfo.type === "page" && params.targetInfo.targetId !== target.targetId)
@@ -392,6 +423,9 @@ export class PhoneBrowser {
   }
   async dispose(s) {
     if (!s) {
+      const pending = [...this.opening.values()];
+      for (const { controller } of pending) controller.abort();
+      await Promise.allSettled(pending.map(({ task }) => task));
       await Promise.all([...this.sessions.values()].map(active => this.dispose(active)));
       return;
     }
@@ -474,7 +508,7 @@ export class PhoneBrowser {
     if (doc.token !== input.document) throw phoneError(409, "页面已切换，请重新读取画面");
     if (type === "back" || type === "forward") {
       const history = await s.send("Page.getNavigationHistory");
-      const entry = history.entries[history.currentIndex + (type === "back" ? -1 : 1)];
+      const entry = navigationEntry(history, type === "back" ? -1 : 1);
       if (entry) { if (entry.url !== "about:blank") webAddress(entry.url); await s.send("Page.navigateToHistoryEntry", { entryId: entry.id }); }
       return;
     }

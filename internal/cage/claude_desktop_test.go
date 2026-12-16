@@ -273,7 +273,7 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 		return got.Args, got.Prefs, got.CageKeys, got.TZ
 	}
 
-	// Sign-in URL uses a disposable profile dir in XDG_RUNTIME_DIR, never --incognito,
+	// Sign-in URL uses the same persistent profile as other pages, never --incognito,
 	// applies WebRTC/QUIC/AutomationControlled/lang flags, and strips CAGE_* env vars.
 	args, prefs, cageKeys, tz := runCase("https://claude.ai/oauth/authorize?state=test")
 	joined := strings.Join(args, " ")
@@ -282,7 +282,7 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--disable-blink-features=AutomationControlled",
 		"--lang=ja-JP",
-		"--user-data-dir=" + filepath.Join(runtimeDir, "login-"),
+		"--user-data-dir=" + filepath.Join(home, ".config/chromium"),
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("sign-in args missing %q: %v", want, args)
@@ -304,7 +304,7 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 	if intl["accept_languages"] != "ja-JP,ja" || intl["selected_languages"] != "ja-JP,ja" {
 		t.Fatalf("unexpected Preferences intl: %+v", prefs)
 	}
-	// Temp profile must be cleaned up after sign-in browser exits.
+	// Sign-in must not create any disposable profile.
 	matches, _ := filepath.Glob(filepath.Join(runtimeDir, "login-*"))
 	if len(matches) != 0 {
 		t.Fatalf("temporary sign-in profile was not cleaned up: %v", matches)

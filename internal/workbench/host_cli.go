@@ -427,8 +427,8 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 		if !hostCLISize(cols, rows) {
 			cols, rows = 100, 30
 		}
-		p.session, err = s.terminals.startReplacing(terminalRequest{hostInput: true}, p.cmd, project, "claude", account,
-			func() { s.releaseCLIProcess(use) }, func() (terminalPTY, error) { return startTerminal(p.cmd, cols, rows) })
+		p.session, err = s.terminals.startReplacing(terminalRequest{hostInput: true, dismissOnExit: s.autoDismissHostTerminals}, p.cmd, project, "claude", account,
+			func(*terminalSession) { s.releaseCLIProcess(use) }, func() (terminalPTY, error) { return startTerminal(p.cmd, cols, rows) })
 	} else {
 		p.cmd.Stdout = &hostCLIPipeOutput{conn: c}
 		p.cmd.Stderr = hostCLIOutput{c, 'e'}
@@ -453,6 +453,14 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 		s.noteClaudeSelection(account.ID, project)
 	}
 	return p, nil
+}
+
+// autoDismissHostTerminals is read when the process exits, so the current
+// preference applies to terminals that were already running.
+func (s *Server) autoDismissHostTerminals() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.preferences.AutoDismissHostTerminals
 }
 
 func hostCLISize(cols, rows uint16) bool { return cols > 1 && cols < 600 && rows > 1 && rows < 400 }

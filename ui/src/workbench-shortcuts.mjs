@@ -93,6 +93,20 @@ export function resolveWorkbenchShortcut(
   return null;
 }
 
+// Readline editing sequences are for the shell. Alternate-screen programs
+// such as Vim handle the original key combinations themselves.
+export function macTerminalEditingInput(event, bufferType, isMac = defaultIsMac) {
+  if (!isMac || bufferType !== "normal" || event.type !== "keydown" ||
+      event.isComposing || event.keyCode === 229 || event.ctrlKey || event.shiftKey ||
+      event.metaKey === event.altKey) return null;
+  switch (event.key) {
+    case "ArrowLeft": return event.metaKey ? "\x01" : "\x1bb";
+    case "ArrowRight": return event.metaKey ? "\x05" : "\x1bf";
+    case "Backspace": return event.metaKey ? "\x01\x0b" : "\x1b\x7f";
+    default: return null;
+  }
+}
+
 export function terminalZoomAction(event) {
   const key = (event.key || "").toLowerCase();
   const code = event.code || "";

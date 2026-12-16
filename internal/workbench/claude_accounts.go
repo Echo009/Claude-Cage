@@ -24,6 +24,7 @@ var errClaudeNeedsLogin = errors.New("所选 Claude 账号需要重新登录")
 // A profile ID selects a guest CLI configuration directory. Only public status
 // fields enter this registry; the official CLI owns authentication in the VM.
 type claudeAccount struct {
+	BrowserInstanceID       string       `json:"browser_instance_id,omitempty"`
 	BrowserProfile          bool         `json:"browser_profile,omitempty"`
 	DesktopInstanceID       string       `json:"desktop_instance_id,omitempty"`
 	DesktopStatus           string       `json:"desktop_status,omitempty"`
@@ -91,8 +92,9 @@ type claudeAccountList struct {
 }
 
 type claudeScheduling struct {
-	Mode         string `json:"mode"`
-	SwitchPolicy string `json:"switch_policy"`
+	Mode            string `json:"mode"`
+	SwitchPolicy    string `json:"switch_policy"`
+	ManualUsageOnly bool   `json:"manual_usage_only,omitempty"`
 }
 
 func (p claudeScheduling) defaults() claudeScheduling {
@@ -190,7 +192,11 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 		if a.ProxyNodeID != "" && !validClaudeID(a.ProxyNodeID) || !validClaudeID(a.ID) || ids[a.ID] || a.Source != "managed" && a.Source != "default" || a.Source == "default" && (a.Email == "" || a.ProfileID != "") || a.ProfileID != "" && !validClaudeID(a.ProfileID) || len(a.HandoffGroup) > 64 {
 			return list, errors.New("Claude 账号文件含无效或重复的记录，请从备份恢复")
 		}
-		if a.BrowserProfile && (!validClaudeID(a.DesktopInstanceID) || a.Source != "managed" || a.DesktopDedicatedNetwork) {
+		// Existing browsers live in their numbered Desktop's HOME.
+		if a.BrowserProfile && a.BrowserInstanceID == "" {
+			a.BrowserInstanceID = a.DesktopInstanceID
+		}
+		if a.BrowserProfile != (a.BrowserInstanceID != "") || a.BrowserProfile && (!validClaudeID(a.BrowserInstanceID) || a.DesktopDedicatedNetwork || validClaudeID(a.DesktopInstanceID) && a.DesktopInstanceID != a.BrowserInstanceID) {
 			return list, errors.New("账号浏览器配置无效，请从备份恢复")
 		}
 		// Older quota probes could mark a Desktop-only identity as changed.
@@ -374,6 +380,9 @@ func (list claudeAccountList) observe(id string, observed claudeGuestSnapshot, n
 			a.Status = "duplicate"
 			return nil
 		}
+	}
+	if a.browserDraft() && a.Label == "待登录账号" {
+		a.Label = email
 	}
 	a.Status, a.Email, a.Organization, a.Plan = "ready", email, organization, observed.Plan
 	a.mergeQuota(observed.Quota, now)

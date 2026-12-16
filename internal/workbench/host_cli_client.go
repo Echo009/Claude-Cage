@@ -24,12 +24,22 @@ import (
 	"golang.org/x/term"
 )
 
+// Terminals is absent from services that predate it.
 type hostCLIStatus struct {
-	Ready         bool  `json:"ready"`
-	Running       bool  `json:"vm_running"`
-	NetworkOpen   *bool `json:"network_open"`
-	NetworkPaused bool  `json:"network_paused"`
-	Job           Job   `json:"job"`
+	Ready         bool            `json:"ready"`
+	Running       bool            `json:"vm_running"`
+	NetworkOpen   *bool           `json:"network_open"`
+	NetworkPaused bool            `json:"network_paused"`
+	Job           Job             `json:"job"`
+	Terminals     *terminalCounts `json:"terminals,omitempty"`
+}
+
+// cliTerminalLine reports the listed terminals; empty when there is no count.
+func cliTerminalLine(c *terminalCounts) string {
+	if c == nil || c.Running == 0 && c.Ended == 0 {
+		return ""
+	}
+	return fmt.Sprintf("终端：运行中 %d 个（Claude %d 个，本机终端控制 %d 个），已结束 %d 个。", c.Running, c.Claude, c.HostControlled, c.Ended)
 }
 
 const cliServiceRunning = "Cage 后台服务正在运行。"
@@ -483,13 +493,20 @@ func HostCLIWithOptions(ctx context.Context, config, action string, args []strin
 			}
 			return 1, err
 		}
+		terminals := cliTerminalLine(status.Terminals)
 		if status.Ready && status.Running {
 			fmt.Fprintln(out, "Cage 环境已就绪。")
+			if terminals != "" {
+				fmt.Fprintln(out, terminals)
+			}
 			return cliExchange(ctx, c, hostCLIRequest{Action: "account-status"}, in, out, errOut, out)
 		} else if status.Running {
 			fmt.Fprintln(out, "Cage 环境正在准备。")
 		} else {
 			fmt.Fprintln(out, "Cage 环境已停止。")
+		}
+		if terminals != "" {
+			fmt.Fprintln(out, terminals)
 		}
 		return 0, nil
 	}

@@ -155,6 +155,9 @@ sys.exit(subprocess.call([str(compiler), *arguments]))
         }
         if ($seen.CAGE_TEST_KEEP -cne '/usr') { throw "The caller's MSYS2_ENV_CONV_EXCL entries were dropped." }
         if ($seen.CCACHE_DIR -ceq '/usr') { throw 'Only CC and CXX may skip MSYS2 path conversion, but CCACHE_DIR did too.' }
+        Invoke-BuildTool (Join-Path $msys 'usr/bin/bash.exe') @(
+            '--noprofile', '--norc', (Join-Path $PSScriptRoot 'qemu-wheel-cache.test.sh'), (Join-Path $root 'wheel-test')
+        )
         $environmentChecked = ' and environment'
     } else {
         Write-Warning 'Skipping the MSYS2 compiler environment check: run on Windows with CAGE_MSYS2_ROOT set.'

@@ -278,7 +278,7 @@ func parseVLESSLink(line string) (map[string]any, error) {
 		p["tls"] = true
 	case "reality":
 		p["tls"] = true
-		if err := applyReality(p, q.Get("pbk"), q.Get("sid")); err != nil {
+		if err := SetRealityOptions(p, q.Get("pbk"), q.Get("sid"), q[RealityMLKEMOption]); err != nil {
 			return nil, err
 		}
 	default:
@@ -298,13 +298,23 @@ func parseVLESSLink(line string) (map[string]any, error) {
 	return p, nil
 }
 
-// applyReality maps a VLESS link's REALITY public key and short ID.
-func applyReality(p map[string]any, publicKey, shortID string) error {
+const RealityMLKEMOption = "support-x25519mlkem768"
+
+// SetRealityOptions keeps an explicit key-exchange choice from a link or
+// local profile. Absence leaves the decision to the core.
+func SetRealityOptions(p map[string]any, publicKey, shortID string, mlkem []string) error {
 	if publicKey == "" {
-		return errors.New("VLESS Reality 分享链接缺少公钥")
+		return errors.New("VLESS REALITY 节点缺少公钥")
 	}
 	opts := map[string]any{"public-key": publicKey}
 	setString(opts, "short-id", shortID)
+	if len(mlkem) > 0 {
+		enabled, ok := linkBool(mlkem[0])
+		if !ok || len(mlkem) != 1 || mlkem[0] == "" {
+			return errors.New("support-x25519mlkem768 只能填写一次，取值为 true、false、1 或 0")
+		}
+		opts[RealityMLKEMOption] = enabled
+	}
 	p["reality-opts"] = opts
 	return nil
 }
@@ -441,7 +451,7 @@ func parseShadowrocketLink(line, typ string, extra ...string) (*shadowrocketLink
 	return &shadowrocketLink{method: method, id: id, p: p, q: q}, true, nil
 }
 
-func shadowrocketBool(v string) (bool, bool) {
+func linkBool(v string) (bool, bool) {
 	switch strings.ToLower(v) {
 	case "", "0", "false":
 		return false, true
@@ -456,7 +466,7 @@ func shadowrocketBool(v string) (bool, bool) {
 func (l *shadowrocketLink) apply(allowHTTP bool) error {
 	flags := map[string]bool{}
 	for _, k := range []string{"tls", "allowInsecure", "udp", "tfo", "mux"} {
-		v, ok := shadowrocketBool(l.q.Get(k))
+		v, ok := linkBool(l.q.Get(k))
 		if !ok {
 			return errShadowrocketParam
 		}
@@ -486,7 +496,8 @@ func (l *shadowrocketLink) apply(allowHTTP bool) error {
 	default:
 		return errShadowrocketParam
 	}
-	if (q.Has("pbk") || q.Has("sid")) && !flags["tls"] {
+	reality := q.Has("pbk") || q.Has("sid") || q.Has(RealityMLKEMOption)
+	if reality && !flags["tls"] {
 		return errShadowrocketParam
 	}
 	if flags["tls"] {
@@ -499,8 +510,8 @@ func (l *shadowrocketLink) apply(allowHTTP bool) error {
 			p["alpn"] = alpn
 		}
 		setString(p, "client-fingerprint", fp)
-		if q.Has("pbk") || q.Has("sid") {
-			if err := applyReality(p, q.Get("pbk"), q.Get("sid")); err != nil {
+		if reality {
+			if err := SetRealityOptions(p, q.Get("pbk"), q.Get("sid"), q[RealityMLKEMOption]); err != nil {
 				return err
 			}
 		}
@@ -542,7 +553,7 @@ func (l *shadowrocketLink) apply(allowHTTP bool) error {
 }
 
 func parseShadowrocketVLESS(line string) (map[string]any, error) {
-	l, ok, err := parseShadowrocketLink(line, "vless", "pbk", "sid")
+	l, ok, err := parseShadowrocketLink(line, "vless", "pbk", "sid", RealityMLKEMOption)
 	if err != nil {
 		return nil, err
 	}

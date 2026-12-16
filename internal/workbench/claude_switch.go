@@ -490,9 +490,12 @@ func (s *Server) maybeSwitchClaudeAccount(ctx context.Context, id string, lastUs
 	}
 	// One bounded quota refresh on the failure path. The CLI owns this
 	// query and its tokens; no model prompt is generated for probing.
-	if time.Since(*lastUsageCheck) >= claudeUsageInterval {
+	if !list.Scheduling.ManualUsageOnly && time.Since(*lastUsageCheck) >= claudeUsageInterval {
 		*lastUsageCheck = time.Now()
-		_ = s.refreshClaudeUsage(ctx, claudeAccountInput{Action: "refresh", ID: record.Account.ID})
+		// switchCandidates matched the session's identity. After /login its
+		// archived profile may differ from the terminal's original directory.
+		account := list.find(record.Account.ID)
+		_ = s.checkClaudeUsage(ctx, claudeUsageTarget{account.ID, account.guestID(), record.Account.Subject}, usageHandoff)
 	}
 	// Apply the same scheduling mode to eligible handoff targets.
 	candidates := claudeAccountList{Scheduling: list.Scheduling}

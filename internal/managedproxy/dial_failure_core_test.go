@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -73,20 +72,10 @@ func TestCoreLogNamesTheStepADialStoppedAt(t *testing.T) {
 	<-resolving
 	t.Cleanup(func() { _ = resolver.Shutdown() })
 
-	serverDir := t.TempDir()
-	writeProtocolCertificate(t, serverDir)
-	hysteria := freeLocalPort(t, true)
-	serverConfig, err := yaml.Marshal(map[string]any{"mode": "rule", "ipv6": false, "rules": []string{"MATCH,DIRECT"}, "listeners": []map[string]any{
+	hysteria, release := reserveTestMixedPort(t)
+	startProtocolServer(t, core, []map[string]any{
 		{"name": "hysteria2", "type": "hysteria2", "listen": "127.0.0.1", "port": hysteria, "users": map[string]string{"u": protocolPassword}, "certificate": "./cert.pem", "private-key": "./key.pem"},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	serverLog := startProtocolCore(t, core, serverDir, serverConfig)
-	waitForProtocol(t, "the server's listener", func() bool {
-		output, _ := os.ReadFile(serverLog)
-		return strings.Contains(string(output), "[hysteria2] proxy listening at")
-	})
+	}, release)
 
 	port := func(listener net.Addr) int { return listener.(*net.TCPAddr).Port }
 	const missing, unanswered = "missing.example.test", "unanswered.example.test"

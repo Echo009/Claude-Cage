@@ -345,6 +345,28 @@ func TestLinuxAccountDesktopDeleteScript(t *testing.T) {
 			t.Fatalf("delete %s failed: %v\n%s", id, err, out)
 		}
 	}
+	// A browser bound to this display owns its Chromium profile and keyring.
+	for _, rel := range []string{"home/.config/chromium/Default", "home/.local/share/keyrings"} {
+		if err := os.MkdirAll(filepath.Join(targetDir, rel), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(targetDir, rel, "saved"), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("/bin/bash", "-c", linuxAccountDesktop, "--", targetID, "default", "delete", "persistent", "delete")
+	cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("delete Desktop: %v: %s", err, out)
+	}
+	if _, err := os.Stat(readonlyFile); !os.IsNotExist(err) {
+		t.Fatal("Desktop application data survived deletion")
+	}
+	for _, rel := range []string{"home/.config/chromium/Default", "home/.local/share/keyrings"} {
+		if data, err := os.ReadFile(filepath.Join(targetDir, rel, "saved")); err != nil || string(data) != "fixture" {
+			t.Fatal("browser data lost", rel, err)
+		}
+	}
 	runDelete(targetID)
 	if _, err := os.Stat(targetDir); !os.IsNotExist(err) {
 		t.Fatalf("target profile dir still exists: %v", err)

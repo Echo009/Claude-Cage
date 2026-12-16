@@ -193,7 +193,7 @@ func queryInfrastructureDNS(ctx context.Context, client *http.Client, server str
 
 // subscriptionUserAgent matches the bundled Mihomo core version without
 // exposing any product-specific identifier to subscription providers.
-const subscriptionUserAgent = "clash.meta/v1.19.33"
+const subscriptionUserAgent = "clash.meta/v1.19.35"
 
 func Fetch(ctx context.Context, client *http.Client, rawURL string) ([]byte, string, error) {
 	u, err := url.Parse(rawURL)

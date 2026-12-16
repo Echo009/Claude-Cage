@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -113,12 +114,46 @@ func TestExecutionFailureNamesInterruptedPackageInstallation(t *testing.T) {
 func TestExecutionFailureNamesMissingQEMU(t *testing.T) {
 	for _, line := range []string{
 		`level=fatal msg="exec: \"qemu-img\": executable file not found in %PATH%"`,
-		"Error: Lima needs 'qemu-system-x86_64' on PATH (not found).",
+		"Error: Lima needs 'qemu-system-x86_64' on PATH (not found).\n  Install QEMU with: winget install",
 	} {
 		message := executionFailure("准备 Debian 13 镜像", errors.New("exit status 1"), line).Error()
 		if !strings.Contains(message, "QEMU 组件") || !strings.Contains(message, "PATHEXT") {
 			t.Fatalf("%q -> %q", line, message)
 		}
+	}
+}
+
+func TestLinuxPrerequisitesExplainMissingQEMUAndKVM(t *testing.T) {
+	const missing = "Error: /dev/kvm does not exist (KVM unavailable)."
+	const qemu = "Error: Lima needs 'qemu-system-x86_64' on PATH (not found).\n  Install with: sudo apt-get install qemu-system-x86 qemu-utils\n"
+	check := func(output string, expected ...string) {
+		t.Helper()
+		message := executionFailure("准备 Debian 13 镜像", errors.New("exit status 1"), output+"\nprivate-value").Error()
+		for _, value := range expected {
+			if !strings.Contains(message, value) {
+				t.Errorf("missing %q from %q", value, message)
+			}
+		}
+		for _, value := range []string{"PATHEXT", ".EXE", "重新运行 Cage 安装程序", "private-value"} {
+			if strings.Contains(message, value) {
+				t.Errorf("unexpected %q in %q", value, message)
+			}
+		}
+	}
+	check(qemu, "QEMU", "qemu-img")
+	check(qemu+missing, "QEMU", "/dev/kvm", "虚拟化")
+	check(missing+"\n  This looks like WSL1, which cannot run VMs.", "WSL1", "WSL2")
+	check(missing+"\n  This looks like WSL2 without nested virtualization", "WSL2", "嵌套虚拟化")
+	check(missing, "/dev/kvm", "虚拟化")
+	check("Error: /dev/kvm exists but you don't have read/write access.", "/dev/kvm", "读写权限")
+	check(`exec: "qemu-system-aarch64": executable file not found in $PATH`, "QEMU", "qemu-img")
+	if runtime.GOOS == "linux" {
+		t.Setenv("PATH", t.TempDir())
+		var output strings.Builder
+		if host.LinuxPrereqs(&output) {
+			t.Fatal("unexpectedly found QEMU on an empty path")
+		}
+		check(output.String(), "QEMU", "qemu-img")
 	}
 }
 

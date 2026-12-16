@@ -20,6 +20,12 @@ func TestCodeLoginReturnsToEachInitiatingTerminal(t *testing.T) {
 	home := t.TempDir()
 	project, _ := filepath.EvalSymlinks(t.TempDir())
 	s.ready = true
+	s.desktopAction = func(_ context.Context, instance string, a claudeAccount, action string) error {
+		if action != "browser" || instance != a.BrowserInstanceID || !validClaudeID(instance) {
+			t.Errorf("wrong account browser %s", instance)
+		}
+		return nil
+	}
 	s.preferences.Workspace = project
 	if err := writePrivate(filepath.Join(s.profile, "environment.json"), map[string]string{"directory": project}); err != nil {
 		t.Fatal(err)
@@ -57,7 +63,7 @@ func TestCodeLoginReturnsToEachInitiatingTerminal(t *testing.T) {
 		}
 		logins = append(logins, s.terminals.get(result.ID))
 	}
-	if logins[0].loginGuestID == logins[1].loginGuestID || !validClaudeID(logins[0].loginGuestID) {
+	if logins[0].browserInstanceID != logins[0].loginGuestID || logins[1].browserInstanceID != logins[1].loginGuestID || logins[0].loginGuestID == logins[1].loginGuestID || !validClaudeID(logins[0].loginGuestID) {
 		t.Fatal("login drafts were shared")
 	}
 	for i, login := range logins {
@@ -97,6 +103,12 @@ func TestAbandonedCodeLoginDiscardsItsUnusedProfile(t *testing.T) {
 	home := t.TempDir()
 	project, _ := filepath.EvalSymlinks(t.TempDir())
 	s.ready = true
+	s.desktopAction = func(_ context.Context, instance string, a claudeAccount, action string) error {
+		if action != "browser" || instance != a.BrowserInstanceID || !validClaudeID(instance) {
+			t.Errorf("wrong account browser %s", instance)
+		}
+		return nil
+	}
 	s.preferences.Workspace = project
 	if err := writePrivate(filepath.Join(s.profile, "environment.json"), map[string]string{"directory": project}); err != nil {
 		t.Fatal(err)
@@ -144,6 +156,12 @@ func TestAbandonedCodeLoginDiscardsItsUnusedProfile(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.activities.Wait()
+			if !tc.dismiss {
+				dismissed, kept := s.terminals.dismissEnded([]terminalTarget{targetOf(login)})
+				if len(dismissed) != 1 || dismissed[0] != login.id || len(kept) != 0 {
+					t.Errorf("unsuccessful login was never released for cleanup: dismissed=%v kept=%v", dismissed, kept)
+				}
+			}
 			select {
 			case id := <-discarded:
 				if tc.account == existingID || id != login.loginGuestID {

@@ -4,12 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +48,7 @@ type proxyInput struct {
 	Port         int                     `json:"port"`
 	Server       string                  `json:"server"`
 	ServerPort   int                     `json:"server_port"`
+	RealityMLKEM string                  `json:"reality_mlkem"`
 	// Action may repeat the operation named by the request path, which
 	// scripted callers tend to send (#763); a different value is rejected.
 	Action string `json:"action"`
@@ -84,6 +83,16 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 		nodes := []any{}
 		for _, n := range src.Nodes {
 			node := map[string]any{"id": n.ID, "name": n.Name, "type": n.Type}
+			if n.SupportsRealityMLKEM() {
+				mode := "source"
+				if n.RealityMLKEM != nil {
+					mode = "off"
+					if *n.RealityMLKEM {
+						mode = "on"
+					}
+				}
+				node["reality_mlkem"] = mode
+			}
 			if src.URL == "" {
 				// Local nodes can be edited in place, so the form shows their
 				// address. Credentials and other options are never returned.
@@ -276,12 +285,17 @@ func checkProxyInput(action string, in proxyInput) error {
 			if in.NodeID == "" {
 				return errors.New("缺少 node_id：请填写 proxy.status 返回的节点 ID")
 			}
-			server := strings.Trim(strings.TrimSpace(in.Server), "[]")
-			if len(server) > 253 || net.ParseIP(server) == nil && !nodeHostname.MatchString(server) {
-				return errors.New("服务器地址无效，请填写 IP 地址或域名")
+			switch in.RealityMLKEM {
+			case "":
+			case "source", "on", "off":
+				if in.Server == "" && in.ServerPort == 0 {
+					return nil
+				}
+			default:
+				return errors.New("reality_mlkem 只能选择 source、on 或 off")
 			}
-			if in.ServerPort < 1 || in.ServerPort > 65535 {
-				return errors.New("节点端口应为 1–65535")
+			if _, err := managedproxy.NormalizeNodeAddress(in.Server, in.ServerPort); err != nil {
+				return err
 			}
 		}
 	case "select":
@@ -472,33 +486,40 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			p.RouteHops = nil
 		}
 	} else if action == "edit-node" {
-		// Address and port of a locally imported node can change in place; the
-		// credentials and protocol options stay as imported (#204). Nodes of a
-		// subscription are rewritten by its next refresh, so they are refused.
+		if err := checkProxyInput(action, in); err != nil {
+			return err
+		}
 		if index < 0 {
 			return errors.New("订阅来源不存在")
 		}
-		if p.Sources[index].URL != "" {
+		src := &p.Sources[index]
+		if src.URL != "" && in.Server != "" {
 			return errors.New("订阅节点会在更新订阅时被覆盖，请在服务商处修改；只能编辑本地导入的节点")
 		}
-		server := strings.Trim(strings.TrimSpace(in.Server), "[]")
-		if len(server) > 253 || net.ParseIP(server) == nil && !nodeHostname.MatchString(server) {
-			return errors.New("服务器地址无效，请填写 IP 地址或域名")
-		}
-		if in.ServerPort < 1 || in.ServerPort > 65535 {
-			return errors.New("节点端口应为 1–65535")
-		}
-		found := false
-		for _, n := range p.Sources[index].Nodes {
-			if n.ID == in.NodeID {
-				if err := n.SetAddress(server, in.ServerPort); err != nil {
-					return err
-				}
-				found = true
+		var node *managedproxy.Node
+		for i := range src.Nodes {
+			if src.Nodes[i].ID == in.NodeID {
+				node = &src.Nodes[i]
+				break
 			}
 		}
-		if !found {
+		if node == nil {
 			return errors.New("节点不存在")
+		}
+		if in.RealityMLKEM != "" {
+			if !node.SupportsRealityMLKEM() {
+				return errors.New("仅支持为 VLESS REALITY 节点设置密钥交换方式")
+			}
+			node.RealityMLKEM = nil
+			if in.RealityMLKEM != "source" {
+				enabled := in.RealityMLKEM == "on"
+				node.RealityMLKEM = &enabled
+			}
+		}
+		if in.Server != "" {
+			if err := node.SetAddress(in.Server, in.ServerPort); err != nil {
+				return err
+			}
 		}
 		candidate := p
 		if candidate.Selected == "" {
@@ -791,8 +812,6 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 	return nil
 }
 
-var nodeHostname = regexp.MustCompile(`^(?i:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?i:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$`)
-
 // Delay targets. A single target can time out through a working node (for
 // example when the exit's route to one CDN is degraded), so a timeout on the
 // primary target is retried once on the fallback before blaming the node.
@@ -1035,7 +1054,16 @@ func (s *Server) refreshProxySubscriptions() {
 	}
 	for _, src := range p.Sources {
 		if src.URL != "" && src.Interval > 0 && time.Since(src.Updated) >= time.Duration(src.Interval)*time.Hour && time.Since(src.Attempted) > 15*time.Minute {
-			if _, err := p.Route(); errors.Is(err, managedproxy.ErrLocalProxyNode) {
+			// Startup can reach a due source before the applied core is up.
+			// No download was attempted, so leave the source due for the next
+			// round instead of recording a failure and waiting 15 minutes.
+			cfg, err := loadConfig(s.configPath)
+			if err != nil || s.proxyStore.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision) != nil {
+				return
+			}
+			ctx, cancel := context.WithTimeout(s.lifetimeContext(), 2*time.Second)
+			defer cancel()
+			if !managedproxy.Running(ctx, s.profile, p) {
 				return
 			}
 			// Automatic refresh never opts into a host-network fallback.

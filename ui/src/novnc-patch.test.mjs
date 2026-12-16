@@ -314,3 +314,29 @@ test("a reader racing the application's read still completes once", async (t) =>
   p.fence("cage-paste-1-keys");
   await result;
 });
+
+test("relay commit waits behind earlier input and completes before Enter", async (t) => {
+  const RFB = await loadRFB(t);
+  if (!RFB) return;
+  const p = paste(RFB);
+  t.after(p.restore);
+  let release;
+  const requests = [];
+  const desktop = desktopTextInput(p.rfb, value => {
+    requests.push(value);
+    if (value.mode === "commit") return new Promise(resolve => { release = () => resolve({ available: true }); });
+    return Promise.resolve({ available: true, context: "field" });
+  }, () => true, () => false);
+  const result = desktop.insert("Я");
+  p.rfb.sendKey(0xff0d, "Enter", true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests, []);
+  p.fence("cage-input-1");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests.map(v => v.mode), ["status", "begin", "commit"]);
+  assert.deepEqual(p.keys, []);
+  release();
+  await result;
+  await p.rfb._cageInputChain;
+  assert.deepEqual(p.keys, [[0xff0d, true]]);
+});

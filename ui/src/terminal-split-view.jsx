@@ -1,4 +1,5 @@
 import { useTranslation } from "./interface-language.mjs";
+import { rememberDragRelease, reorderedTap } from "./reordered-tap.mjs";
 import React, { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { terminalGeometry } from "./terminal-splits.mjs";
 
@@ -20,8 +21,9 @@ function SplitDivider({ divider, onResize }) {
     role="separator" tabIndex={0} aria-orientation={across ? "vertical" : "horizontal"}
     aria-label={across ? tr("调整终端窗格宽度") : tr("调整终端窗格高度")}
     aria-valuenow={percent(first)} aria-valuemin={percent(min)} aria-valuemax={percent(max)}
+    onPointerUpCapture={rememberDragRelease}
     onPointerDown={event => {
-      if (event.button !== 0 || !event.isPrimary) return;
+      if (event.button !== 0 || !event.isPrimary || reorderedTap(event)) return;
       event.preventDefault();
       event.currentTarget.focus();
       event.currentTarget.setPointerCapture(event.pointerId);

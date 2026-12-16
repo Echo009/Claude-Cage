@@ -5,6 +5,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tarfile
@@ -28,6 +29,10 @@ class LifecycleTest(unittest.TestCase):
         for name in ("newuidmap", "newgidmap", "iptables", "ip"):
             self.stub(name, "exit 0")
         self.stub("systemctl", 'case "$*" in *"show -p ControlGroup"*) echo /test;; esac')
+        self.bus = root / "bus"
+        listener = socket.socket(socket.AF_UNIX)
+        self.addCleanup(listener.close)
+        listener.bind(str(self.bus))
         self.cgroup = root / "cgroup" / "test"
         self.cgroup.mkdir(parents=True)
         (self.cgroup / "cgroup.controllers").write_text("cpu memory pids\n", encoding="ascii")
@@ -36,7 +41,8 @@ class LifecycleTest(unittest.TestCase):
         # 容器执行测试时不一定有 FUSE/TUN 和 subordinate ID；只替换这些宿主机输入。
         source = Path(__file__).with_name("lifecycle.sh").read_text(encoding="utf-8")
         self.source = (source.replace("/dev/fuse", "/dev/null").replace("/dev/net/tun", "/dev/null")
-                       .replace("/etc/subuid /etc/subgid", f'"{idmap}" "{idmap}"'))
+                       .replace("/etc/subuid /etc/subgid", f'"{idmap}" "{idmap}"')
+                       .replace("/run/user/$(id -u)/bus", str(self.bus)))
         self.environment = {
             "HOME": str(root), "PATH": os.pathsep.join((str(self.commands), os.defpath)),
             "CGROUP_FS_ROOT": str(self.cgroup.parent),
@@ -80,6 +86,24 @@ class LifecycleTest(unittest.TestCase):
                 result = self.lifecycle(arch, "probe")
                 self.assertEqual((result.returncode, result.stdout), (0, expected), result.stderr)
         self.assertEqual(self.lifecycle("riscv64", "probe").returncode, 61)
+
+    def test_noninteractive_ssh_finds_iptables_in_sbin(self):
+        sbin = self.commands.parent / "sbin"
+        sbin.mkdir()
+        (self.commands / "iptables").rename(sbin / "iptables")
+        self.source = self.source.replace("/usr/sbin:/sbin", str(sbin))
+        result = self.lifecycle("x86_64", "probe")
+        self.assertEqual((result.returncode, result.stdout), (0, b"missing"), result.stderr)
+        (sbin / "iptables").unlink()
+        self.assertEqual(self.lifecycle("x86_64", "probe").returncode, 81)
+
+    def test_user_manager_without_session_bus_stops_before_upload(self):
+        self.bus.unlink()
+        self.bus.touch()
+        for action in ("probe", "install"):
+            result = self.lifecycle("x86_64", action, "1" * 64, payload=b"")
+            self.assertEqual((result.returncode, result.stdout), (80, b""), result.stderr)
+            self.assertFalse(self.profile.parent.exists())
 
     def test_default_probe_finds_managed_profile_despite_environment_override(self):
         self.environment["CLAUDE_CAGE_CONFIG"] = str(self.profile)

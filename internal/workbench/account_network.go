@@ -479,8 +479,14 @@ func (s *Server) routeAccountCommand(ctx context.Context, id, command string) (s
 	if err != nil {
 		return "", err
 	}
+	if !a.BrowserProfile && a.Source == "managed" && !a.DesktopDedicatedNetwork && s.accountDesktopsSupported() {
+		a, err = s.prepareAccountBrowser(a.ID, a.guestID())
+		if err != nil {
+			return "", err
+		}
+	}
 	if a.BrowserProfile {
-		command = "export LOGIN_OWNER=" + a.DesktopInstanceID + " ACCOUNT_BROWSER=" + accountBrowserOpener + "; " + command
+		command = "export LOGIN_OWNER=" + a.BrowserInstanceID + " ACCOUNT_BROWSER=" + accountBrowserOpener + "; " + command
 	} else if a.Source != "" {
 		command = "export LOGIN_OWNER=" + a.ID + "; " + command
 	}
@@ -660,6 +666,9 @@ func (s *Server) accountDesktopsStopped(ctx context.Context, list *claudeAccount
 		units[0] = "desktop-session.service"
 	} else if list.RestoredDefault != nil && list.RestoredDefault.AccountID == a.ID {
 		units = append(units, "desktop-session.service")
+	}
+	if a.BrowserProfile && a.BrowserInstanceID != id {
+		units = append(units, "desktop-"+a.BrowserInstanceID+".service")
 	}
 	for _, unit := range units {
 		state, err := s.guest(ctx, "systemctl show --property=ActiveState --value "+unit)

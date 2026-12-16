@@ -96,7 +96,7 @@ export function BrowserTabRail({ tabs, metadata, active, ready, busy, splitDrag,
   </aside>;
 }
 
-export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready, busy, focused, compact, triggerRef, vertical,
+export function BrowserHeader({ loginReturn, vault, onManageVault, tab, tabs, metadata, ready, busy, focused, compact, triggerRef, vertical,
   sidebarButton, exitButton, splitDrag, onSelect, onClose, onRename, onPin, onReorder, onNew,
   location, menu, back, forward, action, onNavigate, onOpen, onNewPrivate, onNewRegular, onCloseBrowser, onSettings, onReload, downloads, onStatus, onEditor, onRecover, recoveringEditor }) {
   const tr = useTranslation();
@@ -196,6 +196,7 @@ export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready
           <RefreshCw size={15} />
         </button>
       </div>
+      {loginReturn}
       {tab.resumeAuthorization && <button type="button" disabled={!ready || busy}
         onClick={() => action("/browser/resume-authorization", { id: tab.id })}>{tr("返回 Code 授权页")}</button>}
       <BrowserAddressBar tab={tab} tabs={tabs} ready={ready} onNavigate={onNavigate} onSelect={onSelect} />

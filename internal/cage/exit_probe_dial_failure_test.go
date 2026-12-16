@@ -133,7 +133,7 @@ func TestExitProbeReportsCoreRealityAuthFailure(t *testing.T) {
 				t.Fatalf("expected ErrRealityAuthFailed only, got ip=%q err=%v", ip, err)
 			}
 			message := err.Error()
-			for _, want := range append([]string{"代理节点 REALITY 认证失败", "public-key", "short-id", "servername", "不是目标网站的 TLS 问题", "不会有帮助", "外网保持关闭", "备用检测服务", "（代码 node.handshake.reality）"}, tc.want...) {
+			for _, want := range append([]string{"代理节点 REALITY 认证失败", "public-key", "short-id", "servername", "support-x25519mlkem768", "不是目标网站的 TLS 问题", "不会有帮助", "外网保持关闭", "备用检测服务", "（代码 node.handshake.reality）"}, tc.want...) {
 				if !strings.Contains(message, want) {
 					t.Fatalf("missing %q: %s", want, message)
 				}

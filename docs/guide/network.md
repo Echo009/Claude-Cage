@@ -277,7 +277,11 @@ Windows 主机只选择带可用 IPv4 和默认路由的硬件网卡；VPN、TUN
 
 从 V2rayN 等客户端迁入 VLESS + TCP + REALITY 节点后，可能出现配置校验通过、真实 HTTPS 请求失败，核心日志报 `REALITY authentication failed` 的情况。先逐项对照原客户端与服务端参数，包括服务器、端口、UUID、传输方式、SNI、客户端指纹、flow、公钥和 short-id；配置语法正确仍可能存在握手兼容问题。
 
-参数核对一致后，可按 [Mihomo 官方 TLS 文档](https://wiki.metacubex.one/config/proxies/tls/#reality-optssupport-x25519mlkem768)检查 `reality-opts.support-x25519mlkem768`，该选项用于支持 X25519-MLKEM768 密钥交换。对于需要此兼容选项的节点，在该节点现有的 `reality-opts` 中保留原公钥和 short-id，并添加：
+参数核对一致后，在「设置 → 网络与代理 → 订阅」编辑对应来源，在「节点配置」中选择这个 VLESS REALITY 节点。将 X25519-MLKEM768 改成服务端需要的「始终开启」或「始终关闭」，点击「保存节点设置」，再做相同的 HTTPS 与出口检查。
+
+默认「跟随来源」使用本次导入或刷新的值，来源省略该参数时使用核心默认值。手动选择只对当前来源下的同名节点生效，刷新时会保留。切回「跟随来源」并保存，立即恢复使用最新来源值。节点被删除、改名或不再使用 VLESS REALITY 后，原选择失效。
+
+也可以按 [Mihomo 官方 TLS 文档](https://wiki.metacubex.one/config/proxies/tls/#reality-optssupport-x25519mlkem768)直接修改来源文件。例如，开启该选项时，在原节点的 `reality-opts` 中保留原公钥和 short-id，并添加 `support-x25519mlkem768`。
 
 ```yaml
 reality-opts:
@@ -287,6 +291,8 @@ reality-opts:
 ```
 
 这是节点内的配置片段，需放回完整的 Clash/Mihomo YAML 后重新导入、应用。保留原配置，每次只调整这一项，再重复相同的 HTTPS 与出口检查。部分节点在启用此项后可以恢复连接；请按原节点与服务端要求使用，不要对所有 REALITY 节点无条件添加或重写参数。若仍失败，保留日志继续排查，不能仅凭该错误判断服务端版本或设置，也不要通过关闭证书校验、放宽出口规则或启用直连回退处理。
+
+导入 VLESS 分享链接时，Cage 会读取链接中明确提供的 `support-x25519mlkem768` 参数。Surge 本地配置也可使用 `reality-support-x25519mlkem768` 或 `support-x25519mlkem768`，请只写其中一个。取值为 `true`、`false`、`1` 或 `0`。
 
 ### TLS 节点无 client-fingerprint 时握手超时
 

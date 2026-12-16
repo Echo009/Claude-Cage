@@ -14,6 +14,8 @@
 
 ## 服务器前提
 
+自动部署预检会在 SSH 会话的 `PATH` 之外搜索 `/usr/sbin` 和 `/sbin`，无需为 `iptables` 创建符号链接。私有引擎通过 `/run/user/<UID>/bus` 使用 D-Bus 创建容器的资源控制组。即使 `systemctl --user show-environment` 成功，也需要确认此套接字可用。Debian 和 Ubuntu 的安装与检查步骤见[准备服务器](../../docs/guide/cloud.md#准备服务器)。
+
 当前构建支持 Linux x86_64（amd64）及 aarch64（arm64）服务器，要求 cgroup v2、systemd 用户服务及 rootless Docker 29.9.1。服务器无需 KVM。运行用户须有可用的多 UID/GID 用户命名空间、至少 65,536 个 subordinate UID/GID，以及可访问的 `/dev/fuse`、`/dev/net/tun`。`newuidmap`、`newgidmap` 可通过发行版的 setuid 或文件 capability 实现映射。
 
 宿主需提供 OpenSSH、curl、tar、sha256sum、iproute2 与 iptables；Cage 服务端不依赖 GTK 或 WebKit。部署预检要求 `user@<UID>.service` 委派 `cpu`、`memory`、`pids`（读不到用户管理器 cgroup 时不判定），实际运行还会检查父层资源上限。缺少前提时应修复服务器配置，不能通过 `--privileged`、宿主网络、宿主 PID、Docker socket 挂载或整个宿主 cgroup 的可写绑定启动工作环境。

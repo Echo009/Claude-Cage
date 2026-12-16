@@ -89,7 +89,7 @@ func TestClaudeSchedulingModesAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	loaded, err := s.loadClaudeAccounts()
-	if err != nil || loaded.Scheduling.Mode != "balanced" || loaded.Scheduling.SwitchPolicy != "ask" {
+	if err != nil || loaded.Scheduling.Mode != "balanced" || loaded.Scheduling.SwitchPolicy != "ask" || loaded.Scheduling.ManualUsageOnly {
 		t.Fatal("legacy defaults", loaded, err)
 	}
 	if id := pickClaudeAccount(loaded, map[string]int{a: 2}, nil, "", "", time.Now()); id != b {
@@ -109,6 +109,23 @@ func TestClaudeSchedulingModesAndPersistence(t *testing.T) {
 	loaded.Accounts[0].Quota = &claudeQuota{FiveHour: &claudeWindow{UsedPercentage: 100, ResetsAt: time.Now().Add(time.Hour).Unix(), ObservedAt: time.Now().Unix()}}
 	if id := pickClaudeAccount(loaded, nil, nil, "", "", time.Now()); id != a {
 		t.Fatal("exhausted account selected", id)
+	}
+	// Independent windows change one setting or the order without re-sending
+	// an outdated copy of the rest of the account policy.
+	for _, change := range []string{
+		`"scheduling":{"manual_usage_only":true}`,
+		`"scheduling":{"mode":"balanced"}`,
+		`"scheduling":{"switch_policy":"wait"}`,
+		`"order":["` + a + `","` + b + `"]`,
+	} {
+		response = request(s, "POST", "/api/claude-accounts", s.origin, `{"action":"scheduling",`+change+`}`, true)
+		if response.Code != 200 {
+			t.Fatalf("change %s: %d %s", change, response.Code, response.Body)
+		}
+	}
+	loaded, err = s.loadClaudeAccounts()
+	if err != nil || loaded.Scheduling.Mode != "balanced" || loaded.Scheduling.SwitchPolicy != "wait" || !loaded.Scheduling.ManualUsageOnly || loaded.Accounts[0].ID != a {
+		t.Fatal("independent scheduling updates overwrote each other", loaded, err)
 	}
 	response = request(s, "POST", "/api/claude-accounts", s.origin, `{"action":"scheduling","scheduling":{"mode":"sequential","switch_policy":"allow"},"order":["`+b+`","`+b+`"]}`, true)
 	if response.Code == 200 {

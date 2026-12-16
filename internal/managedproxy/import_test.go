@@ -12,6 +12,56 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+func TestImportSeparatesUnusableAddressesFromValidNodes(t *testing.T) {
+	// #1553: a syntactically valid YAML entry may still contain an opaque
+	// client-specific value instead of a dialable host.
+	data := `proxies:
+ - {name: valid, type: socks5, server: "Edge-1.Example.org.", port: "443"}
+ - {name: encoded, type: vmess, server: "dGVzdC1ob3N0Cg==", port: 443}
+ - {name: url, type: http, server: "https://user:private@host.test/", port: 443}
+ - {name: space, type: http, server: "not a host", port: 80}
+ - {name: ip, type: socks5, server: 999.999.1.1, port: 1080}
+ - {name: zero, type: socks5, server: example.com, port: 0}
+ - {name: overflow, type: http, server: example.com, port: 65536}
+ - {name: text, type: http, server: example.com, port: abc}
+ - {name: hop, type: hysteria2, server: example.com, mport: "443/500-510", password: example}
+ - {name: v6, type: socks5, server: "2001:db8::1", PORT: 65535}
+ - {name: range, type: mieru, server: example.com, port-range: "1000-1010"}
+ - {name: dependent, type: socks5, server: other.test, port: 1, dialer-proxy: zero}
+`
+	nodes, issues, err := parseNodes([]byte(data), "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, node := range nodes {
+		kept = append(kept, node.Name)
+	}
+	if strings.Join(kept, ",") != "valid,hop,v6,range" || len(issues) != 8 {
+		t.Fatalf("kept %v, skipped %v", kept, issues)
+	}
+	for i, issue := range issues {
+		if issue.Reason == "" || strings.Contains(issue.Reason, "private") || strings.Contains(issue.Reason, "dGVzdC") {
+			t.Fatalf("unsafe or missing reason: %v", issue)
+		}
+		if i < 7 && issue.Index != i+2 {
+			t.Fatalf("lost source position: %v", issue)
+		}
+	}
+}
+
+func TestImportChecksNormalizedHostsAndEveryPeer(t *testing.T) {
+	nodes, skipped, err := parseNodes([]byte(`proxies:
+ - {name: intl, type: socks5, server: "例子.测试", port: 1080}
+ - {name: local, type: socks5, server: "ｌｏｃａｌｈｏｓｔ", port: 8080}
+ - {name: wg, type: wireguard, private-key: "`+wireGuardKey(1)+`", peers: [{server: one.example, port: 51820}, {server: two.example, port: 70000}]}
+`), "sample")
+	if err != nil || len(nodes) != 1 || nodes[0].Config["server"] != "xn--fsqu00a.xn--0zwm56d" ||
+		len(skipped) != 2 || skipped[0].Reason != ErrLocalProxyNode.Error() || skipped[1].Reason != errNodePort.Error() {
+		t.Fatalf("imported %d nodes, skipped %v: %v", len(nodes), skipped, err)
+	}
+}
+
 func TestHysteria2SubscriptionAliasesPreserveTransportAndPin(t *testing.T) {
 	profile := t.TempDir()
 	s, _ := Load(profile)

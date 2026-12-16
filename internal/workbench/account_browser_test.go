@@ -94,3 +94,68 @@ func TestAccountBrowserBindingPreservesExitAndProfile(t *testing.T) {
 		t.Fatal("binding changed the saved Chromium directory, name or exit")
 	}
 }
+
+func TestBrowserSurvivesDesktopRemovalAndRecreation(t *testing.T) {
+	s := testServer(t)
+	id, instance := strings.Repeat("a", 24), strings.Repeat("b", 24)
+	list := claudeAccountList{Accounts: []claudeAccount{{ID: id, Source: "managed", BrowserProfile: true, DesktopInstanceID: instance}}}
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.loadClaudeAccounts()
+	if err != nil || !list.deleteDesktop(instance) {
+		t.Fatal(err)
+	}
+	if err = s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	list, err = s.loadClaudeAccounts()
+	if err != nil || list.hasDesktop(instance) || !list.find(id).BrowserProfile {
+		t.Fatal("deleting Desktop removed the account's browser", err)
+	}
+	command, err := s.routeAccountCommand(t.Context(), id, "true")
+	if err != nil || !strings.Contains(command, "LOGIN_OWNER="+instance) {
+		t.Fatal("Code lost its original browser after deleting Desktop", err)
+	}
+	entry, err := list.createDesktop(id)
+	if err != nil || entry.ID != instance || !entry.BrowserProfile {
+		t.Fatal("recreated Desktop lost the original browser", err)
+	}
+}
+
+func TestCodeLoginReservesIndependentBrowsersAndRecoversAfterRestart(t *testing.T) {
+	s := testServer(t)
+	var ids []string
+	for range 2 {
+		selection, err := s.selectClaudeAccount("", true, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := s.prepareAccountBrowser(selection.ID, selection.GuestID)
+		if err != nil || !a.browserDraft() || a.BrowserInstanceID != selection.ID || a.DesktopInstanceID != "" {
+			t.Fatal("new Code login did not reserve its own browser", err)
+		}
+		ids = append(ids, a.ID)
+	}
+	list, err := s.loadClaudeAccounts()
+	if err != nil || ids[0] == ids[1] || list.PendingLogin != "" || list.desktopCount() != 1 {
+		t.Fatal("independent logins shared a pending slot or created numbered Desktops", err)
+	}
+	s.ready = true
+	s.claudeAccounts.probe = func(_ context.Context, id string) (claudeGuestSnapshot, error) {
+		if id != ids[0] {
+			t.Error("probed another profile")
+		}
+		return claudeGuestSnapshot{LoggedIn: true, Email: "team@example.org", Organization: "team"}, nil
+	}
+	s.pollClaudeAccounts(list)
+	s.activities.Wait()
+	list, err = s.loadClaudeAccounts()
+	if err != nil || list.find(ids[0]).Status != "ready" || !list.find(ids[1]).browserDraft() {
+		t.Fatal("restart failed to recover the verified identity in its own browser", err)
+	}
+	list.find(ids[1]).BrowserInstanceID = ids[0]
+	if list.validateDesktopBindings() == nil {
+		t.Fatal("two accounts could claim the same browser")
+	}
+}

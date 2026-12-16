@@ -445,6 +445,17 @@ func (c *Client) StartUI(assetsDirectory string) (string, error) {
 	return launchURL, nil
 }
 
+// RenewUI recovers a discarded private WebView session on the existing local
+// origin. Pass the one-use URL directly to the view, as with StartUI.
+func (c *Client) RenewUI() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.suspended || c.listener == nil || c.browser == nil {
+		return ""
+	}
+	return c.browser.IssueLaunchURL()
+}
+
 func (c *Client) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()

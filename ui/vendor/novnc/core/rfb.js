@@ -666,6 +666,8 @@ export default class RFB extends EventTargetMixin {
         clearTimeout(this._resizeTimeout);
         clearTimeout(this._mouseMoveTimer);
         this._cageWheel.stop();
+        // Cage: the screen is detached and this object never reconnects.
+        this._display.dispose();
         Log.Debug("<< RFB.disconnect");
     }
 
@@ -2743,6 +2745,11 @@ export default class RFB extends EventTargetMixin {
                 this._display.flush()
                     .then(() => {
                         this._flushing = false;
+                        // Cage: a disconnect ends the flush; leave the old
+                        // connection's queued messages unread.
+                        if (this._rfbConnectionState !== 'connected') {
+                            return;
+                        }
                         // Resume processing
                         if (!this._sock.rQwait("message", 1)) {
                             this._handleMessage();

@@ -79,8 +79,13 @@ if [[ $scope == delete ]]; then
   sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
   if [[ -d $base ]]; then
     exec 9>&-
-    chmod -R u+rwX -- "$base" 2>/dev/null || :
-    rm -rf -- "$base"
+    if [[ $profile == persistent ]]; then
+      # Chromium and its keyring in home/ still belong to the account.
+      rm -rf -- "$base/data" "$base/home/.config/Claude" "$base/home/.cache/Claude" "$base/home/.local/share/Claude"
+    else
+      chmod -R u+rwX -- "$base" 2>/dev/null || :
+      rm -rf -- "$base"
+    fi
   fi
   exit 0
 fi
@@ -99,6 +104,10 @@ else
   [[ $profile == persistent ]]
 fi
 if systemctl is-active --quiet "$unit.service"; then
+  if [[ $action == browser && ! -S "$runtime/account-browser.sock" ]]; then
+    echo '请先关闭该账号的 Desktop，再启用账号浏览器' >&2
+    exit 1
+  fi
   if [[ $action != start || ! -f "$runtime/browser-only" ]]; then exit 0; fi
   # Switch from the standalone browser to Desktop. Both use the existing
   # Chromium directory and the same network scope.
@@ -133,6 +142,15 @@ trap 'rm -f -- "$program"' EXIT
 cat >"$program" <<'SESSION'
 set -euo pipefail
 umask 077
+# Only desktop_follow may signal readiness. Otherwise the session bus can
+# report a ready unit before Chromium accepts the first login request.
+if [[ $1 != --session ]]; then
+  ready_socket=$NOTIFY_SOCKET
+  unset NOTIFY_SOCKET
+  exec /usr/bin/dbus-run-session -- /bin/bash "$0" --session "$ready_socket" "$@"
+fi
+notify=$2
+shift 2
 base=$1
 code=$2
 profile=${3:-legacy}
@@ -339,8 +357,6 @@ if [[ -x /usr/local/libexec/desktop-files ]]; then
   test -S "$XDG_RUNTIME_DIR/files.sock"
   export GTK_USE_PORTAL=1
 fi
-notify=$NOTIFY_SOCKET
-unset NOTIFY_SOCKET
 cd "$HOME"
 if [[ $profile == persistent ]]; then
   touch "$XDG_RUNTIME_DIR/account-browser"
@@ -398,5 +414,5 @@ desktop_start "$runtime" "$unit.service" sudo systemd-run --quiet --collect --un
   --property=NotifyAccess=all --property="TimeoutStartSec=$start_timeout" --property=TimeoutStopSec=8 \
   --property="ExecStop=/bin/bash /usr/local/lib/desktop-finish.sh $runtime $unit.service" \
   --property=KillMode=control-group --property=PrivateTmp=yes ${props[@]+"${props[@]}"} \
-  /usr/bin/dbus-run-session -- /bin/bash "$program" "$base" "$code" "$profile" "$action"
+  /bin/bash "$program" "$base" "$code" "$profile" "$action"
 ok=1

@@ -23,7 +23,6 @@ import (
 )
 
 type Preferences struct {
-	ReuseClaudeLogin     bool `json:"reuse_claude_login"`
 	TransferAllowUnclean bool `json:"transfer_allow_unclean"`
 	BalancedDisplay      bool `json:"balanced_display"`
 	ProjectFileCache     bool `json:"project_file_cache"`
@@ -59,6 +58,10 @@ type Preferences struct {
 	// after the five default location providers all fail. Off by default; its
 	// answer counts at country level only.
 	LocationIPInfoFallback bool `json:"location_ipinfo_fallback,omitempty"`
+	// AutoDismissHostTerminals closes the workbench tab of a Claude terminal
+	// started from a host terminal once its process exits normally. Off by
+	// default; a stop, disconnect or lock keeps the ended tab listed.
+	AutoDismissHostTerminals bool `json:"auto_dismiss_host_terminals,omitempty"`
 	// EgressInterface is the host NIC the proxy core binds to. Empty means
 	// automatic selection, which remains the default. A name is used exactly:
 	// if that NIC is missing, down, or has no routable IPv4, egress stays

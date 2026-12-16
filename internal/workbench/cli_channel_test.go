@@ -38,6 +38,80 @@ func TestCLIChannelProtocol(t *testing.T) {
 	}
 }
 
+func TestPurgeRestoresOnlyAnUntouchedArchive(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		retry, previousAccount bool
+	}{
+		{name: "first preflight rejection"},
+		{name: "retry after uncertain outcome", retry: true},
+		{name: "previous account already removed", previousAccount: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, id, project := metadataFixture(t)
+			home := startTestAgentRegistry(t, s)
+			record, err := s.mobileCLI.record(s.profile, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record.Archived, record.Resume, record.Deleting = true, true, tc.retry
+			record.GuestConfig = filepath.Join(home, "empty")
+			transcript := func(config, cliID string) string {
+				t.Helper()
+				history := filepath.Join(config, "projects", "saved", cliID+".jsonl")
+				if err := os.MkdirAll(filepath.Dir(history), 0700); err != nil {
+					t.Fatal(err)
+				}
+				data, _ := json.Marshal(map[string]string{"cwd": guestPath(project)})
+				if err := os.WriteFile(history, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				return history
+			}
+			var history string
+			if tc.previousAccount {
+				first := claudeExecution{CLIID: uuid.NewString(), Config: filepath.Join(home, "previous")}
+				record.Executions = []claudeExecution{first}
+				history = transcript(first.Config, first.CLIID)
+			}
+			if err := writePrivate(mobileRecordPath(s.profile, id), record); err != nil {
+				t.Fatal(err)
+			}
+			path := "/api/cli/sessions/" + id
+			if w := request(s, "POST", path+"/purge", s.origin, `{"confirm":true}`, true); w.Code != 400 || !strings.Contains(w.Body.String(), "未找到原始会话") {
+				t.Fatalf("expected the missing history error, got %d %s", w.Code, w.Body.String())
+			}
+			if history != "" {
+				if _, err := os.Stat(history); !os.IsNotExist(err) {
+					t.Fatal("first execution's history still exists", err)
+				}
+			}
+			s.mobileCLI = mobileCLIStore{}
+			archived, err := s.mobileCLI.summaries(s.profile, map[string]bool{project: true}, true)
+			wantDeleting := tc.retry || tc.previousAccount
+			if err != nil || len(archived) != 1 || archived[0].Deleting != wantDeleting {
+				t.Fatal("unexpected archive state after restart", archived, err)
+			}
+			wantRestore := 200
+			if wantDeleting {
+				wantRestore = 400
+			}
+			if w := request(s, "POST", path+"/restore", s.origin, `{}`, true); w.Code != wantRestore {
+				t.Fatal("unexpected restore response", w.Code, w.Body.String())
+			}
+			if tc.previousAccount {
+				history = transcript(record.GuestConfig, record.CLIID)
+				if w := request(s, "POST", path+"/purge", s.origin, `{"confirm":true}`, true); w.Code != 200 {
+					t.Fatal("retry failed", w.Code, w.Body.String())
+				}
+				if _, err := os.Stat(history); !os.IsNotExist(err) {
+					t.Fatal("last execution's history still exists", err)
+				}
+			}
+		})
+	}
+}
+
 func TestAgentActivityGuestProbe(t *testing.T) {
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -534,6 +608,25 @@ else:
 	s.terminals.remove(opened.DesktopTerminalID)
 	if s.terminals.get(terminalID) != terminal || terminal.closed || !terminal.ownsConversation() {
 		t.Fatal("an old history action closed or detached the current PTY")
+	}
+	// /exit returns this PTY to the user's shell. Check both the CLI status
+	// and the workbench tab after discovery, before any conversation is opened.
+	newItem.Running = false
+	if err := writePrivate(observation, []terminalConversation{newItem}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.discoverTerminalConversations(t.Context(), []string{project}); err != nil {
+		t.Fatal(err)
+	}
+	w = request(s, "GET", "/api/status?view=runtime", "", "", true)
+	var status hostCLIStatus
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &status) != nil || status.Terminals == nil || *status.Terminals != (terminalCounts{Running: 1}) {
+		t.Errorf("CLI status after /exit should count only a shell: %+v", status.Terminals)
+	}
+	w = request(s, "GET", "/api/terminals", "", "", true)
+	var tabs []map[string]any
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &tabs) != nil || len(tabs) != 1 || tabs[0]["closed"] != false || tabs[0]["claude_running"] != false {
+		t.Fatalf("workbench after /exit should count only a shell: %s", w.Body)
 	}
 }
 

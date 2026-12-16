@@ -156,6 +156,11 @@ func testAccountDNS(t *testing.T, http2 bool) {
 	route.mu.Lock()
 	route.checked = time.Now().Add(-time.Minute)
 	route.mu.Unlock()
+	// Explicit readiness waits for the decision. A data request alone now
+	// starts a background refresh while the last success is still valid.
+	if got := accountReady(route); got != http.StatusForbidden {
+		t.Fatalf("failed node verification returned HTTP %d", got)
+	}
 	lookup("denied.example.", 403)
 	select {
 	case code := <-active:

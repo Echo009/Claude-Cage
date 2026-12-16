@@ -51,7 +51,7 @@ func TestAccountRouteRequiresBothGateAndNodeEvidence(t *testing.T) {
 	ready(http.StatusForbidden)
 	fixtureGrant(t, g)
 	ready(http.StatusNoContent)
-	permit, err := h.check(t.Context(), false)
+	permit, err := h.check(t.Context(), g.Status().Epoch, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestNodeProbeDoesNotInheritRequestCancellation(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		permit, err := h.check(first, false)
+		permit, err := h.check(first, g.Status().Epoch, false)
 		done <- result{permit, err}
 	}()
 	probe := <-observed
@@ -104,7 +104,7 @@ func TestNodeProbeDoesNotInheritRequestCancellation(t *testing.T) {
 	if got.err != nil || got.permit == nil || got.permit.Err() != nil {
 		t.Fatal("cancelled request revoked the account-wide permit", got.err)
 	}
-	second, err := h.check(context.Background(), false)
+	second, err := h.check(context.Background(), g.Status().Epoch, false)
 	if err != nil || second.Err() != nil {
 		t.Fatal("account permit unusable after first request was cancelled", err)
 	}

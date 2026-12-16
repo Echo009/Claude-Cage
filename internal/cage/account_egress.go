@@ -109,7 +109,12 @@ func (m *nodeListeners) prepare(id string) error {
 	if m.routes == nil {
 		m.routes = map[string]*nodeListener{}
 	}
-	m.routes[id] = &nodeListener{server: server, revision: revision, stop: stop}
+	m.routes[id] = &nodeListener{server: server, revision: revision, stop: func() {
+		stop()
+		route.mu.Lock()
+		route.revokeLocked()
+		route.mu.Unlock()
+	}}
 	go server.Serve(listener)
 	return nil
 }
@@ -219,6 +224,9 @@ func verifyNodeExit(ctx context.Context, raw *Egress, cfg Config, file string, o
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	policy := cfg.ExitPolicy.Normalized()
 	if policy.NeedsBinding() {
 		var saved struct{ Requested, Bound exitpolicy.Policy }
@@ -264,16 +272,18 @@ type nodeHandler struct {
 	revoke      context.CancelFunc
 	checked     time.Time
 	retryAt     time.Time
-	verifying   bool
+	epoch       uint64
+	timer       *time.Timer
 	verifyDone  chan struct{}
 	monitoring  bool
 	active      int
 }
 
-// A failed probe closes the gate immediately but retries may resume quickly;
-// the old code stamped checked on failure and blocked retries for 30 seconds.
+// A closed route can retry quickly. A timeout during a valid lease uses
+// the monitor cadence without changing the time of the last success.
 const nodeFailureRetryDelay = 2 * time.Second
 const nodeVerifyInterval = 30 * time.Second
+const nodeMonitorInterval = 15 * time.Second
 
 // HTTP can complete a dial after the initiating request has gone away.
 // Carry the original gate generation and node permit across that boundary.
@@ -285,7 +295,7 @@ type nodeDNSAuthorization struct {
 
 func (n *nodeHandler) dialDNS(ctx context.Context, network, addr string) (net.Conn, error) {
 	auth, ok := ctx.Value(nodeDNSKey{}).(nodeDNSAuthorization)
-	if !ok || auth.permit.Err() != nil {
+	if !ok || !n.current(auth.permit) {
 		return nil, ErrGateClosed
 	}
 	ctx, done, epoch, err := n.parent.operation(ctx, false)
@@ -302,58 +312,93 @@ func (n *nodeHandler) dialDNS(ctx context.Context, network, addr string) (net.Co
 	if err != nil {
 		return nil, err
 	}
-	tracked, err := n.parent.track(c, epoch)
-	if err != nil {
-		return nil, err
+	return n.track(c, epoch, auth.permit)
+}
+
+func (n *nodeHandler) track(c net.Conn, epoch uint64, permit context.Context) (net.Conn, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if permit == nil || n.currentLocked(time.Now()) != permit {
+		_ = c.Close()
+		return nil, ErrGateClosed
 	}
-	return &nodeDNSConn{Conn: tracked, permit: auth.permit, stop: context.AfterFunc(auth.permit, func() { _ = tracked.Close() })}, nil
+	return n.parent.trackWithAccount(c, epoch, &accountLease{
+		node: n, permit: permit, until: n.checked.Add(GateLease),
+	})
 }
 
-type nodeDNSConn struct {
-	net.Conn
-	permit context.Context
-	stop   func() bool
+// Every permission belongs to one opening of the main gate. Reopening with
+// the same configuration does not make an old result valid again.
+func (n *nodeHandler) gateOpen(epoch uint64) bool {
+	g := n.parent
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.validLocked(epoch) && g.state.Mode == GateOpen && g.state.Configuration == n.fingerprint
 }
 
-func (c *nodeDNSConn) Write(b []byte) (int, error) {
-	if c.permit.Err() != nil {
-		return 0, ErrGateClosed
+func (n *nodeHandler) revokeLocked() {
+	if n.timer != nil {
+		n.timer.Stop()
+		n.timer = nil
 	}
-	return c.Conn.Write(b)
+	if n.revoke != nil {
+		n.revoke()
+		n.permit, n.revoke = nil, nil
+	}
+	n.checked, n.retryAt = time.Time{}, time.Time{}
 }
 
-func (c *nodeDNSConn) Close() error {
-	c.stop()
-	return c.Conn.Close()
+// A timer may have been delayed by suspend. Check both clocks on use and
+// before accepting an in-flight result, even for a currently open socket.
+func (n *nodeHandler) currentLocked(now time.Time) context.Context {
+	if n.permit != nil {
+		deadline := n.checked.Add(GateLease)
+		if n.permit.Err() != nil || !leaseActive(now, deadline, deadline.Round(0)) {
+			n.revokeLocked()
+		}
+	}
+	return n.permit
 }
 
-func (n *nodeHandler) check(ctx context.Context, background bool) (context.Context, error) {
+func (n *nodeHandler) current(permit context.Context) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return permit != nil && n.currentLocked(time.Now()) == permit
+}
+
+func (n *nodeHandler) check(ctx context.Context, epoch uint64, async bool) (context.Context, error) {
 	for {
 		n.mu.Lock()
-		if background && n.active == 0 {
-			n.mu.Unlock()
-			return nil, nil
-		}
-		if n.parent.Status().Configuration != n.fingerprint {
+		if n.life.Err() != nil || !n.gateOpen(epoch) {
 			n.mu.Unlock()
 			return nil, ErrGateClosed
 		}
+		if epoch != n.epoch {
+			n.revokeLocked()
+			n.verifyDone = nil
+			n.epoch = epoch
+		}
 		now := time.Now()
-		needVerify := now.Sub(n.checked) > nodeVerifyInterval ||
-			(!n.retryAt.IsZero() && !now.Before(n.retryAt))
-		if !needVerify {
-			permit := n.permit
+		permit := n.currentLocked(now)
+		due := n.retryAt
+		if due.IsZero() && permit != nil {
+			due = n.checked.Add(nodeVerifyInterval)
+		}
+		if now.Before(due) {
 			n.mu.Unlock()
-			if permit == nil || permit.Err() != nil {
+			if permit == nil {
 				return nil, ErrGateClosed
 			}
 			return permit, nil
 		}
-		// One probe at a time. Other requests wait on its completion rather
-		// than starting overlapping network work or queuing behind the mutex.
-		if n.verifying {
-			wait := n.verifyDone
+		// Data may continue during a refresh only within the previous lease.
+		// Initial requests and explicit readiness checks wait for the result.
+		background := async && permit != nil
+		if wait := n.verifyDone; wait != nil {
 			n.mu.Unlock()
+			if background {
+				return permit, nil
+			}
 			select {
 			case <-wait:
 				continue
@@ -363,46 +408,85 @@ func (n *nodeHandler) check(ctx context.Context, background bool) (context.Conte
 				return nil, ctx.Err()
 			}
 		}
-		n.verifying = true
-		wait := make(chan struct{})
-		n.verifyDone = wait
+		done := make(chan struct{})
+		n.verifyDone = done
 		n.mu.Unlock()
-
-		// Probe on the node's lifetime, not the first caller's request:
-		// closing a browser tab must not revoke every session on this node.
-		verify, cancel := context.WithTimeout(n.life, 20*time.Second)
-		err := n.verify(verify)
-		cancel()
-
-		n.mu.Lock()
-		n.verifying = false
-		n.verifyDone = nil
-		close(wait)
-		if err != nil {
-			if n.revoke != nil {
-				n.revoke()
-			}
-			n.permit = nil
-			n.revoke = nil
-			// Record the attempt time so a burst of requests cannot each
-			// trigger another probe; retryAt shortens the old 30s lockout.
-			n.checked = time.Now()
-			n.retryAt = n.checked.Add(nodeFailureRetryDelay)
-			n.mu.Unlock()
-			return nil, ErrGateClosed
+		if background {
+			go n.refresh(epoch, permit, done)
+			return permit, nil
 		}
-		if n.permit == nil || n.permit.Err() != nil {
-			n.permit, n.revoke = context.WithCancel(n.life)
-		}
-		n.checked = time.Now()
-		n.retryAt = time.Time{}
-		permit := n.permit
-		n.mu.Unlock()
-		return permit, nil
+		return n.refresh(epoch, permit, done)
 	}
 }
+
+func (n *nodeHandler) refresh(epoch uint64, previous context.Context, done chan struct{}) (context.Context, error) {
+	// Closing the first requesting tab must not cancel a shared probe.
+	probe, release, observed, err := n.parent.operation(n.life, false)
+	if err == nil {
+		if observed != epoch {
+			err = ErrGateClosed
+		} else {
+			check, cancel := context.WithTimeout(probe, 20*time.Second)
+			err = n.verify(check)
+			if err == nil {
+				err = check.Err()
+			}
+			cancel()
+		}
+		release()
+	}
+
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	defer close(done)
+	if n.verifyDone != done {
+		return nil, ErrGateClosed
+	}
+	n.verifyDone = nil
+	now := time.Now()
+	if n.life.Err() != nil || !n.gateOpen(epoch) || n.currentLocked(now) != previous {
+		n.revokeLocked()
+		return nil, ErrGateClosed
+	}
+	if err != nil {
+		if previous != nil && ExitProbeTransient(err) {
+			n.retryAt = now.Add(nodeMonitorInterval)
+			return previous, nil
+		}
+		n.revokeLocked()
+		n.retryAt = now.Add(nodeFailureRetryDelay)
+		return nil, ErrGateClosed
+	}
+	if previous == nil {
+		permit, revoke, generation, err := n.parent.operation(n.life, false)
+		if err != nil {
+			return nil, err
+		}
+		if generation != epoch {
+			revoke()
+			return nil, ErrGateClosed
+		}
+		n.permit, n.revoke = permit, revoke
+	}
+	n.checked, n.retryAt = now, time.Time{}
+	if previous != nil {
+		n.parent.mu.Lock()
+		n.parent.refreshAccountDeadlinesLocked(previous, now.Add(GateLease))
+		n.parent.mu.Unlock()
+	}
+	if n.timer != nil {
+		n.timer.Stop()
+	}
+	n.timer = time.AfterFunc(GateLease, func() {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		n.currentLocked(time.Now())
+	})
+	return n.permit, nil
+}
+
 func (n *nodeHandler) monitor() {
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(nodeMonitorInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -416,14 +500,15 @@ func (n *nodeHandler) monitor() {
 				return
 			}
 			n.mu.Unlock()
-			ctx, done, _, err := n.parent.operation(n.life, false)
+			ctx, done, epoch, err := n.parent.operation(n.life, false)
 			if err == nil {
-				n.check(ctx, true)
+				n.check(ctx, epoch, true)
 				done()
 			}
 		}
 	}
 }
+
 func (n *nodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, done, epoch, err := n.parent.operation(r.Context(), false)
 	if err != nil {
@@ -431,8 +516,9 @@ func (n *nodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer done()
-	permit, err := n.check(ctx, false)
-	if err != nil {
+	ready := r.Method == http.MethodHead && r.URL.Path == "/ready"
+	permit, err := n.check(ctx, epoch, !ready)
+	if err != nil || ctx.Err() != nil || !n.current(permit) || !n.gateOpen(epoch) {
 		http.Error(w, "closed", 403)
 		return
 	}
@@ -440,7 +526,7 @@ func (n *nodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	end := context.AfterFunc(permit, cancel)
 	defer end()
-	if r.Method == http.MethodHead && r.URL.Path == "/ready" {
+	if ready {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -453,10 +539,7 @@ func (n *nodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx = context.WithValue(ctx, nodeDNSKey{}, nodeDNSAuthorization{epoch: epoch, permit: permit})
 		ans, err := n.raw.ExchangeDNS(ctx, &q)
-		n.parent.mu.Lock()
-		valid := n.parent.validLocked(epoch)
-		n.parent.mu.Unlock()
-		if err != nil || ctx.Err() != nil || permit.Err() != nil || !valid {
+		if err != nil || ctx.Err() != nil || !n.current(permit) || !n.gateOpen(epoch) {
 			http.Error(w, "DNS unavailable", 502)
 			return
 		}
@@ -482,7 +565,7 @@ func (n *nodeHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unavailable", 502)
 		return
 	}
-	upstream, err = n.parent.track(upstream, epoch)
+	upstream, err = n.track(upstream, epoch, permit)
 	if err != nil {
 		http.Error(w, "closed", 403)
 		return

@@ -2,8 +2,97 @@ package managedproxy
 
 import (
 	"errors"
+	"net/netip"
+	"strconv"
 	"strings"
+
+	"golang.org/x/net/idna"
 )
+
+var (
+	errNodeHost = errors.New("服务器地址无效，请填写 IP 地址或域名")
+	errNodePort = errors.New("节点端口应为 1–65535")
+)
+
+// Check the address syntax without resolving anything on the host. DNS and
+// reachability depend on the user's route, which may not be configured yet.
+func normalizeNodeHost(server string) (string, error) {
+	host := strings.TrimSpace(server)
+	if ip, err := netip.ParseAddr(host); err == nil && ip.Zone() == "" {
+		return host, nil
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		if ip, err := netip.ParseAddr(host[1 : len(host)-1]); err == nil && ip.Is6() && ip.Zone() == "" {
+			return ip.String(), nil
+		}
+		return "", errNodeHost
+	}
+	if strings.IndexFunc(host, func(r rune) bool { return r > 127 }) >= 0 {
+		ascii, err := idna.Lookup.ToASCII(host)
+		if err != nil {
+			return "", errNodeHost
+		}
+		host = ascii
+	}
+	name := strings.TrimSuffix(strings.ToLower(host), ".")
+	if !exactDNSHost(name) || strings.Count(name, ".") == 3 && strings.Trim(name, "0123456789.") == "" && !legacyIPv4(name).IsValid() {
+		return "", errNodeHost
+	}
+	for _, label := range strings.Split(name, ".") {
+		if strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
+			return "", errNodeHost
+		}
+	}
+	return host, nil
+}
+
+// NormalizeNodeAddress validates the same single endpoint in the editor and
+// in imported configurations. Port ranges are handled by their own protocol.
+func NormalizeNodeAddress(server string, port int) (string, error) {
+	if port < 1 || port > 65535 {
+		return "", errNodePort
+	}
+	return normalizeNodeHost(server)
+}
+
+func normalizeImportedEndpoints(p map[string]any) error {
+	for _, endpoint := range dialEndpoints(p) {
+		server, _ := endpoint["server"].(string)
+		var port int
+		switch v := endpoint["port"].(type) {
+		case int:
+			port = v
+		case string:
+			n, err := strconv.Atoi(strings.TrimSpace(v))
+			if err != nil {
+				return errNodePort
+			}
+			port = n
+		case nil:
+		default:
+			return errNodePort
+		}
+		var ranges string
+		switch p["type"] {
+		case "hysteria", "hysteria2":
+			ranges, _ = endpointOption(p, "ports").(string)
+		case "mieru":
+			ranges, _ = endpointOption(p, "port-range").(string)
+		}
+		var err error
+		if port == 0 && strings.TrimSpace(ranges) != "" {
+			server, err = normalizeNodeHost(server)
+		} else {
+			server, err = NormalizeNodeAddress(server, port)
+			endpoint["port"] = port
+		}
+		if err != nil {
+			return err
+		}
+		endpoint["server"] = server
+	}
+	return nil
+}
 
 // Older imports retained Mihomo's case-insensitive spelling of peer fields.
 func endpointOption(p map[string]any, key string) any {
@@ -79,6 +168,10 @@ func (n Node) SetAddress(server string, port int) error {
 	endpoints := dialEndpoints(n.Config)
 	if len(endpoints) != 1 || endpoints[0] == nil {
 		return errors.New("多个 WireGuard 对端需要通过 YAML 更新地址")
+	}
+	server, err := NormalizeNodeAddress(server, port)
+	if err != nil {
+		return err
 	}
 	local := newLocalServers()
 	if local.contains(server) {

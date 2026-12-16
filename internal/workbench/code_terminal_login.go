@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-// A Code terminal can start with the official login flow. Each invocation
-// owns a fresh guest directory, even if another terminal is logging in.
+// Each new login gets a separate directory. Reauthorizing a selected
+// account reuses its profile and excludes other logins to that directory.
 func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*terminalSession, error) {
 	epoch, unlocked := s.account.access()
 	if !unlocked {
@@ -37,7 +37,7 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 			done()
 			return nil, err
 		}
-		if a.BrowserProfile || a.Source == "managed" && !a.CodeUnlinked && a.Email != "" {
+		if a.BrowserProfile || a.Source == "managed" && (s.accountDesktopsSupported() || !a.CodeUnlinked && a.Email != "") {
 			draft.GuestID = a.guestID()
 			existingProfile = true
 		}
@@ -49,6 +49,13 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 	}
 	go func() {
 		defer done()
+		defer func() {
+			// Failure or cancellation leaves a finished login tab, with no
+			// replacement left to protect from bulk cleanup.
+			login.mu.Lock()
+			login.loginPending = false
+			login.mu.Unlock()
+		}()
 		select {
 		case <-ctx.Done():
 			return
@@ -62,8 +69,7 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 			return
 		}
 		login.mu.Lock()
-		if existingProfile && !login.exitOK {
-			login.loginNotice = "本次登录未完成。"
+		if (existingProfile || login.browserInstanceID != "") && !login.exitOK {
 			login.mu.Unlock()
 			return
 		}

@@ -43,6 +43,15 @@ replace_once('''    focus(options) {
         if (this._rfbConnectionState === 'connected' && !this._viewOnly) {
             this._keyboard.grab();
         }
+        // The host's Option key may have been translated to Mode_switch or
+        // ISO_Level3_Shift. Release the exact key noVNC pressed, once.
+        const keyboard = this._keyboard;
+        return code => {
+            const sym = keyboard._keyDownList[code];
+            if (sym == null) return;
+            keyboard._sendKeyEvent(sym, code, false);
+            return sym;
+        };
     }
 
     focus(options) {
@@ -196,7 +205,8 @@ replace_once('''            this.sendKey(keysym, code, true);
             this._cageSendKey(keysym, code, false);''')
 replace_once('''        const scancode = XtScancode[code];''', '''        // Track modifiers when they actually reach the wire, including keys
         // waiting behind text transfers. Host key state may already be newer.
-        if (keysym >= 0xffe1 && keysym <= 0xffee) {
+        if ((keysym >= 0xffe1 && keysym <= 0xffee) ||
+            keysym === KeyTable.XK_Mode_switch || keysym === KeyTable.XK_ISO_Level3_Shift) {
             this._cageModifiers ||= new Map();
             if (down) this._cageModifiers.set(code, keysym);
             else this._cageModifiers.delete(code);

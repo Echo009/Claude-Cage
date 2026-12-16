@@ -68,7 +68,7 @@ class GuestThemeTests(unittest.TestCase):
             # Pre-seed Claude CLI existing files vs absent ~/.claude.json.
             claude_settings = home / ".claude/settings.json"
             claude_settings.parent.mkdir(parents=True)
-            claude_settings.write_text(json.dumps({"model": "sonnet"}), encoding="utf-8")
+            claude_settings.write_text(json.dumps({"model": "sonnet", "theme": "light"}), encoding="utf-8")
 
             shared_settings = home / ".local/share/workbench/claude-shared/settings.json"
             shared_settings.parent.mkdir(parents=True)
@@ -121,19 +121,22 @@ class GuestThemeTests(unittest.TestCase):
             prof_gtk3 = (prof_dir / "home/.config/gtk-3.0/settings.ini").read_text(encoding="utf-8")
             self.assertIn("gtk-theme-name=Adwaita-dark", prof_gtk3)
 
-            # Never create missing ~/.claude.json.
+            # Never create missing ~/.claude.json, and never invent a theme key
+            # on a file that did not already have one.
             self.assertFalse((home / ".claude.json").exists())
             self.assertEqual(json.loads(claude_settings.read_text(encoding="utf-8")), {"model": "sonnet", "theme": "dark"})
-            self.assertEqual(json.loads(shared_settings.read_text(encoding="utf-8")), {"language": "zh", "theme": "dark"})
-            self.assertEqual(json.loads((acc_dir / "config/.claude.json").read_text(encoding="utf-8")), {"numStartups": 3, "theme": "dark"})
+            self.assertEqual(json.loads(shared_settings.read_text(encoding="utf-8")), {"language": "zh"})
+            self.assertEqual(json.loads((acc_dir / "config/settings.json").read_text(encoding="utf-8")), {"env": {}})
+            self.assertEqual(json.loads((acc_dir / "config/.claude.json").read_text(encoding="utf-8")), {"numStartups": 3})
             self.assertEqual(
                 json.loads((acc_dir / "shared-settings.json").read_text(encoding="utf-8")),
                 {"version": 1, "keys": {"theme": "dark", "model": "opus"}},
             )
-            self.assertEqual(json.loads((prof_dir / "code/settings.json").read_text(encoding="utf-8"))["theme"], "dark")
-            self.assertEqual(json.loads((prof_dir / "code/.claude.json").read_text(encoding="utf-8")), {"mcpServers": {}, "theme": "dark"})
+            self.assertEqual(json.loads((prof_dir / "code/settings.json").read_text(encoding="utf-8")), {"model": "haiku"})
+            self.assertEqual(json.loads((prof_dir / "code/.claude.json").read_text(encoding="utf-8")), {"mcpServers": {}})
 
-            # Custom code-server selection color is preserved when switching back to light, and existing ~/.claude.json IS updated.
+            # Custom code-server selection color is preserved when switching back to light.
+            # An existing light/dark theme follows; a file that never had one does not gain one.
             cs_data["workbench.colorCustomizations"]["editor.selectionBackground"] = "#ff00ff"
             cs_path.write_text(json.dumps(cs_data), encoding="utf-8")
             (home / ".claude.json").write_text(json.dumps({"numStartups": 5}), encoding="utf-8")
@@ -144,7 +147,8 @@ class GuestThemeTests(unittest.TestCase):
             cs_after = json.loads(cs_path.read_text(encoding="utf-8"))
             self.assertEqual(cs_after["workbench.colorTheme"], "Default Light Modern")
             self.assertEqual(cs_after["workbench.colorCustomizations"]["editor.selectionBackground"], "#ff00ff")
-            self.assertEqual(json.loads((home / ".claude.json").read_text(encoding="utf-8")), {"numStartups": 5, "theme": "light"})
+            self.assertEqual(json.loads((home / ".claude.json").read_text(encoding="utf-8")), {"numStartups": 5})
+            self.assertEqual(json.loads(claude_settings.read_text(encoding="utf-8"))["theme"], "light")
             self.assertIn("gtk-theme-name=Adwaita\n", gtk3.read_text(encoding="utf-8"))
             self.assertIn("gtk-application-prefer-dark-theme=0\n", gtk3.read_text(encoding="utf-8"))
 
@@ -269,6 +273,29 @@ class GuestThemeTests(unittest.TestCase):
             self.assertEqual(json.loads(cli.read_text(encoding="utf-8")), {"theme": "dark-daltonized"})
             self.assertEqual(json.loads(other.read_text(encoding="utf-8")), {"theme": "custom-theme"})
 
+    def test_unset_cli_theme_is_left_unset_and_settings_are_not_created(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            acc_id = "c" * 24
+            acc_dir = home / ".local/share/workbench/claude-accounts" / acc_id / "config"
+            acc_dir.mkdir(parents=True)
+            profile = home / ".local/share/desktop-profiles" / acc_id / "code"
+            profile.mkdir(parents=True)
+            shared = acc_dir.parent / "shared-settings.json"
+            shared.write_text('{"keys":{"language":"zh"}}', encoding="utf-8")
+            (home / ".claude.json").write_text(json.dumps({"theme": "auto", "numStartups": 1}), encoding="utf-8")
+            (acc_dir / ".claude.json").write_text(json.dumps({"model": "sonnet"}), encoding="utf-8")
+
+            self.assertEqual(guest_theme.apply_theme("light", home=home), [])
+
+            self.assertFalse((home / ".claude/settings.json").exists())
+            self.assertFalse((acc_dir / "settings.json").exists())
+            self.assertFalse((profile / "settings.json").exists())
+            self.assertEqual(shared.read_text(encoding="utf-8"), '{"keys":{"language":"zh"}}')
+            self.assertEqual(json.loads((home / ".claude.json").read_text(encoding="utf-8")), {"theme": "auto", "numStartups": 1})
+            self.assertEqual(json.loads((acc_dir / ".claude.json").read_text(encoding="utf-8")), {"model": "sonnet"})
+
     def test_lone_surrogate_in_existing_json_is_preserved(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
@@ -288,7 +315,7 @@ class GuestThemeTests(unittest.TestCase):
             (home / ".config/gtk-3.0/settings.ini").write_bytes(b"[Settings]\n\xff\xfe\n")
             cli = home / ".claude/settings.json"
             cli.parent.mkdir(parents=True)
-            cli.write_text("{}", encoding="utf-8")
+            cli.write_text(json.dumps({"theme": "light"}), encoding="utf-8")
             with mock.patch.object(guest_theme, "update_code_server", side_effect=OSError("read-only")):
                 failed = guest_theme.apply_theme("dark", home=home)
 

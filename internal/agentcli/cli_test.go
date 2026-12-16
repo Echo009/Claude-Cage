@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,6 +130,37 @@ func TestAgentCLIRejectsSecretArgumentsAndMalformedJSON(t *testing.T) {
 	code := Main([]string{"call", "account.unlock", "--password", "do-not-echo"}, strings.NewReader(""), &output)
 	if code != 2 || strings.Contains(output.String(), "do-not-echo") {
 		t.Fatal(output.String())
+	}
+}
+
+func TestAgentCallInheritsConsumedHeredoc(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.CreateTemp(dir, "heredoc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	n, err := f.WriteString("call account.status\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A shell can pass its already consumed script as the child's stdin.
+	for _, offset := range []int64{int64(n), int64(n + 1), 0, int64(n - 1)} {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		var output bytes.Buffer
+		code := Main([]string{"call", "account.status", "--config", filepath.Join(dir, "profile", "config.json")}, f, &output)
+		if offset < int64(n) {
+			if code != 2 || !strings.Contains(output.String(), "--input -") {
+				t.Fatalf("unread input was ignored at %d: %s", offset, output.String())
+			}
+		} else if code != 1 || !strings.Contains(output.String(), "service_unavailable") {
+			t.Fatalf("call did not reach the isolated offline controller at %d: %s", offset, output.String())
+		}
+		if got, err := f.Seek(0, io.SeekCurrent); err != nil || got != offset {
+			t.Fatalf("call moved stdin from %d to %d: %v", offset, got, err)
+		}
 	}
 }
 

@@ -39,6 +39,19 @@ func (s *Server) verifiedCodeAccount(ctx context.Context, guest, routeID string)
 	if err != nil {
 		return empty, err
 	}
+	// A fresh terminal may have authenticated a known, usable identity.
+	// Continue in its original directory without transferring web data.
+	if routeID == "" {
+		if draft := list.find(guest); draft != nil && draft.browserDraft() {
+			if existing := list.bySubject(reading.subject()); existing != nil && existing.Status == "ready" && !existing.CodeUnlinked {
+				draft.Status = "duplicate"
+				if err := s.saveClaudeAccounts(list); err != nil {
+					return empty, err
+				}
+				return list.explicitCodeAccount(existing.ID)
+			}
+		}
+	}
 	return s.archiveCodeReading(ctx, &list, guest, reading)
 }
 

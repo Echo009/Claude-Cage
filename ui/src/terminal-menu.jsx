@@ -1,7 +1,9 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TerminalSquare } from "lucide-react";
 import { AgentIcon } from "./agent-icon";
+import { accountCaption } from "./account-privacy";
 import { InlineSelect } from "./inline-select";
+import { inSelectPopup } from "./select-popup";
 import { useTranslation } from "./interface-language.mjs";
 import { TERMINAL_LIMIT } from "./session-order.mjs";
 import {
@@ -42,9 +44,7 @@ export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOffi
     };
     const outside = (event) => {
       if (node.contains(event.target) || anchor.contains(event.target)) return;
-      // The account list is mounted outside the scrollable sidebar.
-      const list = node.querySelector('[role="combobox"]')?.getAttribute("aria-controls");
-      if (list && document.getElementById(list)?.contains(event.target)) return;
+      if (inSelectPopup(node, event.target)) return;
       dismiss();
     };
     const keydown = (event) => {
@@ -121,7 +121,7 @@ export function TerminalMenu({ choice, busy, atLimit = false, profiles, usesOffi
         <InlineSelect aria-label={tr("启动账号")} value={account} disabled={busy} onValueChange={selectAccount}>
           <option value="auto" disabled={autoDisabled}>{tr("自动选择账号")}</option>
           {(accounts || []).map(a => <option key={a.id} value={a.id}>
-            {`#${String(a.number).padStart(2, "0")} ${a.label}${a.status === "ready" ? "" : " · " + tr("需要登录")}`}
+            {accountCaption(a, profiles.hideNames, tr)}{a.status === "ready" ? "" : " · " + tr("需要登录")}
           </option>)}
           <option value="login">{tr("在此终端登录")}</option>
         </InlineSelect>

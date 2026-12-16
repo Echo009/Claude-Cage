@@ -897,6 +897,84 @@ printf '%s\\n' "$@"
         self.assertNotIn("cage", child_env["BROWSER"].lower())
         self.assertNotIn("cage", child_env["CLAUDE_CONFIG_DIR"].lower())
 
+    @unittest.skipIf(os.name == "nt", "The Debian opener uses Unix sockets")
+    def test_browser_dispatch_resume_and_completion_are_account_scoped(self):
+        # Use a short path for AF_UNIX on macOS. The real opener and service
+        # exchange messages, only the final browser executable is a fixture.
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            path = Path(tmp)
+            opener = path / "open.py"
+            code = source.with_name("desktop-auth-browser.py").read_text()
+            opener.write_text(code.replace('Path("/run", "desktop-"', 'Path(' + repr(tmp) + ', "desktop-"'))
+            fake = path / "chromium"
+            fake.write_text('#!/bin/sh\nfor arg; do last=$arg; done\necho "$last" >> "$HOME/visited"\n')
+            fake.chmod(0o700)
+            runtime = path / ("desktop-" + FIRST)
+            runtime.mkdir()
+            env = dict(self.env, XDG_RUNTIME_DIR=str(runtime), PATH=tmp + ":" + os.defpath)
+            command = [sys.executable, "-I", str(opener)]
+            service = subprocess.Popen([*command, "--serve", "start"], env=env)
+            def send(action, key=SECOND):
+                return subprocess.run([*command, "--account-id", FIRST, "--login-id", key, action],
+                                      env=env, capture_output=True, timeout=7).returncode
+
+            def expect_visits(*expected):
+                # The opener can acknowledge a running browser before the
+                # fixture process has recorded the navigation.
+                visited = self.home / "visited"
+                deadline = time.monotonic() + 5
+                while True:
+                    data = visited.read_text() if visited.exists() else ""
+                    if data.count("\n") >= len(expected) or time.monotonic() >= deadline:
+                        self.assertEqual(data.splitlines(), list(expected))
+                        return
+                    self.assertIsNone(service.poll())
+                    time.sleep(.02)
+
+            try:
+                deadline = time.monotonic() + 5
+                while not (runtime / "account-browser.sock").exists():
+                    self.assertIsNone(service.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                url = "https://claude.com/cai/oauth/authorize?state=one&redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fcallback"
+                self.assertEqual(send(url), 0)
+                expect_visits(url)
+                self.assertEqual(send(url), 0)
+                manual = "https://claude.com/cai/oauth/authorize?state=one&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback"
+                self.assertEqual(subprocess.run([*command, "--account-id", FIRST, "--stdin"], input=manual.encode(),
+                                                env=env, capture_output=True, timeout=7).returncode, 0)
+                expect_visits(url, manual)
+                self.assertEqual(send("--resume-login", FIRST), 1)
+                self.assertEqual(send("--resume-login"), 0)
+                self.assertEqual(send("--finish-login"), 0)
+                self.assertEqual(send("--resume-login"), 1)
+                expect_visits(url, manual, url)
+            finally:
+                service.terminate()
+                service.wait(8)
+            self.assertFalse((runtime / "account-browser.sock").exists())
+
+    def test_interactive_opener_preserves_project_file_handling(self):
+        opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
+        with patch.object(os, "execv", side_effect=SystemExit) as execute:
+            with self.assertRaises(SystemExit):
+                opener["account_opener"]([FIRST, "/project/example.txt"])
+            execute.assert_called_once_with("/usr/local/bin/xdg-open", ["/usr/local/bin/xdg-open", "/project/example.txt"])
+
+    def test_interactive_login_requests_only_the_matching_display_when_closed(self):
+        opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
+        fn = opener["account_opener"]
+        url = "https://claude.ai/oauth/authorize?state=private"
+        from unittest.mock import Mock
+        wake = Mock(return_value=True)
+        send = Mock(return_value=0)
+        with patch.dict(fn.__globals__, {"request_workbench": wake, "send_account_address": send}), \
+                patch.object(Path, "exists", side_effect=[False, False, True]):
+            self.assertEqual(fn([FIRST, url]), 0)
+        wake.assert_called_once_with("--account-id", FIRST, "--account-browser")
+        send.assert_called_once_with(Path("/run/desktop-" + FIRST + "/account-browser.sock"), url, "")
+
     def install_usage_fixture(self):
         cli = self.home / ".local/bin/claude"
         cli.write_text("#!" + sys.executable + "\n" + """import json, os, sys

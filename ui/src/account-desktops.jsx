@@ -1,4 +1,6 @@
-import React, { useRef, useState, useEffect, useCallback, forwardRef, useImperativeHandle } from "react";
+import React, { useRef, useState, useEffect, useMemo, useCallback, forwardRef, useImperativeHandle } from "react";
+import { accountNamesHidden, useAccountPrivacy } from "./account-privacy";
+import { anonymousDesktop, desktopRowLabel, originalDesktop } from "./account-privacy-state.mjs";
 import {
   ChevronDown,
   ChevronRight,
@@ -13,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import RFB from "../.generated/novnc/core/rfb.js";
+import { LoginReturn } from "./login-return";
 import { InlineSelect } from "./inline-select";
 import { api, native, nativeAvailable } from "./api";
 import { AccountIconNumber } from "./agent-icon";
@@ -33,6 +36,7 @@ import {
   addDesktopBeside,
   canDeleteDesktop,
   desktopClipboardState,
+  desktopInstances,
   desktopMergeNoticeTarget,
   desktopTitle as title,
   desktopToolbarStorageKey,
@@ -58,7 +62,7 @@ function DesktopAccountLabel({ account }) {
     <Monitor size={20} strokeWidth={1.75} aria-hidden="true">
       {account.number > 0 && <AccountIconNumber number={account.number} y={10} />}
     </Monitor>
-    <span className="account-desktop-label">{account.label}</span>
+    <span className="account-desktop-label">{desktopRowLabel(account)}</span>
   </>;
 }
 
@@ -114,6 +118,8 @@ function DesktopCreateForm({ catalog, accountID, onAccountChange, disabled, pend
 }
 
 export function useAccountDesktops(onShow, onHide, notify, confirm, visible, revision, onDefaultRemoved, preload = false) {
+  const hideNames = useAccountPrivacy();
+  const tr = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const [catalog, setCatalog] = useState(null);
   const [panes, setPanes] = useState([]);
@@ -137,12 +143,14 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
     const g = ++generation.current;
     try {
       const next = await api("/desktop-instances");
-      if (g !== generation.current) return;
+      // A newer request owns the rendered list, but the caller may still
+      // need this response to focus a specific authorized instance.
+      if (g !== generation.current) return next;
       const nextDefaultRedirect = next?.redirects?.default || "";
       if (previousDefaultRedirect.current !== null) {
         const merged = desktopMergeNoticeTarget(previousDefaultRedirect.current, next);
         if (merged) {
-          notifyRef.current(translate("默认 Desktop 与 {0} 为同一账号，已合并到该实例。", title(merged)));
+          notifyRef.current(translate("默认 Desktop 与 {0} 为同一账号，已合并到该实例。", title(accountNamesHidden() ? anonymousDesktop(merged, translate) : merged)));
         }
       }
       previousDefaultRedirect.current = nextDefaultRedirect;
@@ -168,11 +176,13 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   async function act(account, action, beside = false, create = false, anchor = null) {
     if (lock.current) return;
     lock.current = true;
+    account = originalDesktop(account);
     try {
       if (
         action === "stop" &&
         !(await confirm({
-          title: translate("关闭 {0}？", title(account)),
+          title: translate("关闭 {0}？", title(hideNames ? anonymousDesktop(account, translate) : account)),
+          privateTitle: translate("关闭 {0}？", title(anonymousDesktop(account, translate))),
           body: translate(account.browser_profile ? "关闭前请先保存该账号浏览器和 Desktop 中的工作。" : "请先保存这个 Desktop 中的工作。"),
           confirm: translate("关闭实例"),
           anchor,
@@ -263,9 +273,10 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   async function remove(account, anchor = null) {
     if (lock.current) return false;
     const confirmed = await confirm({
-      title: translate("删除 {0}？", title(account)),
+      title: translate("删除 {0}？", title(hideNames ? anonymousDesktop(account, translate) : account)),
+      privateTitle: translate("删除 {0}？", title(anonymousDesktop(account, translate))),
       body: account.browser_profile
-        ? translate("删除会清除该实例的浏览器和 Desktop 资料。")
+        ? translate("删除会关闭此实例并清除 Desktop 资料。账号浏览器的登录和网站数据会保留。")
         : account.running
         ? translate("删除会先关闭此 Desktop 实例，并清除该实例在环境内的本地应用数据与登录状态。不会删除 Claude 账号或 Claude Code 会话历史。")
         : translate("删除会移除此 Desktop 实例，并清除该实例在环境内的本地应用数据与登录状态。不会删除 Claude 账号或 Claude Code 会话历史。"),
@@ -299,10 +310,16 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
     });
     return Boolean(confirmed);
   }
+  // Project only the view. Account IDs and the controller's stored names are
+  // used for actions and are never replaced by a placeholder in the registry.
+  const visibleCatalog = useMemo(() => !hideNames || !catalog ? catalog : {
+    ...catalog, accounts: catalog.accounts?.map(item => anonymousDesktop(item, tr)), instances: catalog.instances?.map(item => anonymousDesktop(item, tr)),
+  }, [catalog, hideNames, tr]);
+  const visiblePanes = useMemo(() => hideNames ? panes.map(item => anonymousDesktop(item, tr)) : panes, [panes, hideNames, tr]);
   return {
     expanded,
-    catalog,
-    panes,
+    catalog: visibleCatalog,
+    panes: visiblePanes,
     pending,
     act,
     rename,
@@ -323,7 +340,7 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
   const { catalog, expanded, panes, pending } = model;
   const [creating, setCreating] = useState(false);
   const [accountID, setAccountID] = useState("");
-  const instances = catalog?.instances ?? catalog?.accounts ?? [];
+  const instances = desktopInstances(catalog);
   const multiMode = isMultiDesktopMode(catalog);
   const showDefault = hasDefaultDesktop(catalog);
   const showDelete = canDeleteDesktop(catalog);
@@ -995,6 +1012,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
     authorizeAccount,
     enrollmentID,
     enrollmentAccountID,
+    loginBrowsers,
     cancelLogin,
     renderDefault,
     defaultControl,
@@ -1150,6 +1168,7 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
           const route = a.proxy_node_id ? node?.name || tr("已绑定节点不可用") : tr("跟随环境出口");
           const blocked = Boolean(a.proxy_node_id && (!node || node.blocked_reason || node.relay_required));
           const run = Boolean(model.pending) || !ready || desktopUpdating;
+          const authorizing = (enrollmentID && enrollmentAccountID === a.account_id) || loginBrowsers.includes(a.id);
           return <DesktopPane
             key={a.id}
             account={a}
@@ -1163,10 +1182,13 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
               <button disabled={run || blocked} onClick={() => model.act(a, "browser-ip")}
                 title="IP.SB">{tr("查询出口 IP")}</button>
               <button disabled={run || blocked} onClick={() => model.act(a, "browser-claude")}>claude.ai</button>
-              {!a.account_bound && <button disabled={run || blocked || Boolean(enrollmentID)}
+              {!a.account_bound && <button disabled={run || blocked || Boolean(enrollmentID) || authorizing}
                 onClick={() => authorizeAccount(a.account_id, undefined, true).catch(error => onStatus(error.message))}>{tr("授权 Code")}</button>}
-              {a.browser_only && <button disabled={run || blocked || Boolean(enrollmentID)}
+              {a.browser_only && <button disabled={run || blocked || Boolean(enrollmentID) || authorizing}
                 onClick={() => model.act(a, "start")}>{tr("打开 Desktop")}</button>}
+              {authorizing && <LoginReturn />}
+              {authorizing && <button disabled={run || blocked}
+                onClick={() => model.act(a, "browser-resume")}>{tr("返回 Code 授权页")}</button>}
               {enrollmentID && enrollmentAccountID === a.account_id && <button disabled={run} onClick={() => cancelLogin().catch(error => onStatus(error.message))}>{tr("取消授权")}</button>}
             </span> || undefined}
             toolbarCollapsible={a.number > 0}

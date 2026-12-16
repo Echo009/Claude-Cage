@@ -208,7 +208,7 @@ func controllerVMOwners(profile string) ([]string, error) {
 		}
 		return []string{fmt.Sprintf("%s/%d", state.ContainerID, state.PID)}, nil
 	}
-	records, err := filepath.Glob(filepath.Join(profile, "state", "lima", "*", "cage-running.json"))
+	records, err := cage.RunningRecordPaths(filepath.Join(profile, "state", "lima"))
 	if err != nil {
 		return nil, err
 	}

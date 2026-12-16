@@ -463,6 +463,7 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 		if terminal != nil {
 			terminal.mu.Lock()
 			terminal.sharedID = record.ID
+			terminal.conversationEnded = !item.Running
 			terminal.paused = next.Paused
 			terminal.worktree = record.Worktree
 			terminal.mu.Unlock()

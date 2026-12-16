@@ -464,7 +464,7 @@ func dialFailureError(failure *managedproxy.DialFailure, reported []string, clos
 			if failure.Hop == managedproxy.RouteHopExit {
 				sniHint = "若前置代理开启了服务端 SNI 嗅探，REALITY 伪装域名可能被转发到真实网站，也可改用指向自身域名的 TLS 协议（如 VLESS+WS+TLS / Trojan）作最终出口，或更换不嗅探 SNI 的前置代理；"
 			}
-			next = "常见原因是" + node + "的 public-key、short-id 或 servername 与服务端不一致，或代理核心版本与服务端不兼容；" + sniHint + notTheTarget + "请核对该节点的 REALITY 参数后重新导入并应用，或切换代理节点；" + closed
+			next = "请核对" + node + "的 public-key、short-id 和 servername，并按服务端要求检查 support-x25519mlkem768 设置及代理核心版本。" + sniHint + notTheTarget + "确认后重新导入并应用，或切换代理节点。" + closed
 		case "ech":
 			reason = node + "的 ECH（加密 Client Hello）配置不可用或被服务端拒绝，TLS 握手未完成，隧道未建立"
 			next = "常见于节点 ech-opts.config 中没有有效配置（例如 public_name 为空）或配置已过期；" + notTheTarget + "请向服务商获取有效的 ECH 配置后重新导入并应用，或在节点 YAML 中关闭 ech-opts，也可切换节点；" + closed

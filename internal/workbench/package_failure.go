@@ -31,6 +31,7 @@ type aptEvidence struct {
 	exit, command string
 	packages      []string
 	tail          []string
+	sourceBlocked bool
 	// partialBytes is the size of unfinished downloads APT keeps for resuming.
 	partialBytes int64
 }
@@ -67,6 +68,14 @@ func parseAPTFailure(log string) *aptEvidence {
 		return nil
 	}
 	ev := &aptEvidence{}
+	// The inner maintenance CLI reports its own proxy decision after apt
+	// exits. A denial in an earlier attempt must not override this failure.
+	for _, line := range lines[at+1:] {
+		if strings.Contains(line, "（代码 "+maintenanceBlockedCode+"）") {
+			ev.sourceBlocked = true
+			break
+		}
+	}
 	for _, field := range strings.SplitN(payload, " command=", 2) {
 		if strings.HasPrefix(field, "exit=") {
 			ev.exit = strings.TrimPrefix(field, "exit=")
@@ -158,7 +167,9 @@ func packageInstallFailure(action string, cause error, log string) error {
 			break
 		}
 	}
-	if finalPackageLockError(ev.tail) {
+	if ev.sourceBlocked {
+		reason, next = maintenanceBlockedReason, "请在操作详情中检查被拒绝的软件源，确认安装源或插件的下载地址是否变更。"
+	} else if finalPackageLockError(ev.tail) {
 		reason, next = aptLockBusyReason, aptLockBusyNext
 	}
 	pkgs := strings.Join(ev.packages, " ")
@@ -179,6 +190,9 @@ func packageInstallFailure(action string, cause error, log string) error {
 		detail += "；已保留未完成的下载 " + strconv.FormatInt(ev.partialBytes, 10) + " 字节"
 	}
 	diagnostics.Log("error", "package-install", "reason="+reason+" "+detail)
+	if ev.sourceBlocked {
+		return usererror.Coded(maintenanceBlockedCode, action, reason, diagnostics.Redact(detail)+"。"+next, cause)
+	}
 	if reason == aptLockBusyReason {
 		// Only a lock held by another live process is known to clear by
 		// itself. The job records it, so an agent can retry after a wait.

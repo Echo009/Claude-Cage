@@ -9,7 +9,6 @@ import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -34,16 +33,16 @@ def claude_desktop_update(url):
     return False
 
 
-def request_desktop_update():
+def request_workbench(*args):
     # Direct delivery succeeds in the shared network namespace. Account Desktops
     # running in an isolated network namespace cross into PID 1's netns to reach
     # the local workbench event stream, matching account-routes/*/open.
     commands = [
-        [DESKTOP_UPDATE_OPENER, "--desktop-update"],
+        [DESKTOP_UPDATE_OPENER, *args],
         [
             "sudo", "-n", "nsenter", "--net=/proc/1/ns/net",
             "setpriv", f"--reuid={os.getuid()}", f"--regid={os.getgid()}", "--init-groups",
-            DESKTOP_UPDATE_OPENER, "--desktop-update",
+            DESKTOP_UPDATE_OPENER, *args,
         ],
     ]
     for command in commands:
@@ -187,11 +186,14 @@ def browser_address(address):
     return address
 
 
-def send_account_address(path, address):
+def send_account_address(path, address, login_id="", action="open"):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(5)
         connection.connect(str(path))
-        connection.sendall(browser_address(address).encode("utf-8"))
+        data = browser_address(address).encode("utf-8")
+        if login_id:
+            data = (login_id + "\0" + action + "\0").encode("ascii") + data
+        connection.sendall(data)
         connection.shutdown(socket.SHUT_WR)
         return 0 if connection.recv(1) == b"1" else 1
 
@@ -200,17 +202,36 @@ def account_opener(args):
     if len(args) < 2 or not re.fullmatch(r"[a-f0-9]{24}", args[0]):
         return 2
     account, *args = args
+    login_id = ""
     if args[0] == "--login-id":
         if len(args) < 3 or not re.fullmatch(r"[a-f0-9]{24}", args[1]):
             return 2
+        login_id = args[1]
         args = args[2:]
     if len(args) != 1:
         return 2
-    if args[0] == "--finish-login":
-        # The account owns browser lifetime, including other browsing tabs.
-        return 0
+    # The interactive CLI also inherits xdg-open for project files and
+    # installed application protocols. Leave those to the system opener.
+    if not login_id and not args[0].startswith(("-", "http://", "https://", "about:")):
+        os.execv(DESKTOP_UPDATE_OPENER, [DESKTOP_UPDATE_OPENER, args[0]])
+    path = Path("/run", "desktop-" + account, "account-browser.sock")
+    if args[0] in ("--finish-login", "--resume-login"):
+        if not login_id:
+            return 2
+        if args[0] == "--finish-login" and not path.exists():
+            return 0
+        return send_account_address(path, "", login_id, args[0])
     data = sys.stdin.buffer.read(MAX_ADDRESS + 1).decode("utf-8") if args[0] == "--stdin" else args[0]
-    return send_account_address(Path("/run", "desktop-" + account, "account-browser.sock"), data)
+    # The host has already started a browser for explicit logins and stdin
+    # opens. An interactive /login can outlive that browser by hours.
+    if args[0] != "--stdin" and (not path.exists() or not login_id and sign_in(urlsplit(data))):
+        browser_address(data)
+        requested = request_workbench("--account-id", account, "--account-browser")
+        if requested and not path.exists():
+            deadline = time.monotonic() + 45
+            while not path.exists() and time.monotonic() < deadline:
+                time.sleep(0.1)
+    return send_account_address(path, data, login_id)
 
 
 def close_browser_windows(children):
@@ -276,6 +297,35 @@ def serve_account_browser(browser_only):
             if code:
                 raise OSError("browser could not open the page")
 
+    # Only an explicit Code login may be resumed. Never write its URL to a
+    # workbench event, profile metadata or log. The CLI releases it on exit.
+    pending = {}
+
+    def handle_request(message):
+        if "\0" not in message:
+            open_address(message)
+            return
+        key, action, address = message.split("\0", 2)
+        if not re.fullmatch("[a-f0-9]{24}", key):
+            raise ValueError("invalid login")
+        if action == "--finish-login":
+            pending.pop(key, None)
+            return
+        if action == "--resume-login":
+            if key not in pending:
+                raise ValueError("login unavailable")
+            address = pending[key][0]
+        elif action != "open":
+            raise ValueError("invalid browser request")
+        elif sign_in(urlsplit(address)):
+            # Both BROWSER and xdg-open can be invoked for one request.
+            if key in pending and pending[key][0] == address:
+                return
+            open_address(address)
+            pending[key] = (address, time.monotonic() + 900)
+            return
+        open_address(address)
+
     def stop(_signum, _frame):
         raise SystemExit(0)
 
@@ -290,6 +340,9 @@ def serve_account_browser(browser_only):
             if browser_only:
                 open_address("")
             while not browser_only or any(child.poll() is None for child in children):
+                for key, (_, deadline) in list(pending.items()):
+                    if deadline <= time.monotonic():
+                        del pending[key]
                 try:
                     connection, _ = server.accept()
                 except TimeoutError:
@@ -298,7 +351,7 @@ def serve_account_browser(browser_only):
                     connection.settimeout(2)
                     try:
                         with connection.makefile("rb") as incoming:
-                            open_address(incoming.read(MAX_ADDRESS + 1).decode("utf-8"))
+                            handle_request(incoming.read(MAX_ADDRESS + 64).decode("utf-8"))
                         connection.sendall(b"1")
                     except (OSError, ValueError):
                         # A failed open closes this request without exposing its URL.
@@ -334,7 +387,7 @@ def main(address):
     url = urlsplit(address)
     if url.scheme not in ("http", "https") or not url.hostname:
         return 2
-    if claude_desktop_update(url) and request_desktop_update():
+    if claude_desktop_update(url) and request_workbench("--desktop-update"):
         return 0
     browser = shutil.which("chromium") or shutil.which("google-chrome-stable")
     if not browser:
@@ -345,22 +398,11 @@ def main(address):
     regular = Path.home() / ".config/chromium"
     if Path(temporary, "account-browser").is_file():
         return send_account_address(Path(temporary, "account-browser.sock"), address)
-    if not sign_in(url) or Path("/etc/workbench/login-browser-mode").exists():
-        try:
-            save_language_prefs(regular, lang)
-        except OSError:
-            pass
-        os.execve(browser, [browser, *browser_flags(regular, lang), address], env)
-    # Each sign-in gets a disposable profile directory in the private runtime
-    # directory instead of --incognito, isolating cookies and concurrent flows
-    # without setting incognito-detection signals. systemd removes the runtime
-    # directory on stop even after an interrupted login.
-    with tempfile.TemporaryDirectory(prefix="login-", dir=temporary) as profile:
-        try:
-            save_language_prefs(profile, lang)
-        except OSError:
-            pass
-        return subprocess.call([browser, *browser_flags(profile, lang), address], env=env)
+    try:
+        save_language_prefs(regular, lang)
+    except OSError:
+        pass
+    os.execve(browser, [browser, *browser_flags(regular, lang), address], env)
 
 
 if __name__ == "__main__":

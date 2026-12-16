@@ -150,8 +150,6 @@ func TestCoreCarriesEveryProtocol(t *testing.T) {
 	borrowed.StartTLS()
 	t.Cleanup(borrowed.Close)
 
-	serverDir := t.TempDir()
-	writeProtocolCertificate(t, serverDir)
 	ports := map[string]int{}
 	var reservations []func()
 	listeners := []map[string]any{}
@@ -166,29 +164,7 @@ func TestCoreCarriesEveryProtocol(t *testing.T) {
 		listener["name"], listener["listen"], listener["port"] = c.name, "127.0.0.1", ports[c.name]
 		listeners = append(listeners, listener)
 	}
-	serverConfig, err := yaml.Marshal(map[string]any{"mode": "rule", "ipv6": false, "log-level": "debug", "listeners": listeners, "rules": []string{"MATCH,DIRECT"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Keep every port distinct and available until the server can bind them.
-	for _, release := range reservations {
-		release()
-	}
-	serverLog := startProtocolCore(t, core, serverDir, serverConfig)
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("protocol server log:\n%s", protocolLogTail(serverLog))
-		}
-	})
-	waitForProtocol(t, "the server's listeners", func() bool {
-		output, _ := os.ReadFile(serverLog)
-		for _, c := range protocolCases {
-			if !strings.Contains(string(output), "["+c.name+"] proxy listening at") {
-				return false
-			}
-		}
-		return true
-	})
+	serverLog := startProtocolServer(t, core, listeners, reservations...)
 
 	profile := t.TempDir()
 	s, err := Load(profile)
@@ -247,6 +223,50 @@ func localProtocolRuntime(t *testing.T, s Store, profile string) []byte {
 	return raw
 }
 
+// Mihomo starts listening before it finishes loading providers. Until then it
+// can accept a handshake and drop the request. A separate loopback tunnel
+// checks forwarding without retrying any protocol under test or recording a
+// visit to the destination used to verify the AnyTLS chain.
+func startProtocolServer(t *testing.T, core string, listeners []map[string]any, reservations ...func()) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeProtocolCertificate(t, dir)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(target.Close)
+	port, releaseProbe := reserveTestMixedPort(t)
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	config, err := yaml.Marshal(map[string]any{
+		"mode": "rule", "ipv6": false, "log-level": "debug",
+		"listeners": listeners, "rules": []string{"MATCH,DIRECT"},
+		"tunnels": []string{"tcp," + addr + "," + target.Listener.Addr().String()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, release := range reservations {
+		release()
+	}
+	releaseProbe()
+	path := startProtocolCore(t, core, dir, config)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("protocol server log:\n%s", protocolLogTail(path))
+		}
+	})
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: time.Second}
+	waitForProtocol(t, "the server to forward a loopback request", func() bool {
+		resp, err := client.Get("http://" + addr)
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusNoContent
+	})
+	return path
+}
+
 // startProtocolCore runs the core on a configuration until the test ends and
 // returns the path of its log.
 func startProtocolCore(t *testing.T, core, dir string, config []byte) string {
@@ -291,7 +311,7 @@ func protocolLogTail(path string) string {
 }
 
 // freeLocalPort returns a port nothing listens on now. Another process may
-// take it before the core does; the listener wait then fails the test.
+// take it before the test uses the port to exercise a failed connection.
 func freeLocalPort(t *testing.T, udp bool) int {
 	t.Helper()
 	if udp {
@@ -358,13 +378,10 @@ func TestCoreCarriesAnyTLSChain(t *testing.T) {
 	}))
 	defer target.Close()
 	startNode := func() (int, string) {
-		dir := t.TempDir()
-		writeProtocolCertificate(t, dir)
 		port, release := reserveTestMixedPort(t)
-		server := fmt.Sprintf("listeners: [{name: node, type: anytls, users: {u: %s}, certificate: ./cert.pem, private-key: ./key.pem, listen: 127.0.0.1, port: %d}]\nrules: ['MATCH,DIRECT']\n", protocolPassword, port)
-		release()
-		path := startProtocolCore(t, core, dir, []byte(server))
-		waitForProtocol(t, "AnyTLS listener", func() bool { return strings.Contains(protocolLogTail(path), "[node] proxy listening at") })
+		path := startProtocolServer(t, core, []map[string]any{
+			{"name": "node", "type": "anytls", "users": map[string]string{"u": protocolPassword}, "certificate": "./cert.pem", "private-key": "./key.pem", "listen": "127.0.0.1", "port": port},
+		}, release)
 		return port, path
 	}
 	relay, relayLog := startNode()

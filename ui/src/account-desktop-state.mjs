@@ -33,8 +33,12 @@ export function hasDefaultDesktop(catalog) {
   return !catalog.default_removed && !catalog.redirects?.default;
 }
 
+export function desktopInstances(catalog) {
+  return (catalog?.instances ?? catalog?.accounts ?? []).filter(item => !item.browser_standalone);
+}
+
 export function visibleDesktopCount(catalog) {
-  const instances = catalog?.instances ?? catalog?.accounts ?? [];
+  const instances = desktopInstances(catalog);
   const others = instances.filter((item) => item.id !== "default");
   return (hasDefaultDesktop(catalog) ? 1 : 0) + others.length;
 }
@@ -49,7 +53,7 @@ export function isMultiDesktopMode(catalog) {
 
 export function soleDesktopInstance(catalog) {
   if (isMultiDesktopMode(catalog)) return null;
-  const instances = catalog?.instances ?? catalog?.accounts ?? [];
+  const instances = desktopInstances(catalog);
   if (hasDefaultDesktop(catalog)) {
     return instances.find((item) => item.id === "default") || { id: "default", number: 0, label: "" };
   }
@@ -73,7 +77,7 @@ export function fallbackDesktopInstance(catalog) {
   const merged = mergedDefaultInstance(catalog);
   if (merged) return merged;
   if (!catalog?.default_removed || !Array.isArray(catalog?.instances)) return null;
-  const others = catalog.instances.filter((item) => item.id !== "default");
+  const others = desktopInstances(catalog).filter((item) => item.id !== "default");
   return others.find((item) => item.running) || others[0] || null;
 }
 

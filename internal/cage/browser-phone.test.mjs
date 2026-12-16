@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { PhoneBrowser } from "./browser-phone.mjs";
+import { browserLauncher, defaultBrowserExecutable } from "./browser-launch.mjs";
 import { webAddress } from "./browser-phone-network.mjs";
 
 test("phone navigation accepts public web URLs", () => {
@@ -28,6 +29,49 @@ test("a failed Chromium launch reports an unavailable browser and releases the s
   await assert.rejects(phone.run("frame", { id }), { status: 410 });
   await writeFile(join(directory, "b".repeat(64)), "not a profile directory");
   await assert.rejects(phone.run("open", { id, profile: "b".repeat(64), width: 390, height: 640 }), { status: 503 });
+});
+
+test("phone handshake retries only after the failed pipe closes, never after cancellation or navigation", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "phone-start-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const mode of ["handshake", "abort", "navigate"]) {
+    const visits = [];
+    const controller = new AbortController();
+    const phone = new PhoneBrowser({
+      directory, launchBrowser: browserLauncher(() => "/opt/custom", () => {}),
+      pipeFactory(binary) {
+        visits.push(binary);
+        let close;
+        const closed = new Promise(resolve => { close = resolve; });
+        return {
+          closed,
+          async send(method) {
+            if (method === "Target.getTargets") {
+              if (mode === "abort") { controller.abort(); throw new Error("cancelled"); }
+              if (mode === "handshake" && binary === "/opt/custom") throw new Error("no response");
+              return { targetInfos: [{ type: "page", targetId: "test", url: "about:blank" }] };
+            }
+            if (method === "Target.attachToTarget") return { sessionId: "test" };
+            if (method === "Page.navigate" && mode === "navigate") throw new Error("navigation failed");
+            return {};
+          },
+          async close() { await delay(1); visits.push("closed"); close(); },
+        };
+      },
+    });
+    const id = randomUUID();
+    const task = phone.run("open", { id, profile: "e".repeat(64), url: "https://example.org/", width: 390, height: 640 }, controller.signal);
+    try {
+      if (mode === "handshake") {
+        assert.deepEqual(await task, { id });
+        assert.deepEqual(visits, ["/opt/custom", "closed", defaultBrowserExecutable]);
+      } else {
+        await assert.rejects(task, { status: 503 });
+        await assert.rejects(phone.run("frame", { id }), { status: 410 });
+        assert.deepEqual(visits, ["/opt/custom", "closed"]);
+      }
+    } finally { await phone.dispose(); }
+  }
 });
 
 test("separate paired device profiles run independent concurrent phone browser sessions", async t => {

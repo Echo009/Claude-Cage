@@ -28,18 +28,26 @@ func (e *accountProbeError) Unwrap() error { return e.cause }
 
 var errClaudeAccessLost = errors.New("Cage 已锁定，请先解锁")
 
+// Each control submits only the field it changed. In particular, an older
+// client omitting manual_usage_only must not re-enable automatic queries.
+type claudeSchedulingUpdate struct {
+	Mode            *string `json:"mode,omitempty"`
+	SwitchPolicy    *string `json:"switch_policy,omitempty"`
+	ManualUsageOnly *bool   `json:"manual_usage_only,omitempty"`
+}
+
 type claudeAccountInput struct {
-	ProxyNodeID             *string           `json:"proxy_node_id,omitempty"`
-	DesktopDedicatedNetwork *bool             `json:"desktop_dedicated_network,omitempty"`
-	Action                  string            `json:"action"`
-	Identity                string            `json:"identity"`
-	ID                      string            `json:"id"`
-	Name                    *string           `json:"name,omitempty"`
-	Label                   string            `json:"label"`
-	Enabled                 *bool             `json:"enabled"`
-	HandoffGroup            *string           `json:"handoff_group"`
-	Scheduling              *claudeScheduling `json:"scheduling"`
-	Order                   []string          `json:"order"`
+	ProxyNodeID             *string                `json:"proxy_node_id,omitempty"`
+	DesktopDedicatedNetwork *bool                  `json:"desktop_dedicated_network,omitempty"`
+	Action                  string                 `json:"action"`
+	Identity                string                 `json:"identity"`
+	ID                      string                 `json:"id"`
+	Name                    *string                `json:"name,omitempty"`
+	Label                   string                 `json:"label"`
+	Enabled                 *bool                  `json:"enabled"`
+	HandoffGroup            *string                `json:"handoff_group"`
+	Scheduling              claudeSchedulingUpdate `json:"scheduling"`
+	Order                   []string               `json:"order"`
 }
 
 func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
@@ -104,10 +112,18 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 			list, err = s.loadClaudeAccounts()
 		}
 		if err == nil && input.Action == "scheduling" {
-			if input.Scheduling == nil || !input.Scheduling.valid() {
+			update := input.Scheduling
+			if update.Mode != nil {
+				list.Scheduling.Mode = *update.Mode
+			}
+			if update.SwitchPolicy != nil {
+				list.Scheduling.SwitchPolicy = *update.SwitchPolicy
+			}
+			if update.ManualUsageOnly != nil {
+				list.Scheduling.ManualUsageOnly = *update.ManualUsageOnly
+			}
+			if !list.Scheduling.valid() || (update == (claudeSchedulingUpdate{}) && input.Order == nil) {
 				err = errors.New("请选择有效的调度模式和切换授权")
-			} else {
-				list.Scheduling = *input.Scheduling
 			}
 			if err == nil && input.Order != nil {
 				if len(input.Order) != len(list.Accounts) {
@@ -195,13 +211,11 @@ func (s *Server) cancelClaudeDraft(id string) (claudeAccountList, error) {
 	if s.accountDesktopsSupported() && s.vmRunning() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		state, err := s.guest(ctx, "systemctl show --property=ActiveState --value desktop-"+id+".service")
+		stopped, err := s.accountDesktopsStopped(ctx, &list, a)
 		if err != nil {
 			return list, errors.New("无法确认 Desktop 已关闭，请重新连接环境后再撤销账号")
 		}
-		switch strings.TrimSpace(string(state)) {
-		case "inactive", "failed":
-		default:
+		if !stopped {
 			if a.BrowserProfile {
 				return list, errors.New("请先关闭账号浏览器和 Desktop。")
 			}
@@ -412,10 +426,28 @@ func (s *Server) pollClaudeAccounts(list claudeAccountList) {
 		m.mu.Unlock()
 		return
 	}
+	// A slow response can finish after a different window saved its
+	// preference. Choose and claim the next login check under the same lock.
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		m.mu.Unlock()
+		return
+	}
 	id := ""
 	var oldest time.Time
 	for _, a := range list.Accounts {
 		attempt := m.attempted[a.ID]
+		// A login may have completed just before the controller stopped.
+		// Check an unbound profile once after restart, never during login.
+		if a.browserDraft() && attempt.IsZero() && !s.claudeLoginActive(a.ID) {
+			id = a.ID
+			break
+		}
+		// A user-initiated login can still finish in manual mode. Skip
+		// routine checks of other accounts.
+		if list.Scheduling.ManualUsageOnly {
+			continue
+		}
 		if m.usageActive[claudeIdentityHash(a.Email, a.Organization)] == nil && a.Source != "default" && !a.CodeUnlinked && a.Enabled && now.Sub(attempt) >= time.Minute && (id == "" || attempt.Before(oldest)) {
 			id, oldest = a.ID, attempt
 		}
@@ -471,6 +503,27 @@ func (m *claudeAccountManager) finish(id string, call *claudeRefresh, err error)
 
 // A poll begun before login completed might have observed the previous
 // identity. Wait for it before requesting a post-login observation.
+func (s *Server) finishAccountLogin(session *terminalSession) {
+	session.mu.Lock()
+	id, notice := session.claudeAccountID, session.loginNotice
+	failed := session.browserInstanceID != "" && (!session.exitOK || session.dismissed)
+	session.mu.Unlock()
+	// Reauthorization can leave old credentials valid. A persistent browser
+	// has its own account already and no pending draft to resolve on failure.
+	if failed {
+		m := &s.claudeAccounts
+		m.mu.Lock()
+		if m.loginAccount == id {
+			m.loginNotice = notice
+		}
+		m.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.lifetimeContext(), 2*claudeAccountProbeTimeout)
+	defer cancel()
+	_ = s.confirmClaudeLogin(ctx, id)
+}
+
 func (s *Server) confirmClaudeLogin(ctx context.Context, id string) error {
 	m := &s.claudeAccounts
 	err := s.refreshClaude(ctx, id, true)

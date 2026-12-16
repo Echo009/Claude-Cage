@@ -564,6 +564,23 @@ func TestExistingAccountLoginReportsCurrentAttempt(t *testing.T) {
 	}
 }
 
+func TestFailedBrowserLoginDoesNotConfirmPreviousCredentials(t *testing.T) {
+	s := testServer(t)
+	id := strings.Repeat("a", 24)
+	s.claudeAccounts.loginAccount = id
+	login := &terminalSession{claudeAccountID: id, browserInstanceID: id, loginNotice: loginFailure("callback").notice()}
+	s.finishAccountLogin(login)
+	if got := s.claudeAccounts.loginNotice; got != login.loginNotice {
+		t.Fatalf("panel lost the callback failure: %q", got)
+	}
+	s.claudeAccounts.loginAccount = strings.Repeat("b", 24)
+	s.claudeAccounts.loginNotice = ""
+	s.finishAccountLogin(login)
+	if got := s.claudeAccounts.loginNotice; got != "" {
+		t.Fatalf("other account received this failure: %q", got)
+	}
+}
+
 func TestOlderClaudeLoginErrorPreservesNewLoginNotice(t *testing.T) {
 	s := testServer(t)
 	a, b := strings.Repeat("a", 24), strings.Repeat("b", 24)

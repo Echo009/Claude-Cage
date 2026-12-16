@@ -1,9 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveWorkbenchShortcut, terminalZoomAction } from "./workbench-shortcuts.mjs";
+import { macTerminalEditingInput, resolveWorkbenchShortcut, terminalZoomAction } from "./workbench-shortcuts.mjs";
 
 const ctrl = (key, extra = {}) => ({ key, ctrlKey: true, altKey: false, metaKey: false, shiftKey: false, ...extra });
 const cmd = (key, extra = {}) => ({ key, ctrlKey: false, altKey: false, metaKey: true, shiftKey: false, ...extra });
+
+test("only unmodified Mac editing chords in the normal terminal buffer send readline input", () => {
+  for (const [key, command, option] of [
+    ["ArrowLeft", "\x01", "\x1bb"],
+    ["ArrowRight", "\x05", "\x1bf"],
+    ["Backspace", "\x01\x0b", "\x1b\x7f"],
+  ]) {
+    const event = cmd(key, { type: "keydown" });
+    assert.equal(macTerminalEditingInput(event, "normal", true), command);
+    assert.equal(macTerminalEditingInput({ ...event, metaKey: false, altKey: true }, "normal", true), option);
+    assert.equal(macTerminalEditingInput(event, "normal", false), null);
+    assert.equal(macTerminalEditingInput(event, "alternate", true), null);
+    for (const extra of [{ type: "keyup" }, { isComposing: true }, { keyCode: 229 }, { ctrlKey: true },
+      { altKey: true }, { shiftKey: true }, { metaKey: false }])
+      assert.equal(macTerminalEditingInput({ ...event, ...extra }, "normal", true), null);
+  }
+});
 
 test("Windows/Linux terminal preserves Ctrl+W/D/L/O/T/H for shell and CLI apps", () => {
   const ctx = { isMac: false, inTerminal: true, hasCurrentTab: true, switchTabCount: 3 };

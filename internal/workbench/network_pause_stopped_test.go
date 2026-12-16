@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 )
 
 func gateRecordPath(s *Server) string { return filepath.Join(s.instanceDir(), "cage-gate.json") }
@@ -40,6 +42,55 @@ func TestManualPauseAcknowledgesStoppedEnvironmentWithoutGate(t *testing.T) {
 	}
 	if s.vmRunning() || s.jobs.snapshot().Running {
 		t.Fatal("pause started the environment or a job")
+	}
+}
+
+func TestManualPauseWithStoppedGateController(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pid  int
+		want int
+	}{
+		{"stopped", -1, 200},
+		{"running", os.Getpid(), 400},
+		{"unknown", 0, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testServer(t)
+			if err := os.MkdirAll(s.instanceDir(), 0700); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := loadConfig(s.configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gate, err := cage.NewEgressGate(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop, err := cage.StartGateControl(s.configPath, s.instanceDir(), gate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.publishGate(gate.Status())
+			stop()
+			if _, err := s.gateClient(); err != nil {
+				t.Fatal("expected a valid record after the listener stopped", err)
+			}
+			if tc.pid >= 0 {
+				if err := writePrivate(filepath.Join(s.instanceDir(), "cage-running.json"), map[string]int{"pid": tc.pid}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w := request(s, "POST", "/api/safety/close", s.origin, "{}", true)
+			assertPauseDurable(t, s)
+			if w.Code != tc.want {
+				t.Fatalf("pause returned %d, want %d: %s", w.Code, tc.want, w.Body.String())
+			}
+			if w.Code == 200 && (s.safety.Gate != nil || !strings.Contains(w.Body.String(), `"paused":true`)) {
+				t.Fatal("expected a confirmed pause without the stopped controller's status")
+			}
+		})
 	}
 }
 

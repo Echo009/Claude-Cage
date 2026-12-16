@@ -24,7 +24,7 @@ const JOB_NAMES = new Set([
 ]);
 
 // The controller sends this placeholder when replaying a sign-in terminal.
-export const signInHistoryHint = "请在 Cage 浏览器的临时登录页完成授权。若页面提供验证码，可返回此终端输入。";
+export const signInHistoryHint = "邮箱验证码请填回原登录网页。只有 Claude Code 授权码才填入终端。";
 
 const desktopProgressMessages = [
   [/^正在下载并安装 (.+)，可在操作详情查看进度…$/, "正在下载并安装 {0}，可在操作详情查看进度…"],
@@ -125,6 +125,10 @@ export const backendMessageKeys = [
   ...desktopProgressMessages.map(([, key]) => key),
   "Claude 账号登录",
   signInHistoryHint,
+  "授权回调未通过，请从原窗口重新授权。",
+  "Claude Code 换取凭据失败，请重新授权。",
+  "无法连接 Claude 授权服务，请检查账号网络。",
+  "Claude 拒绝了本次授权。",
   "本次登录未完成。",
   "未能确认 Claude 登录状态，请重新检查账号",
   // Manual update notices returned by the desktop launcher.

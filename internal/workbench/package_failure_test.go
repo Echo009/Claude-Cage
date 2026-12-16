@@ -6,7 +6,32 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
+
+func TestPackageFailurePreservesInstallProxyRejection(t *testing.T) {
+	const log = "E: Failed to fetch [url] Invalid response from proxy: HTTP/1.1 403 Forbidden\n" +
+		"E: Failed to fetch [url] SSL connection failed: unexpected eof while reading\n" +
+		"APT_FAILED exit=100 command=apt-get update\n"
+	cause := errors.New("exit status 1")
+	rejected := maintenanceProxyFailure("安装或更新环境软件", cause, []string{"blocked.example:443"}, "", log)
+	message := diagnostics.Redact(rejected.Error())
+	if strings.Contains(message, "blocked.example") {
+		t.Fatalf("proxy destination leaked into the job log: %v", message)
+	}
+	if got := diagnostics.Redact("package.source.blocked （代码 package.source.blocked.example）"); strings.Contains(got, "package.source") {
+		t.Fatalf("an ordinary hostname was treated as a diagnostic: %s", got)
+	}
+	err := packageInstallFailure("启动环境", cause, log+message+"\n")
+	if usererror.Code(err) != maintenanceBlockedCode || !strings.Contains(err.Error(), "安装代理已拦截") || strings.Contains(err.Error(), "blocked.example") {
+		t.Fatalf("wrong job failure or exposed destination: %v", err)
+	}
+	if err := packageInstallFailure("启动环境", cause, message+"\n"+log); err == nil || !strings.Contains(err.Error(), "下载连接提前中断") {
+		t.Fatalf("stale denial from a previous attempt: %v", err)
+	}
+}
 
 func TestPackageInstallFailureClassification(t *testing.T) {
 	const cmd = "APT_FAILED exit=100 command=apt-get install -y --no-install-recommends git curl ripgrep\n"

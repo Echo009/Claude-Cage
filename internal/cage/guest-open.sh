@@ -86,6 +86,11 @@ if [ -z "$route$account$login" ]; then
   esac
 fi
 case "${1:-}" in
+  --account-browser)
+    [ -n "$account" ] && [ -z "$login$route" ] && [ "$#" = 1 ] || exit 2
+    send_browser_request /account-browser "" "" "" "$account"
+    exit $?
+    ;;
   --desktop-update)
     [ -z "$route$account$login" ] && [ "$#" = 1 ] || exit 2
     send_browser_request /desktop-update "" "" "" ""

@@ -31,6 +31,16 @@ type agentReply struct {
 	Error    *workbench.AgentError `json:"error,omitempty"`
 }
 
+// A shell may leave its heredoc open at EOF. Inspect the current offset
+// without consuming input. If the offset is unknown, keep rejecting nonempty files.
+func pendingFileInput(f *os.File, size int64) bool {
+	if size == 0 {
+		return false
+	}
+	offset, err := f.Seek(0, io.SeekCurrent)
+	return err != nil || offset < size
+}
+
 func Main(args []string, stdin io.Reader, stdout io.Writer) int {
 	return runAgent(args, stdin, stdout, false)
 }

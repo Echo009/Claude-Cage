@@ -319,6 +319,11 @@ func TestGuestSessionDropsStalledTransport(t *testing.T) {
 // not close the shared connection.
 func TestGuestSessionKeepsLiveTransportAfterOneTimeout(t *testing.T) {
 	run, session, starts := localGuestSession(t)
+	// A cold interpreter can take longer than the script deadline. Establish
+	// a working connection before timing out a request on that connection.
+	if reply, sent, err := run(context.Background(), "printf ready"); err != nil || !sent || string(reply.stdout) != "ready" {
+		t.Fatalf("start transport: sent=%v reply=%q err=%v", sent, reply.stdout, err)
+	}
 	for range guestSessionTimeouts + 1 {
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 		if _, sent, err := run(ctx, "sleep 5"); !sent || !errors.Is(err, context.DeadlineExceeded) {
