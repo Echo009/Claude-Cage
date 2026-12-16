@@ -66,8 +66,8 @@ func TestPulseStepsDownSafelyAndCompletes(t *testing.T) {
 		next, result := r.next(at.Add(time.Second), g.sample(), target, false, true)
 		if next == g.maximum {
 			r.finish(at, result)
-			if result != reclaimComplete || r.last.Steps < 3 || r.last.AcknowledgedBytes != g.balloon || r.last.RequestedBytes != g.balloon {
-				t.Fatalf("pass ended %s after %d steps: %+v", result, r.last.Steps, r.last)
+			if result != reclaimRestoring || !r.last.Active || !r.last.RestorePending || r.last.Steps < 3 || r.last.AcknowledgedBytes != g.balloon || r.last.RequestedBytes != g.balloon {
+				t.Fatalf("unexpected recovery after %d steps: %+v", r.last.Steps, r.last)
 			}
 			return
 		}
@@ -120,12 +120,12 @@ func TestPulseDeadlineAllowsTwoSamplesPerStep(t *testing.T) {
 					next, result = r.next(at, g.sample(), target, false, true)
 				}
 				if result != "" {
-					want := reclaimComplete
+					want := reclaimRestoring
 					if size == 64 {
 						want = reclaimDeadline
 					}
 					if result != want || next != g.maximum || at.Sub(now) >= pulseReclaimInterval ||
-						(result == reclaimComplete && target != 4352*testMiB) || (result == reclaimDeadline && at.Before(r.deadline)) {
+						(result == reclaimRestoring && target != 4352*testMiB) || (result == reclaimDeadline && at.Before(r.deadline)) {
 						t.Fatalf("after %d steps, %v: result=%s target=%d", r.last.Steps, at.Sub(now), result, next)
 					}
 					return
@@ -190,9 +190,12 @@ type fakeVZ struct {
 	stall                     int
 	target                    uint64
 	sets                      []uint64
+	probe                     chan struct{}
+	onSet                     func()
 }
 
 func (g *fakeVZ) read(context.Context, string) ([]byte, error) {
+	<-g.probe
 	if g.probeFailure {
 		return nil, errors.New("probe failed")
 	}
@@ -209,6 +212,9 @@ func (g *fakeVZ) set(_ context.Context, value uint64) error {
 		return errors.New("rejected")
 	}
 	g.target = value
+	if g.onSet != nil {
+		g.onSet()
+	}
 	return nil
 }
 
@@ -218,6 +224,7 @@ func runReclaimManager(t *testing.T, mode MemoryReclaimMode, test func(*testing.
 	synctest.Test(t, func(t *testing.T) {
 		g := &fakeVZ{pulseGuest: pulseGuest{12 * testGiB, 11 * testGiB, 3 * testGiB, 0}, dir: dir, mode: mode}
 		g.target = g.maximum
+		g.probe = make(chan struct{})
 		hooks := resourceHooks{levels: func() (bool, bool) { return g.warning, g.critical }}
 		if mode != "" {
 			hooks.mode = func() MemoryReclaimMode { return g.mode }
@@ -229,10 +236,18 @@ func runReclaimManager(t *testing.T, mode MemoryReclaimMode, test func(*testing.
 	})
 }
 
+func (g *fakeVZ) tick(d time.Duration) {
+	// The send publishes the test's inputs to the next probe, advancing
+	// virtual time to its tick. Wait synchronizes the results back to us.
+	for range d / resourceSampleInterval {
+		g.probe <- struct{}{}
+		synctest.Wait()
+	}
+}
+
 func (g *fakeVZ) advance(t *testing.T, d time.Duration) ResourceStatus {
 	t.Helper()
-	time.Sleep(d)
-	synctest.Wait()
+	g.tick(d)
 	status, err := ReadResourceStatus(g.dir)
 	if err != nil || (g.mode != "") != (status.Reclaim != nil) || status.Target != g.target {
 		t.Fatalf("bad resource status: %+v %v", status, err)
@@ -394,19 +409,102 @@ func TestManualReleaseRunsOncePerRequest(t *testing.T) {
 	runReclaimManager(t, MemoryReclaimManual, func(t *testing.T, g *fakeVZ) {
 		g.advance(t, resourceSampleInterval)
 		id := g.request(t)
+		var duringSet error
+		g.onSet = func() {
+			// Another window still sees an idle status at this point.
+			_, duringSet = RequestMemoryRelease(g.dir, time.Now())
+		}
 		got := g.advance(t, resourceSampleInterval).Reclaim
+		g.onSet = nil
+		if !errors.Is(duringSet, ErrMemoryReleasePending) {
+			t.Fatal("second request during set:", duringSet)
+		}
 		if !got.Active || got.Request != id || got.Trigger != "manual" || got.Steps != 1 {
 			t.Fatalf("pass not started: %+v", got)
 		}
-		g.request(t)
+		if _, err := RequestMemoryRelease(g.dir, time.Now()); !errors.Is(err, ErrMemoryReleasePending) {
+			t.Fatal("second request with old status:", err)
+		}
 		got = g.advance(t, resourceSampleInterval).Reclaim
 		if !got.Active || got.Request != id || got.Steps != 2 || got.AcknowledgedBytes != pulseStepMax {
 			t.Fatalf("duplicate replaced active pass: %+v", got)
 		}
 		got = g.advance(t, pulseBaseTimeout).Reclaim
-		if got.Active || got.Request != id || got.Result != reclaimComplete || got.RequestedBytes != got.AcknowledgedBytes || g.target != g.maximum || len(g.sets) != got.Steps+1 {
+		if got.Active || got.RestorePending || got.Request != id || got.Result != reclaimComplete || got.RequestedBytes != got.AcknowledgedBytes || g.target != g.maximum || len(g.sets) != got.Steps+1 {
 			t.Fatalf("pass not completed exactly once: %+v, %v", got, g.sets)
 		}
+		next := g.request(t)
+		if got := g.advance(t, resourceSampleInterval).Reclaim; !got.Active || got.Request != next || next == id {
+			t.Fatalf("a new request after completion was lost: %+v", got)
+		}
+	})
+}
+
+func TestManualReleaseWaitsForGuestRecovery(t *testing.T) {
+	runReclaimManager(t, MemoryReclaimManual, func(t *testing.T, g *fakeVZ) {
+		g.bootTotal, g.used = g.maximum, 3*testGiB
+		g.advance(t, resourceSampleInterval)
+		id := g.request(t)
+		// Let the guest acknowledge each lower target but ignore the restore.
+		g.onSet = func() { g.lag = g.target == g.maximum }
+		status := g.advance(t, 9*resourceSampleInterval)
+		got := status.Reclaim
+		if status.Target != g.maximum || status.Guest.Total != 4352*testMiB || !got.Active || !got.RestorePending ||
+			got.Request != id || got.Result != reclaimRestoring || !got.EndedAt.IsZero() {
+			t.Fatalf("submitted target mistaken for guest recovery: %+v, %+v", status, got)
+		}
+		g.onSet = nil
+		g.probeFailure = true
+		if got := g.advance(t, resourceSampleInterval).Reclaim; got.Result != reclaimRestoring {
+			t.Fatalf("stale probe confirmed recovery: %+v", got)
+		}
+		g.probeFailure = false
+		status = g.advance(t, time.Minute)
+		got = status.Reclaim
+		if got.Active || !got.RestorePending || got.Result != reclaimRestoreTimeout || got.Request != id ||
+			got.EndedAt.IsZero() || status.Guest.Total != 4352*testMiB || len(g.sets) <= got.Steps+1 {
+			t.Fatalf("stuck recovery: %+v, targets %v", got, g.sets)
+		}
+		for _, target := range g.sets[got.Steps:] {
+			if target != g.maximum {
+				t.Fatalf("recovery lowered the target: %v", g.sets)
+			}
+		}
+		if _, err := RequestMemoryRelease(g.dir, time.Now()); !errors.Is(err, ErrMemoryReleasePending) {
+			t.Fatal("request while recovery is still pending:", err)
+		}
+		g.lag = false
+		got = g.advance(t, resourceSampleInterval).Reclaim
+		if got.RestorePending || got.Active || got.Result != reclaimRestoreTimeout {
+			t.Fatalf("late recovery lost the timeout result: %+v", got)
+		}
+		g.request(t)
+	})
+}
+
+func TestManualReleaseRetainedDuringStatusWriteFailure(t *testing.T) {
+	runReclaimManager(t, MemoryReclaimManual, func(t *testing.T, g *fakeVZ) {
+		g.advance(t, resourceSampleInterval)
+		id := g.request(t)
+		path := filepath.Join(g.dir, "cage-resources.json")
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		g.tick(pulseBaseTimeout)
+		if _, err := RequestMemoryRelease(g.dir, time.Now()); !errors.Is(err, ErrMemoryReleasePending) {
+			t.Fatal("second request before result reached disk:", err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		got := g.advance(t, resourceSampleInterval).Reclaim
+		if got.Active || got.Request != id || got.Result != reclaimComplete || len(g.sets) != got.Steps+1 {
+			t.Fatalf("unpublished request lost or replayed: %+v, targets %v", got, g.sets)
+		}
+		g.request(t)
 	})
 }
 

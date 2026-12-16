@@ -42,6 +42,10 @@ func (s *Server) configuredInstanceResources() (memoryBytes int64, cpus int, dis
 }
 
 func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
+	s.resourceStatusForHost(w, r, runtime.GOOS)
+}
+
+func (s *Server) resourceStatusForHost(w http.ResponseWriter, r *http.Request, goos string) {
 	if containerenv.Configured(s.profile) {
 		environment, err := containerenv.Load(s.profile)
 		if err != nil {
@@ -142,8 +146,18 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 		"restart_required":          running && (maximum != int64(memory)<<30 || configuredCPUs != cpus || diskChanged || observation == nil),
 		"observation":               observation,
 	}
-	if cage.VZMemoryControl(runtime.GOOS, s.instanceDir()) {
+	// Compare times on the host that took the sample. A remote client can
+	// have a different wall clock even when the observation is current.
+	if observation != nil {
+		view["observation_age_ms"] = time.Since(observation.ObservedAt).Milliseconds()
+	}
+	if cage.VZMemoryControl(goos, s.instanceDir()) {
 		view["memory_reclaim_mode"] = cage.LoadMemoryReclaimMode(s.configPath)
+		// Older hostagents publish usage, but do not read live mode changes.
+		if running && observation != nil && observation.Reclaim == nil {
+			view["memory_reclaim_restart_required"] = true
+			view["restart_required"] = true
+		}
 	}
 	jsonReply(w, view)
 }

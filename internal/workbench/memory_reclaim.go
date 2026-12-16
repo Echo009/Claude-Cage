@@ -61,7 +61,8 @@ func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goo
 	now := time.Now()
 	age := now.Sub(status.ObservedAt)
 	if err != nil || status.Error != "" || status.Guest == nil || age < -5*time.Second || age > 10*time.Second ||
-		status.Reclaim == nil || status.Reclaim.Mode != cage.MemoryReclaimManual || status.Reclaim.Active {
+		status.Reclaim == nil || status.Reclaim.Mode != cage.MemoryReclaimManual ||
+		status.Reclaim.Active || status.Reclaim.RestorePending {
 		http.Error(w, "请等待当前回收结束或新的内存采样。", http.StatusConflict)
 		return
 	}

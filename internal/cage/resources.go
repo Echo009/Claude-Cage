@@ -405,7 +405,7 @@ func startResourceManager(parent context.Context, dir string, maximum uint64, cp
 				target = r.target(dir, &p, status, hooks.mode(), interrupted)
 				status.Reclaim = &r.last
 			}
-			if target != p.target {
+			if target != p.target || r.restore {
 				changeCtx, finishChange := context.WithTimeout(ctx, 3*time.Second)
 				e := set(changeCtx, target)
 				finishChange()
@@ -427,9 +427,13 @@ func startResourceManager(parent context.Context, dir string, maximum uint64, cp
 				}
 				lastError = detail
 			}
-			if e := writeResourceStatus(dir, status); e != nil && lastError != "status write failed" {
-				diagnostics.Log("warn", "resources", "resource status write failed")
-				lastError = "status write failed"
+			if e := writeResourceStatus(dir, status); e != nil {
+				if lastError != "status write failed" {
+					diagnostics.Log("warn", "resources", "resource status write failed")
+					lastError = "status write failed"
+				}
+			} else {
+				r.published(dir)
 			}
 		}
 	}()

@@ -86,14 +86,35 @@ func TestReclaimSettingsAndManualRequest(t *testing.T) {
 	status := cage.ResourceStatus{Version: 1, PID: os.Getpid(), UpdatedAt: now, ObservedAt: now, Guest: &cage.ResourceSample{}}
 	write("cage-resources.json", status)
 	post(release, 409) // old hostagent
+	checkAgent := func(legacy bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.resourceStatusForHost(w, httptest.NewRequest(http.MethodGet, "/api/environment/resources", nil), "darwin")
+		var view struct {
+			Mode       string `json:"memory_reclaim_mode"`
+			NeedsAgent bool   `json:"memory_reclaim_restart_required"`
+			Restart    bool   `json:"restart_required"`
+			Age        *int64 `json:"observation_age_ms"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.Mode != "manual" ||
+			view.NeedsAgent != legacy || legacy && !view.Restart || view.Age == nil || *view.Age < 0 || *view.Age > 10000 {
+			t.Fatalf("wrong restart or sample information for legacy=%v: %s", legacy, w.Body.String())
+		}
+	}
+	checkAgent(true)
 	status.Reclaim = &cage.MemoryReclaimStatus{Mode: cage.MemoryReclaimSmart}
 	write("cage-resources.json", status)
+	checkAgent(false)
 	post(release, 409) // mode not applied yet
 	status.Reclaim.Mode = cage.MemoryReclaimManual
 	status.Reclaim.Active = true
 	write("cage-resources.json", status)
 	post(release, 409)
 	status.Reclaim.Active = false
+	status.Reclaim.RestorePending = true
+	write("cage-resources.json", status)
+	post(release, 409) // recovery still not confirmed after timeout
+	status.Reclaim.RestorePending = false
 	status.ObservedAt = now.Add(-time.Minute)
 	write("cage-resources.json", status)
 	post(release, 409)

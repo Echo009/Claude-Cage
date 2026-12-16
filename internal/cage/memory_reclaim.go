@@ -103,7 +103,7 @@ type memoryReleaseRequest struct {
 	RequestedAt time.Time `json:"requested_at"`
 }
 
-// ErrMemoryReleasePending means the hostagent has not taken the last request.
+// ErrMemoryReleasePending means the last request has not finished publishing.
 var ErrMemoryReleasePending = errors.New("memory release already pending")
 
 // RequestMemoryRelease asks the running hostagent for one manual reclaim pass.
@@ -127,19 +127,15 @@ func RequestMemoryRelease(instanceDir string, now time.Time) (string, error) {
 	return request.ID, nil
 }
 
-// Claim the request before reading it. A concurrent click cannot replace it
-// or be removed along with it. A crash leaves a spent file, never replayed.
-func takeMemoryReleaseRequest(instanceDir string, now time.Time) (request memoryReleaseRequest, ok, stale bool) {
+// The request name remains reserved across processes until the hostagent
+// publishes the result. A window can still be looking at the previous status
+// while the driver accepts a target or the resource status write is retried.
+func readMemoryReleaseRequest(instanceDir string, now time.Time) (request memoryReleaseRequest, ok, stale bool) {
 	path := filepath.Join(instanceDir, memoryReleaseRequestFile)
 	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
 		return request, false, false
 	}
-	taken := path + ".taken"
-	if err := os.Rename(path, taken); err != nil {
-		return request, false, false
-	}
-	defer os.Remove(taken)
-	if host.CheckPrivateFile(taken) != nil || !readReclaimRecord(taken, &request) || len(request.ID) != 16 {
+	if host.CheckPrivateFile(path) != nil || !readReclaimRecord(path, &request) || len(request.ID) != 16 {
 		return memoryReleaseRequest{}, false, true
 	}
 	if _, err := hex.DecodeString(request.ID); err != nil {
@@ -152,6 +148,29 @@ func takeMemoryReleaseRequest(instanceDir string, now time.Time) (request memory
 	return request, true, false
 }
 
+// Only the instance's hostagent removes the reservation. Until then, remember
+// the claim even if writing status or removing the file fails. A new manager
+// discards requests predating its first sample, including abandoned claims.
+func (r *reclaimPulse) published(dir string) {
+	if !r.claimed || r.last.Active || r.last.RestorePending || r.restore {
+		return
+	}
+	path := filepath.Join(dir, memoryReleaseRequestFile)
+	request, ok, stale := readMemoryReleaseRequest(dir, r.last.EndedAt)
+	if (!ok && !stale) || (request.ID == "" && r.last.Request != "") {
+		// A temporary read failure must not make the same ID eligible again.
+		_, err := os.Lstat(path)
+		r.claimed = !errors.Is(err, os.ErrNotExist)
+		return
+	}
+	if request.ID == r.last.Request {
+		if err := os.Remove(path); err != nil {
+			return
+		}
+	}
+	r.claimed = false
+}
+
 // MemoryReclaimStatus reports the reclaim mode in effect and the latest pass.
 // RequestedBytes is how far below the budget the VM accepted a target and
 // AcknowledgedBytes the largest balloon the guest reported. Neither measures
@@ -159,6 +178,7 @@ func takeMemoryReleaseRequest(instanceDir string, now time.Time) (request memory
 type MemoryReclaimStatus struct {
 	Mode              MemoryReclaimMode `json:"mode"`
 	Active            bool              `json:"active"`
+	RestorePending    bool              `json:"restore_pending,omitempty"`
 	Trigger           string            `json:"trigger,omitempty"`
 	Request           string            `json:"request,omitempty"`
 	StartedAt         time.Time         `json:"started_at,omitzero"`
@@ -174,6 +194,8 @@ const (
 	pulseStepMax = 1 << 30
 	// A step the guest has not reflected by then ends the pass.
 	pulseStepTimeout = 20 * time.Second
+	// Reassert the full budget at this interval until the guest confirms it.
+	pulseRestoreTimeout = 20 * time.Second
 	// Allow two samples per step plus a margin, bounded by the interval.
 	pulseBaseTimeout = 30 * time.Second
 	// Guest use growing by more than this since the pass began ends it.
@@ -189,37 +211,43 @@ const (
 
 // Results recorded for a pass or a release request.
 const (
-	reclaimComplete      = "complete"
-	reclaimHostCalm      = "host_pressure_ended"
-	reclaimGuestPressure = "guest_pressure"
-	reclaimGuestGrew     = "guest_use_grew"
-	reclaimBelowNeed     = "below_guest_need"
-	reclaimStepTimeout   = "step_timeout"
-	reclaimDeadline      = "deadline"
-	reclaimSetFailed     = "set_failed"
-	reclaimProbeFailed   = "probe_failed"
-	reclaimRestarted     = "guest_restarted"
-	reclaimModeChanged   = "mode_changed"
-	reclaimHeld          = "standard_policy_active"
-	reclaimNothing       = "nothing_to_release"
-	reclaimOldBalloon    = "previous_balloon"
-	reclaimExpired       = "expired"
+	reclaimComplete       = "complete"
+	reclaimRestoring      = "restoring"
+	reclaimRestoreTimeout = "restore_timeout"
+	reclaimHostCalm       = "host_pressure_ended"
+	reclaimGuestPressure  = "guest_pressure"
+	reclaimGuestGrew      = "guest_use_grew"
+	reclaimBelowNeed      = "below_guest_need"
+	reclaimStepTimeout    = "step_timeout"
+	reclaimDeadline       = "deadline"
+	reclaimSetFailed      = "set_failed"
+	reclaimProbeFailed    = "probe_failed"
+	reclaimRestarted      = "guest_restarted"
+	reclaimModeChanged    = "mode_changed"
+	reclaimHeld           = "standard_policy_active"
+	reclaimNothing        = "nothing_to_release"
+	reclaimOldBalloon     = "previous_balloon"
+	reclaimExpired        = "expired"
 )
 
 // reclaimPulse lowers the target in acknowledged steps towards the guest's
 // need plus a reserve, then gives the full budget back. It stops at once when
 // the guest shows pressure, its use grows, the target falls below its need,
 // a step goes unacknowledged or the VM rejects a target. It never holds a
-// target: the pass ends within its deadline.
+// lower target beyond the deadline. Only a later sample can confirm recovery.
 type reclaimPulse struct {
-	maximum       uint64
-	restore       bool // a pass ended; the budget has not been accepted back yet
-	deadline      time.Time
-	stepSince     time.Time // the current step was accepted then
-	use           uint64    // guest use when the pass began
-	pressureSince time.Time
-	lastStart     time.Time
-	last          MemoryReclaimStatus
+	maximum                      uint64
+	claimed                      bool // the manual request still owns the exclusive file
+	modeSince                    time.Time
+	restore                      bool // the driver still needs a full-budget target
+	restoreBy                    time.Time
+	initialTotal, initialBalloon uint64
+	deadline                     time.Time
+	stepSince                    time.Time // the current step was accepted then
+	use                          uint64    // guest use when the pass began
+	pressureSince                time.Time
+	lastStart                    time.Time
+	last                         MemoryReclaimStatus
 }
 
 // need is the guest's use and the smallest safe target, both in VM memory: a
@@ -254,6 +282,7 @@ func (r *reclaimPulse) start(now time.Time, s ResourceSample, target uint64, tri
 	window := max(pulseBaseTimeout, time.Duration(2*steps+3)*resourceSampleInterval)
 	window = min(window, pulseReclaimInterval-resourceSampleInterval)
 	r.deadline, r.lastStart, r.use = now.Add(window), now, use
+	r.initialTotal, r.initialBalloon = s.Total, s.Balloon
 	r.last = MemoryReclaimStatus{Mode: r.last.Mode, Active: true, Trigger: trigger, Request: request, StartedAt: now}
 	diagnostics.Log("info", "resources", fmt.Sprintf("memory reclaim start trigger=%s deadline_ms=%d", trigger, window.Milliseconds()))
 	return r.step(target, floor)
@@ -305,7 +334,7 @@ func (r *reclaimPulse) next(now time.Time, s ResourceSample, target uint64, pres
 	case !reflected:
 		return target, ""
 	case target <= floor:
-		return r.maximum, reclaimComplete
+		return r.maximum, reclaimRestoring
 	}
 	return r.step(target, floor), ""
 }
@@ -320,15 +349,23 @@ func (r *reclaimPulse) accepted(now time.Time, previous, target uint64) {
 	}
 	if target >= r.maximum {
 		r.restore = false
+		r.restoreBy = now.Add(pulseRestoreTimeout)
 	}
 }
 
-// finish ends the active pass; the caller then asks for the full budget.
+// Reaching the floor starts recovery. On an interruption preserve the
+// reason while still asking for the budget back.
 func (r *reclaimPulse) finish(now time.Time, result string) {
 	if !r.last.Active || result == "" {
 		return
 	}
-	r.restore = r.last.Steps > 0
+	if r.last.Steps > 0 && !r.last.RestorePending {
+		r.restore, r.last.RestorePending = true, true
+	}
+	if result == reclaimRestoring {
+		r.last.Result = result
+		return
+	}
 	r.last.Active, r.last.EndedAt, r.last.Result = false, now, result
 	diagnostics.Log("info", "resources", fmt.Sprintf("memory reclaim end trigger=%s result=%s steps=%d requested=%d acknowledged=%d duration_ms=%d",
 		r.last.Trigger, result, r.last.Steps, r.last.RequestedBytes, r.last.AcknowledgedBytes, now.Sub(r.last.StartedAt).Milliseconds()))
@@ -339,7 +376,6 @@ func (r *reclaimPulse) finish(now time.Time, result string) {
 // active pass's acknowledgement and result.
 func (r *reclaimPulse) target(dir string, p *memoryPolicy, status ResourceStatus, mode MemoryReclaimMode, interrupted string) uint64 {
 	now := status.UpdatedAt
-	request, ok, stale := takeMemoryReleaseRequest(dir, now)
 	if r.last.Mode != mode {
 		r.finish(now, reclaimModeChanged)
 		if mode == MemoryReclaimSmart && p.target < r.maximum {
@@ -347,6 +383,7 @@ func (r *reclaimPulse) target(dir string, p *memoryPolicy, status ResourceStatus
 			r.restore = true
 		}
 		r.last.Mode = mode
+		r.modeSince = now
 		r.pressureSince = time.Time{}
 		p.resetTimers()
 		diagnostics.Log("info", "resources", "memory reclaim mode="+string(mode))
@@ -354,10 +391,25 @@ func (r *reclaimPulse) target(dir string, p *memoryPolicy, status ResourceStatus
 	if interrupted != "" || !status.HostWarning {
 		r.pressureSince = time.Time{}
 	}
-	if interrupted == reclaimProbeFailed || interrupted == reclaimRestarted {
+	if interrupted == reclaimRestarted {
+		r.finish(now, interrupted)
+		r.last.RestorePending = false // the baseline belonged to the old boot
+	} else if interrupted == reclaimProbeFailed && !r.last.RestorePending {
 		r.finish(now, interrupted)
 	}
 	if r.restore {
+		return r.maximum
+	}
+	if r.last.RestorePending {
+		// A successful set only submitted the target. Require a fresh sample
+		// showing the original guest-visible capacity and balloon size.
+		if interrupted != reclaimProbeFailed && status.Guest.Total >= r.initialTotal && status.Guest.Balloon <= r.initialBalloon {
+			r.finish(now, reclaimComplete)
+			r.last.RestorePending = false
+		} else if !now.Before(r.restoreBy) {
+			r.finish(now, reclaimRestoreTimeout)
+			r.restore = true
+		}
 		return r.maximum
 	}
 	pressure := status.Pressure || interrupted == reclaimGuestPressure
@@ -367,6 +419,12 @@ func (r *reclaimPulse) target(dir string, p *memoryPolicy, status ResourceStatus
 		return target
 	}
 
+	var request memoryReleaseRequest
+	var ok, stale bool
+	if !r.claimed {
+		request, ok, stale = readMemoryReleaseRequest(dir, now)
+		r.claimed = ok || stale
+	}
 	target := p.target
 	switch {
 	case interrupted == reclaimProbeFailed:
@@ -374,11 +432,14 @@ func (r *reclaimPulse) target(dir string, p *memoryPolicy, status ResourceStatus
 			target = r.maximum
 		}
 	case mode == MemoryReclaimSmart:
-		target = r.smart(now, *status.Guest, p.target, status.HostWarning, pressure)
+		target = r.maximum
+		if !r.claimed {
+			target = r.smart(now, *status.Guest, p.target, status.HostWarning, pressure)
+		}
 	default:
 		target = p.next(now, *status.Guest, status.HostPressure)
 	}
-	if (!ok && !stale) || r.last.Active {
+	if !ok && !stale {
 		return target
 	}
 	var reason string
@@ -389,6 +450,8 @@ func (r *reclaimPulse) target(dir string, p *memoryPolicy, status ResourceStatus
 		reason = reclaimModeChanged
 	case interrupted != "":
 		reason = interrupted
+	case request.RequestedAt.Before(r.modeSince):
+		reason = reclaimModeChanged
 	default:
 		reason = r.blocked(*status.Guest, min(target, p.target), pressure)
 	}

@@ -67,43 +67,60 @@ func TestVZMemoryControlOnlyForVZInstancesOnMacOS(t *testing.T) {
 	}
 }
 
-func TestMemoryReleaseRequestIsTakenOnceAndExpires(t *testing.T) {
+func TestMemoryReleaseRequestReservedUntilPublicationAndExpires(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
 	id, err := RequestMemoryRelease(dir, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, ok, stale := takeMemoryReleaseRequest(dir, now.Add(time.Second))
+	request, ok, stale := readMemoryReleaseRequest(dir, now.Add(time.Second))
 	if !ok || stale || request.ID != id {
-		t.Fatal("request not taken", request, ok, stale)
+		t.Fatal("request not read", request, ok, stale)
 	}
-	if _, ok, stale := takeMemoryReleaseRequest(dir, now.Add(2*time.Second)); ok || stale {
-		t.Fatal("request taken twice")
-	}
-	first, err := RequestMemoryRelease(dir, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := reclaimPulse{claimed: true, last: MemoryReclaimStatus{Request: id, Active: true}}
+	r.published(dir)
 	if _, err := RequestMemoryRelease(dir, now.Add(time.Second)); !errors.Is(err, ErrMemoryReleasePending) {
 		t.Fatal("second pending request:", err)
 	}
-	if request, ok, _ := takeMemoryReleaseRequest(dir, now.Add(2*time.Second)); !ok || request.ID != first {
+	if request, ok, _ := readMemoryReleaseRequest(dir, now.Add(2*time.Second)); !ok || request.ID != id {
 		t.Fatal("original request lost")
 	}
-	if _, err := RequestMemoryRelease(dir, now); err != nil {
+	r.last.Active, r.last.EndedAt = false, now
+	path := filepath.Join(dir, memoryReleaseRequestFile)
+	data, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, stale := takeMemoryReleaseRequest(dir, now.Add(memoryReleaseRequestTTL+time.Second)); ok || !stale {
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.published(dir)
+	if !r.claimed {
+		t.Fatal("an unreadable record made a completed request eligible again")
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.published(dir)
+	next, err := RequestMemoryRelease(dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.claimed = true
+	r.published(dir) // an old result cannot remove a different reservation
+	if request, ok, stale := readMemoryReleaseRequest(dir, now.Add(memoryReleaseRequestTTL+time.Second)); ok || !stale || request.ID != next {
 		t.Fatal("old request honoured")
 	}
-	if err := os.WriteFile(filepath.Join(dir, memoryReleaseRequestFile), []byte(`{"id":"../../x"}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"id":"../../x"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, stale := takeMemoryReleaseRequest(dir, now); ok || !stale {
+	if _, ok, stale := readMemoryReleaseRequest(dir, now); ok || !stale {
 		t.Fatal("malformed request honoured")
 	}
-	if _, err := os.Stat(filepath.Join(dir, memoryReleaseRequestFile)); !errors.Is(err, os.ErrNotExist) {
+	r.claimed, r.last.Request = true, ""
+	r.published(dir)
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("request left behind", err)
 	}
 }
@@ -132,7 +149,7 @@ func TestMemoryReleaseConcurrentClicks(t *testing.T) {
 		}
 		accepted = res.id
 	}
-	if request, ok, _ := takeMemoryReleaseRequest(dir, now); !ok || request.ID != accepted {
-		t.Fatalf("wrong request taken: %+v, wanted %s", request, accepted)
+	if request, ok, _ := readMemoryReleaseRequest(dir, now); !ok || request.ID != accepted {
+		t.Fatalf("wrong request reserved: %+v, wanted %s", request, accepted)
 	}
 }
