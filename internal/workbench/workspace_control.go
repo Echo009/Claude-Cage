@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -320,9 +319,8 @@ func (b *workspaceControlBridge) handlePreferences(w http.ResponseWriter, r *htt
 		return
 	}
 	if patch.BrowserHomeURL != nil {
-		raw := strings.TrimSpace(*patch.BrowserHomeURL)
-		parsed, err := url.Parse(raw)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || len(raw) > 2048 {
+		raw, err := validateBrowserHome(*patch.BrowserHomeURL)
+		if err != nil || len(raw) > 2048 {
 			http.Error(w, "browser_home_url must be a valid http or https URL", http.StatusBadRequest)
 			return
 		}
@@ -338,6 +336,11 @@ func (b *workspaceControlBridge) handlePreferences(w http.ResponseWriter, r *htt
 	}
 
 	s := b.owner
+	if !s.op.TryLock() {
+		http.Error(w, "workspace busy", http.StatusConflict)
+		return
+	}
+	defer s.op.Unlock()
 	s.mu.Lock()
 	next := s.preferences
 	if patch.BalancedDisplay != nil {
@@ -363,13 +366,10 @@ func (b *workspaceControlBridge) handlePreferences(w http.ResponseWriter, r *htt
 	}
 	s.mu.Unlock()
 
-	if err := writePrivate(filepath.Join(s.profile, "workbench.json"), next); err != nil {
+	if err := s.persistWorkbenchPreferences(r.Context(), next, patch.BrowserHomeURL != nil); err != nil {
 		http.Error(w, "failed to save preferences", http.StatusInternalServerError)
 		return
 	}
-	s.mu.Lock()
-	s.preferences = next
-	s.mu.Unlock()
 
 	jsonReply(w, map[string]any{
 		"updated": true,

@@ -72,9 +72,28 @@ func (s *Server) guestAPI(ctx context.Context, token, method, path string, body 
 }
 
 func (s *Server) setBrowserHome(ctx context.Context, token, home string) error {
-	body, _ := json.Marshal(map[string]string{"url": home})
-	_, err := s.guestAPI(ctx, token, http.MethodPost, "/homepage", body)
-	return err
+	setRegular := func(ctx context.Context, url string) error {
+		body, _ := json.Marshal(map[string]string{"url": url})
+		_, err := s.guestAPI(ctx, token, http.MethodPost, "/homepage", body)
+		return err
+	}
+	if err := setRegular(ctx, home); err != nil || !s.shouldSyncGuestFiles() {
+		return err
+	}
+	// Account browsers use Chromium's own tab strip, outside the browser agent.
+	// Send only the URL on stdin, never in the SSH command or process list.
+	if _, _, err := s.guestSharedInput(ctx, updateNewTabPolicy, []byte(home), 0); err != nil {
+		s.mu.Lock()
+		previous := browserHomeURL(s.preferences)
+		s.mu.Unlock()
+		if previous != home {
+			restore, cancel := s.controlContext()
+			defer cancel()
+			_ = setRegular(restore, previous)
+		}
+		return errors.New("无法同步账号浏览器的新标签页地址，请检查环境连接和磁盘空间后重试")
+	}
+	return nil
 }
 
 func (s *Server) browserAction(ctx context.Context, action string, input *browserInput) ([]byte, error) {

@@ -98,13 +98,13 @@ if [[ $scope == stop ]]; then
   fi
   exit 0
 fi
-if [[ $action != browser ]]; then
+if [[ $action != browser && $action != browser-home ]]; then
   test -x /usr/bin/claude-desktop
 else
   [[ $profile == persistent ]]
 fi
 if systemctl is-active --quiet "$unit.service"; then
-  if [[ $action == browser && ! -S "$runtime/account-browser.sock" ]]; then
+  if [[ $action != start && ! -S "$runtime/account-browser.sock" ]]; then
     echo '请先关闭该账号的 Desktop，再启用账号浏览器' >&2
     exit 1
   fi
@@ -360,7 +360,7 @@ fi
 cd "$HOME"
 if [[ $profile == persistent ]]; then
   touch "$XDG_RUNTIME_DIR/account-browser"
-  if [[ $action == browser ]]; then touch "$XDG_RUNTIME_DIR/browser-only"; fi
+  if [[ $action != start ]]; then touch "$XDG_RUNTIME_DIR/browser-only"; fi
   /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --serve "$action" &
   browser_pid=$!
   if [[ $action == start ]]; then
@@ -391,7 +391,7 @@ if [[ -n "${desktop_lang:-}" ]]; then lang_args=("--lang=${desktop_lang}"); fi
 # would otherwise see. It is installed with the environment.
 client_runtime=()
 if [[ -r /usr/local/bin/client_runtime.py ]]; then client_runtime=(/usr/bin/python3 -I /usr/local/bin/client_runtime.py); fi
-if [[ $action == browser ]]; then
+if [[ $action != start ]]; then
   app=$browser_pid
 else
   DESKTOP_LOG_LEVEL=debug CLAUDE_ENABLE_LOGGING=1 DEBUG='*current-account*' ${input_session[@]+"${input_session[@]}"} ${client_runtime[@]+"${client_runtime[@]}"} claude-desktop "--user-data-dir=$base/data" ${lang_args[@]+"${lang_args[@]}"} --password-store=gnome-libsecret --xdg-portal-required-version=3 > >(/usr/bin/python3 -I /usr/local/lib/desktop-identity.py "$XDG_RUNTIME_DIR/account.json") &

@@ -282,7 +282,8 @@ def close_browser_windows(children):
         pass
 
 
-def serve_account_browser(browser_only):
+def serve_account_browser(mode):
+    browser_only = mode != "start"
     # This process inherits the selected Desktop display, keyring and network
     # namespace. Only its workspace user can reach this filesystem socket.
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
@@ -305,7 +306,7 @@ def serve_account_browser(browser_only):
         elif not address and browser_only:
             return
         child = subprocess.Popen(
-            [browser, *flags, address or "about:blank"], env=env,
+            [browser, *flags, address or "chrome://newtab/"], env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         # Chromium normally forwards a new tab to its profile's existing
@@ -359,7 +360,10 @@ def serve_account_browser(browser_only):
             server.settimeout(0.5)
             signal.signal(signal.SIGTERM, stop)
             if browser_only:
-                open_address("")
+                # Keep an authorization or explicit link on a blank display
+                # until the opener supplies it. A plain launch uses the same
+                # managed new tab as the native + button and Ctrl+T.
+                open_address("" if mode == "browser-home" else "about:blank")
             while not browser_only or any(child.poll() is None for child in children):
                 for key, (_, deadline) in list(pending.items()):
                     if deadline <= time.monotonic():
@@ -429,8 +433,8 @@ def main(address):
 if __name__ == "__main__":
     try:
         args = sys.argv[1:]
-        if len(args) == 2 and args[0] == "--serve" and args[1] in ("browser", "start"):
-            sys.exit(serve_account_browser(args[1] == "browser"))
+        if len(args) == 2 and args[0] == "--serve" and args[1] in ("browser", "browser-home", "start"):
+            sys.exit(serve_account_browser(args[1]))
         if args and args[0] == "--account-id":
             result = account_opener(args[1:])
             if result == 1:

@@ -1166,7 +1166,7 @@
   "显示当前核心的连接与流量，包含 Cage 自身检测请求；重启核心后累计值重置。": "Wuxuu muujiyaa xidhiidhada iyo taraafikada xudunta hadda, oo ay ku jiraan codsiyada hubinta ee Cage laftiisa; qiimayaasha la isu geeyay dib ayaa loo eber-gayn doonaa marka xudunta dib loo bilaabo.",
   "普通会话": "Fadhi caadi ah",
   "普通会话与无痕会话分别管理。": "Fadhiyada caadiga ah iyo fadhiyada qarsoodiga ah si gooni ah ayaa loo maareeyaa.",
-  "普通标签与无痕标签使用同一默认地址。保存后，新建网页立即生效。": "Tab-yada caadiga ah iyo tab-yada qarsoodiga ah waxay isticmaalaan isla ciwaanka caadiga ah. Kadib kaydinta, isbeddelku isla markiiba wuxuu ku dhaqan galaa boggaga cusub ee la furo.",
+  "普通标签、无痕标签和账号浏览器共用此地址。已打开的账号浏览器需要几秒钟同步。": "Tab-yada caadiga ah, kuwa qarsoon iyo biraawsarrada akoonnadu waxay wada isticmaalaan cinwaankan. Biraawsarrada akoonnada ee furan waxay ku cusboonaadaan ilbiriqsiyo yar gudahood.",
   "普通终端": "Terminalka caadiga ah",
   "普通终端 · 已发现，未加入": "Terminalka caadiga ah · La helay, laguma darin",
   "普通终端尚未登录 Claude 订阅。可在其中运行": "Terminalka caadiga ah weli kuma soo galin subscription-ka Claude. Waxaad halkaas ku socodsiin kartaa",

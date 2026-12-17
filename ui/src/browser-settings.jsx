@@ -53,7 +53,7 @@ export function BrowserSettingsPage({ tab, tabs, currentHome, layout, onLayoutCh
           <h2>{tr(item.title)}</h2>
           {item.id === 'general' && <><p>{tr("设置打开新网页时访问的网站。")}</p><form className="browser-setting-form" onSubmit={save}>
             <label className="browser-setting-field">{tr("新标签页地址")}<input type="url" aria-label={tr("新标签页地址")} required maxLength={8192} value={home} disabled={saving || loading} spellCheck="false" autoComplete="off" onChange={event => { setHome(event.target.value); setSaved(false); }} /></label>
-            <p>{tr("普通标签与无痕标签使用同一默认地址。保存后，新建网页立即生效。")}</p>
+            <p>{tr("普通标签、无痕标签和账号浏览器共用此地址。已打开的账号浏览器需要几秒钟同步。")}</p>
             <div className="browser-setting-actions"><button className="primary" disabled={saving || loading || home === savedHome}>{saving ? tr("正在保存…") : tr("保存地址")}</button>{saved && <span role="status">{tr("已保存")}</span>}</div>
             {error && <p className="browser-settings-error" role="alert">{localizeBackendMessage(error, tr)}</p>}
           </form></>}

@@ -151,7 +151,13 @@ func (s *Server) openAccountBrowserPage(ctx context.Context, a claudeAccount, ad
 	if !a.BrowserProfile {
 		return errors.New("此账号没有独立浏览器配置")
 	}
-	if err := s.changeAccountDesktop(ctx, a.BrowserInstanceID, a, "browser"); err != nil {
+	// An explicit link or a login opens its own page. Only a plain launch
+	// should visit the user's homepage while bringing up the display.
+	action := "browser"
+	if address == "" {
+		action = "browser-home"
+	}
+	if err := s.changeAccountDesktop(ctx, a.BrowserInstanceID, a, action); err != nil {
 		return err
 	}
 	return s.sendAccountBrowser(ctx, a, address)

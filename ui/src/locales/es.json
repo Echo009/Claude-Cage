@@ -1167,7 +1167,7 @@
   "显示当前核心的连接与流量，包含 Cage 自身检测请求；重启核心后累计值重置。": "Muestra las conexiones y el tráfico del núcleo actual, incluidas las solicitudes de comprobación de Cage; los acumulados se reinician al reiniciar el núcleo.",
   "普通会话": "Sesión normal",
   "普通会话与无痕会话分别管理。": "Las sesiones normales y de incógnito se gestionan por separado.",
-  "普通标签与无痕标签使用同一默认地址。保存后，新建网页立即生效。": "Las pestañas normales y de incógnito usan la misma dirección predeterminada. Tras guardar, se aplica de inmediato a las páginas nuevas.",
+  "普通标签、无痕标签和账号浏览器共用此地址。已打开的账号浏览器需要几秒钟同步。": "Las pestañas normales y de incógnito y los navegadores de las cuentas usan esta dirección. Los navegadores de las cuentas que ya están abiertos tardan unos segundos en sincronizarse.",
   "普通终端": "Terminal normal",
   "普通终端 · 已发现，未加入": "Terminal normal · Detectada, no añadida",
   "普通终端尚未登录 Claude 订阅。可在其中运行": "La terminal normal no ha iniciado sesión con una suscripción de Claude. Puede ejecutar en ella",

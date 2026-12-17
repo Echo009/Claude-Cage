@@ -1167,7 +1167,7 @@
   "显示当前核心的连接与流量，包含 Cage 自身检测请求；重启核心后累计值重置。": "Affiche les connexions et le trafic du noyau actuel, y compris les requêtes de vérification de Cage ; les cumuls sont réinitialisés au redémarrage du noyau.",
   "普通会话": "Session standard",
   "普通会话与无痕会话分别管理。": "Les sessions standard et privées sont gérées séparément.",
-  "普通标签与无痕标签使用同一默认地址。保存后，新建网页立即生效。": "Les onglets standard et privés utilisent la même adresse par défaut. Après enregistrement, s'applique immédiatement aux nouvelles pages.",
+  "普通标签、无痕标签和账号浏览器共用此地址。已打开的账号浏览器需要几秒钟同步。": "Les onglets standard et privés et les navigateurs des comptes utilisent cette adresse. Les navigateurs de compte déjà ouverts se synchronisent en quelques secondes.",
   "普通终端": "Terminal standard",
   "普通终端 · 已发现，未加入": "Terminal standard · Détecté, non ajouté",
   "普通终端尚未登录 Claude 订阅。可在其中运行": "Le terminal standard n'est pas encore connecté à un abonnement Claude. Vous pouvez y exécuter",

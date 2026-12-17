@@ -231,7 +231,8 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 	if action == "delete" {
 		scope = "delete"
 	}
-	starting := action == "start" || action == "browser"
+	browser := action == "browser" || action == "browser-home"
+	starting := action == "start" || browser
 	var key []byte
 	if starting {
 		scope = "shared"
@@ -266,7 +267,7 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 	if code == "" {
 		code = "default"
 	}
-	if starting && action != "browser" && validClaudeID(instance) && s.hostToolsServing() {
+	if action == "start" && validClaudeID(instance) && s.hostToolsServing() {
 		prep := fmt.Sprintf("umask 077\nmkdir -p \"$HOME/.local/share/desktop-profiles/%s/data\"", instance)
 		if code == "default" {
 			prep += fmt.Sprintf(" \"$HOME/.local/share/desktop-profiles/%s/code\"", instance)
@@ -306,7 +307,7 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 			return errors.New("无法清理客机内的 Desktop 实例数据，暂未删除记录，请重试")
 		}
 		msg := "Desktop 操作失败，请确认已安装 Claude Desktop 并检查客机服务"
-		if action == "browser" {
+		if browser {
 			msg = "账号浏览器未能打开，请检查 Chromium 和账号出口。"
 		}
 		if bytes.Contains(output, []byte("请先关闭该账号的 Desktop")) {

@@ -898,6 +898,20 @@ printf '%s\\n' "$@"
         self.assertNotIn("cage", child_env["CLAUDE_CONFIG_DIR"].lower())
 
     @unittest.skipIf(os.name == "nt", "The Debian opener uses Unix sockets")
+    def test_account_browser_home_and_login_start_on_different_pages(self):
+        # A normal launch uses Chromium's managed new tab. Preparing the
+        # display for an explicit link must not contact the homepage.
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            fake = Path(tmp) / "chromium"
+            fake.write_text('#!/bin/sh\nfor arg; do last=$arg; done\necho "$last" >> "$HOME/visited"\n')
+            fake.chmod(0o700)
+            env = dict(self.env, XDG_RUNTIME_DIR=tmp, PATH=tmp + ":" + os.defpath)
+            for mode in ("browser-home", "browser"):
+                subprocess.run([sys.executable, "-I", str(source.with_name("desktop-auth-browser.py")),
+                                "--serve", mode], env=env, check=True, timeout=7)
+            self.assertEqual((self.home / "visited").read_text().splitlines(), ["chrome://newtab/", "about:blank"])
+
+    @unittest.skipIf(os.name == "nt", "The Debian opener uses Unix sockets")
     def test_browser_dispatch_resume_and_completion_are_account_scoped(self):
         # Use a short path for AF_UNIX on macOS. The real opener and service
         # exchange messages, only the final browser executable is a fixture.
