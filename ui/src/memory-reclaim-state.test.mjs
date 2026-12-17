@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { observationIsFresh, pendingRelease, reclaimFeedback, reclaimView, refusedRelease, showsReclaimFeedback } from "./memory-reclaim-state.mjs";
+import { observationIsFresh, pendingRelease, reclaimFeedback, reclaimView, refusedRelease, releaseOutcomeUnknown, showsReclaimFeedback } from "./memory-reclaim-state.mjs";
 
 const tr = text => text;
 const restoringAfterStop = "本次回收已停止，正在恢复环境内存上限…";
@@ -34,6 +34,7 @@ function reclaimWindow() {
         const view = reclaimView({ data, running: true, busy, fresh, ...state }, tr);
         const next = { ...state, unverified: view.unverified };
         if (view.settled) next.pending = null;
+        if (view.seen && next.pending) next.pending = { ...next.pending, seen: true };
         if (view.conflictResolved) Object.assign(next, { conflict: null, error: "" });
         last = { data, view };
         if (JSON.stringify(next) === JSON.stringify(state)) break;
@@ -45,7 +46,7 @@ function reclaimWindow() {
     release(reply, sentAt, now = sentAt, requestID = reply.request) {
       assert.equal(last.view.canRelease, true, "the button was disabled");
       state = { pending: null, conflict: null, unverified: null, error: "" };
-      if (reply.status === 200 || !reply.status) {
+      if (reply.status === 200 || releaseOutcomeUnknown(reply)) {
         state.pending = pendingRelease(reply.status ? reply : null, requestID, sentAt, now);
       } else {
         if (reply.status === 409) state.conflict = refusedRelease(reply.recovery, last.data.observation, now);
@@ -226,6 +227,70 @@ test("a later save error outlives the pending release", () => {
   panel.release(step("idle").release, 100);
   panel.failSave("保存内存回收模式失败。");
   assert.equal(panel.read("complete", 5000).error, "保存内存回收模式失败。");
+
+  // Also when the save fails while the request is already in recovery.
+  const tracked = reclaimWindow();
+  tracked.read("idle", 0);
+  tracked.release(step("idle").release, 100);
+  tracked.read("restoring", 4000);
+  tracked.failSave("保存内存回收模式失败。");
+  assert.equal(tracked.read("restoring", 8000).error, "保存内存回收模式失败。");
+  assert.deepEqual(tracked.read("complete", 12000), { canRelease: true, shown: "保存内存回收模式失败。", error: "保存内存回收模式失败。" });
+});
+
+test("a request seen in progress is tracked to its own result; a missed result replaced by another window is unverifiable", () => {
+  const own = step("idle").release;
+  assert.deepEqual([own.request, step("restoring").resources.observation.memory_reclaim.request], ["0000000000000002", "0000000000000002"]);
+  for (const [label, reply] of [["receipt", own], ["lost reply", { error: "操作失败" }], ["gateway", { status: 502, error: "Bad Gateway" }]]) {
+    const panel = reclaimWindow();
+    panel.read("idle", 0);
+    panel.release(reply, 500, 1000, own.request);
+    assert.deepEqual(panel.read("restoring", 4000), { canRelease: false, shown: "已达到回收目标，正在恢复环境内存上限…", error: "" }, label);
+    // Its final result was missed: the next sample already shows another
+    // window's request completed. That is not this window's result.
+    const replaced = { canRelease: true, shown: "已有较新的回收请求，无法核实此前请求的结果。", error: "" };
+    assert.deepEqual(panel.read("newer_request_complete", 8000), replaced, label);
+    assert.deepEqual(panel.read("newer_request_complete", 12000), replaced, label);
+  }
+
+  // A recovery outlasting the request lifetime neither expires nor offers a
+  // retry; its own late result is still reported as its own.
+  const slow = reclaimWindow();
+  slow.read("idle", 0);
+  slow.release({ error: "操作失败" }, 500, 1000, own.request);
+  slow.read("restoring", 4000);
+  const timedOut = sample => ({ ...sample, active: false, restore_pending: true, result: "restore_timeout" });
+  assert.deepEqual(slow.read("restoring", 40000, timedOut), { canRelease: false, shown: "恢复环境内存上限超时。", error: "" });
+  assert.deepEqual(slow.read("restoring", 44000, timedOut), { canRelease: false, shown: "恢复环境内存上限超时。", error: "" });
+  const lateRecovery = sample => ({ ...sample, result: "restore_timeout" });
+  assert.deepEqual(slow.read("complete", 48000, lateRecovery), { canRelease: true, shown: "恢复环境内存上限超时。", error: "" });
+  assert.equal(slow.read("newer_request_complete", 52000).shown, "本次回收已完成。", "after its own result the panel follows the agent again");
+});
+
+test("a release answered by a 5xx may have been accepted: no retry until its ID or lifetime decides", () => {
+  for (const status of [500, 502, 503, 504, undefined]) assert.equal(releaseOutcomeUnknown({ status }), true, String(status));
+  for (const status of [400, 401, 409, 423]) assert.equal(releaseOutcomeUnknown({ status }), false, String(status));
+  const own = step("idle").release.request;
+  const gateway = { status: 502, error: "Bad Gateway" };
+  const waiting = { canRelease: false, shown: "已请求回收，等待采样。", error: "" };
+  const panel = reclaimWindow();
+  panel.read("idle", 0);
+  panel.release(gateway, 500, 1000, own);
+  assert.deepEqual(panel.read("idle", 0), waiting, "the cached read right after the reply");
+  assert.deepEqual(panel.read("idle", 4000), waiting, "a new read without the request is no refusal");
+  assert.deepEqual(panel.read("complete", 8000), { canRelease: true, shown: "本次回收已完成。", error: "" }, "the agent had accepted it");
+
+  const never = reclaimWindow();
+  never.read("idle", 0);
+  never.release(gateway, 500, 1000, own);
+  assert.deepEqual(never.read("idle", 35999), waiting);
+  assert.deepEqual(never.read("idle", 36000), { canRelease: true, shown: "暂时无法确认", error: "" });
+
+  // A refusal by the handler itself still applies at once and is shown.
+  const refused = reclaimWindow();
+  refused.read("idle", 0);
+  refused.release({ status: 400, error: "无法提交内存回收请求。" }, 500);
+  assert.deepEqual(refused.read("idle", 4000), { canRelease: true, shown: "无法提交内存回收请求。", error: "无法提交内存回收请求。" });
 });
 
 test("a published result can outlive its reservation without changing the sample", () => {

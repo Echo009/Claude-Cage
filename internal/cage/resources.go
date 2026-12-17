@@ -177,7 +177,10 @@ func parseResources(data []byte) (ResourceSample, error) {
 		return s, errors.New("incomplete guest resource observation")
 	}
 	validPageSize := pageSize >= 4096 && pageSize <= 65536 && pageSize&(pageSize-1) == 0
-	s.reclaimIncomplete = !seen["memory_psi"] || !seen["balloon_inflate"] || !seen["balloon_deflate"] || !validPageSize
+	// A guest without swap reports both lines as 0; an absent line is unknown
+	// use, which must not lower a VZ target or confirm its recovery.
+	s.reclaimIncomplete = !seen["memory_psi"] || !seen["balloon_inflate"] || !seen["balloon_deflate"] || !validPageSize ||
+		!seen["SwapTotal"] || !seen["SwapFree"]
 	if inflated != 0 || deflated != 0 {
 		if inflated < deflated || !validPageSize {
 			return s, errors.New("invalid balloon counters")

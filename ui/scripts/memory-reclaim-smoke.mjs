@@ -21,6 +21,10 @@ let pendingElsewhere = false;
 let refuseSample = false;
 let operationBusy = false;
 let loseReply = false;
+let gatewayError = false;
+// memory_reclaim_blocker as the handler reports it: the refusal that set it
+// still applies to reads until the test releases the lock or reservation.
+let blocker = "";
 let publishedElsewhere;
 let immediateResult;
 let holdRead;
@@ -47,7 +51,7 @@ const { browser, page, errors } = await createWorkbench({
         return route.fulfill({ json: { ok: true } });
       }
       if (failRead) return route.fulfill({ status: 503, contentType: "text/plain", body: "读取资源失败" });
-      const json = { ...resources, observation: resources.running ? {
+      const json = { ...resources, memory_reclaim_blocker: blocker, observation: resources.running ? {
         observed_at: new Date(Date.now() + serverOffset).toISOString(),
         guest: { total_bytes: 12 * 2 ** 30, available_bytes: 8 * 2 ** 30 },
         memory_reclaim: sample,
@@ -70,11 +74,15 @@ const { browser, page, errors } = await createWorkbench({
       }
       assert.match(body.request_id, /^[0-9a-f]{16}$/);
       if (operationBusy) {
+        blocker = "memory-reclaim-busy";
         holdRead = new Promise(resolve => { resumeRead = resolve; });
         return route.fulfill({ status: 409, headers: { "X-Cage-Recovery": "memory-reclaim-busy" }, contentType: "text/plain; charset=utf-8", body: "另一个操作仍在进行，请稍候\n" });
       }
       // Another window's request still holds the reservation.
-      if (pendingElsewhere) return route.fulfill({ status: 409, headers: { "X-Cage-Recovery": "memory-reclaim-pending" }, contentType: "text/plain; charset=utf-8", body: "已有内存回收请求等待处理。\n" });
+      if (pendingElsewhere) {
+        blocker = "memory-reclaim-pending";
+        return route.fulfill({ status: 409, headers: { "X-Cage-Recovery": "memory-reclaim-pending" }, contentType: "text/plain; charset=utf-8", body: "已有内存回收请求等待处理。\n" });
+      }
       // The sample expired just as the request arrived.
       if (refuseSample) {
         // Hold the next read so the test sees the refusal before any new sample.
@@ -92,6 +100,8 @@ const { browser, page, errors } = await createWorkbench({
       assert.ok(!acceptedIDs.includes(request), "each click has its own ID");
       acceptedIDs.push(request);
       if (loseReply) return route.abort("failed");
+      // A gateway in front of the handler failed after it accepted the request.
+      if (gatewayError) return route.fulfill({ status: 502, contentType: "text/plain; charset=utf-8", body: "Bad Gateway\n" });
       if (immediateResult) sample = { mode: "manual", active: false, trigger: "manual", request, result: immediateResult };
       return route.fulfill({ json: { ok: true, request, previous } });
     });
@@ -248,11 +258,17 @@ try {
   await feedback("已达到回收目标，正在恢复环境内存上限…");
   assert.equal(await refused.count(), 0, "the outdated conflict no longer covers the agent's progress");
   assert.equal(await release.isDisabled(), true);
+  // The agent publishes the result before it removes the reservation: the
+  // queue notice stays until then and goes once it is removed, even though
+  // the sample itself does not change.
   sample = { ...sample, active: false, result: "complete", restore_pending: false };
+  await feedback("已有内存回收请求等待处理。");
+  assert.equal(await release.isDisabled(), true, "the reservation is still held");
+  pendingElsewhere = false;
+  blocker = "";
   await feedback("本次回收已完成。");
   await panel.locator("button:enabled").and(release).waitFor();
-  assert.equal(await refused.count(), 0);
-  pendingElsewhere = false;
+  assert.equal(await panel.getByText("已有内存回收请求等待处理。").count(), 0);
 
   // This page last saw request bb. Before its next poll another window's
   // request dd is published, and this click is accepted after it: 1 → 3 → 2 → 3.
@@ -295,7 +311,15 @@ try {
   const occupied = panel.getByRole("alert").filter({ hasText: "另一个操作仍在进行，请稍候" });
   await occupied.waitFor();
   operationBusy = false;
+  // Successful reads while the lock is still held keep the button disabled.
+  const heldRead = nextRead();
   resumeRead();
+  await (await heldRead).finished();
+  await (await nextRead()).finished();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await occupied.count(), 1, "a read under the held lock keeps the refusal");
+  assert.equal(await release.isDisabled(), true, "the held lock keeps the button disabled");
+  blocker = "";
   await occupied.waitFor({ state: "hidden" });
   await feedback("本次回收已完成。");
   assert.equal(await release.isEnabled(), true);
@@ -317,6 +341,89 @@ try {
   await feedback("暂无可回收的内存。");
   assert.equal(await release.isEnabled(), true);
   assert.equal(acceptedIDs.length, 8, "no automatic resubmission after losing a reply");
+
+  // This page sees its own request in recovery and misses its result: the
+  // next sample already shows another window's completed request. That is
+  // not this page's result, with or without the POST reply.
+  for (const [lose, other] of [[false, "00000000000000f1"], [true, "00000000000000f2"]]) {
+    loseReply = lose;
+    await release.click();
+    await feedback("已请求回收，等待采样。");
+    loseReply = false;
+    sample = { mode: "manual", active: true, trigger: "manual", request: acceptedIDs.at(-1), result: "restoring", restore_pending: true, steps: 1 };
+    await feedback("已达到回收目标，正在恢复环境内存上限…");
+    assert.equal(await release.isDisabled(), true);
+    sample = { mode: "manual", active: false, trigger: "manual", request: other, result: "complete", steps: 1 };
+    await feedback("已有较新的回收请求，无法核实此前请求的结果。");
+    assert.equal(await panel.getByText("本次回收已完成。").count(), 0, "another window's result is not this page's");
+    await panel.locator("button:enabled").and(release).waitFor();
+  }
+
+  // Its own recovery outlasting the request lifetime is still tracked: no
+  // retry and no "cannot confirm" while the agent reports it in progress.
+  loseReply = true;
+  await release.click();
+  await feedback("已请求回收，等待采样。");
+  loseReply = false;
+  sample = { mode: "manual", active: true, trigger: "manual", request: acceptedIDs.at(-1), result: "restoring", restore_pending: true, steps: 1 };
+  await feedback("已达到回收目标，正在恢复环境内存上限…");
+  await visible(false);
+  await page.clock.fastForward(36000);
+  sample = { ...sample, active: false, result: "restore_timeout" };
+  await visible(true);
+  await feedback("恢复环境内存上限超时。");
+  assert.equal(await release.isDisabled(), true, "recovery is still pending");
+  assert.equal(await panel.getByText("暂时无法确认").count(), 0, "a tracked request does not expire");
+  sample = { ...sample, restore_pending: false };
+  await panel.locator("button:enabled").and(release).waitFor();
+  await feedback("恢复环境内存上限超时。");
+
+  // A 502 does not tell whether the handler accepted the request: no
+  // refusal and no immediate retry, until its ID or its lifetime decides.
+  gatewayError = true;
+  await release.click();
+  await feedback("已请求回收，等待采样。");
+  gatewayError = false;
+  assert.equal(await panel.getByRole("alert").count(), 0, "a gateway error is not a refusal");
+  await (await nextRead()).finished();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await release.isDisabled(), true, "a read without this request cannot allow a retry");
+  sample = { ...sample, request: acceptedIDs.at(-1), result: "complete", restore_pending: false };
+  await feedback("本次回收已完成。");
+  await panel.locator("button:enabled").and(release).waitFor();
+  gatewayError = true;
+  await release.click();
+  await feedback("已请求回收，等待采样。");
+  gatewayError = false;
+  await visible(false);
+  await page.clock.fastForward(36000);
+  await visible(true);
+  await feedback("暂时无法确认");
+  await panel.locator("button:enabled").and(release).waitFor();
+  assert.equal(acceptedIDs.length, 13, "each click was sent exactly once");
+
+  // With the reply lost, another window's recovery and its timeout come
+  // first. A mode save failing meanwhile outlives this page's own result.
+  loseReply = true;
+  await release.click();
+  await feedback("已请求回收，等待采样。");
+  loseReply = false;
+  sample = { mode: "manual", active: true, trigger: "manual", request: "00000000000000f3", result: "restoring", restore_pending: true, steps: 1 };
+  await feedback("已达到回收目标，正在恢复环境内存上限…");
+  sample = { ...sample, active: false, result: "restore_timeout" };
+  await feedback("恢复环境内存上限超时。");
+  assert.equal(await release.isDisabled(), true);
+  reject = true;
+  await chooseInline(mode, "smart");
+  const failedDuringRelease = panel.getByRole("alert").filter({ hasText: "保存内存回收模式失败。" });
+  await failedDuringRelease.waitFor();
+  reject = false;
+  sample = { mode: "manual", active: false, trigger: "manual", request: acceptedIDs.at(-1), result: "complete", steps: 1 };
+  await panel.locator("button:enabled").and(release).waitFor();
+  await (await nextRead()).finished();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await failedDuringRelease.count(), 1, "the release's result does not clear a save error");
+  assert.equal(await mode.innerText(), "手动");
 
   // A smart pass interrupted by the switch to manual still holds the release
   // until the guest confirms the full budget, and the page says why.
@@ -373,5 +480,5 @@ try {
   await open(true);
   assert.equal(await mode.count(), 0);
   assert.deepEqual(errors, []);
-  console.log("Memory reclaim: modes, stale polls, draft isolation, one-shot feedback, request order, refusal reasons, failures and unsupported runtimes passed.");
+  console.log("Memory reclaim: modes, stale polls, draft isolation, one-shot feedback, request order, refusal reasons, blockers, tracked recovery, replaced results, gateway errors, failures and unsupported runtimes passed.");
 } finally { await browser.close(); }

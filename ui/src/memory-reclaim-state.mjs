@@ -57,6 +57,13 @@ export function pendingRelease(reply, requestID, sentAt, now) {
   };
 }
 
+// Only the handler's own refusal (4xx) settles a release. Without a reply, or
+// with a 5xx from it or a gateway in front of it, the request may still have
+// been accepted: wait for its ID like a lost reply instead of offering a retry.
+export function releaseOutcomeUnknown(error) {
+  return !error?.status || error.status >= 500;
+}
+
 // Match the refusal against a subsequent resource read, never translated
 // text. A lock or reservation can disappear without a new guest sample.
 export function refusedRelease(recovery, observation, now) {
@@ -95,20 +102,29 @@ export function reclaimView({ data, running, busy, fresh, pending, conflict, unv
   const blocker = manual && data.memory_reclaim_blocker;
   // After POST the panel redraws with the cached read. Only a read started
   // after the click can answer or supersede this window's request.
-  const latest = ready && (!pending || data.readStartedAt > pending.sentAt) ? sample.request : undefined;
-  const observed = Boolean(pending && latest && latest === pending.id);
-  // Only a receipt tells us which request preceded ours. Without it a
-  // different ID might be older, so wait for an exact match or the deadline.
-  const superseded = Boolean(pending?.previous !== undefined && latest && !observed && latest !== pending.previous);
+  const after = !pending || data.readStartedAt > pending.sentAt;
+  // A failed target write still names the pass it belongs to.
+  const reported = current && after ? sample.request : undefined;
+  const observed = Boolean(pending && reported !== undefined && reported === pending.id);
+  // Once the agent showed this request in progress it is tracked to its own
+  // result: its lifetime no longer applies, and any other request in a later
+  // sample, even without a receipt, can only have replaced it.
+  const seen = Boolean(pending && (pending.seen || (observed && progressing)));
+  const finished = observed && !sample.active && !sample.restore_pending;
+  // Before it was seen, only a receipt tells us which request preceded ours.
+  // Without it a different ID might be older, so wait for an exact match or
+  // the deadline.
+  const superseded = Boolean(pending && current && after && !observed &&
+    (seen || (pending.previous !== undefined && reported && reported !== pending.previous)));
   // Polling pauses when hidden. Only a fresh read started after the agent's
   // 30s request lifetime plus one poll can justify a retry.
-  const expired = Boolean(pending && ready && !observed && !superseded && data.readStartedAt >= pending.deadline);
-  const replaced = manual && latest && (superseded || latest === unverified) ? latest : null;
+  const expired = Boolean(pending && ready && !observed && !seen && !superseded && data.readStartedAt >= pending.deadline);
+  const replaced = manual && reported && (superseded || reported === unverified) ? reported : null;
   const conflictResolved = Boolean(conflict && (!running || !manual ||
     ((ready || progressing) && refusalEnded(conflict, data, busy))));
   const canRelease = Boolean(manual && ready && sample.active === false && !sample.restore_pending && !busy && !blocker &&
     (!conflict || conflictResolved) &&
-    (!pending || expired || superseded));
+    (!pending || expired || superseded || finished));
   let feedback = "";
   if (manual && !running) feedback = tr("环境未运行");
   else if (data.memory_reclaim_restart_required) feedback = tr("请重启环境以应用内存回收模式。");
@@ -116,7 +132,7 @@ export function reclaimView({ data, running, busy, fresh, pending, conflict, unv
   // It does not acknowledge the click unless the IDs also match.
   else if (progressing) feedback = reclaimFeedback(sample, tr);
   else if (expired) feedback = pending.previous === undefined ? tr("暂时无法确认") : tr("回收未完成，请稍后重试。");
-  else if (pending && !observed && !superseded) feedback = tr("已请求回收，等待采样。");
+  else if (pending && !seen && !observed && !superseded) feedback = tr("已请求回收，等待采样。");
   else if (running && !ready) feedback = tr("等待采样");
   else if (blocker === "memory-reclaim-busy") feedback = tr("另一个操作仍在进行，请稍候");
   else if (blocker === "memory-reclaim-pending") feedback = tr("已有内存回收请求等待处理。");
@@ -124,8 +140,11 @@ export function reclaimView({ data, running, busy, fresh, pending, conflict, unv
   else if (ready && showsReclaimFeedback(mode, sample)) feedback = reclaimFeedback(sample, tr);
   return {
     mode, manual, ready, canRelease, feedback,
-    // The component clears its request once it is answered or replaced.
-    settled: Boolean(pending && (observed || superseded || !running || !manual)),
+    // The component clears its request once its own result is published or
+    // it was replaced; progress alone does not answer it.
+    settled: Boolean(pending && (finished || superseded || !running || !manual)),
+    // The component marks its request once the agent showed it in progress.
+    seen: Boolean(pending && !pending.seen && seen),
     // Kept while samples still show the replacing request; an unready read
     // neither confirms nor drops it.
     unverified: !manual || !running ? null : replaced ?? (ready ? null : unverified ?? null),

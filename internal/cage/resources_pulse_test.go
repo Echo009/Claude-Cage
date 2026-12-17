@@ -323,7 +323,7 @@ func TestStandardModeKeepsTheReleasedPolicy(t *testing.T) {
 }
 
 func TestPulseRequiresCompleteMeasurements(t *testing.T) {
-	for _, field := range []string{"memory_psi some avg10=0", "avg10=0", "balloon_inflate 0", "balloon_deflate 0", "page_size 4096"} {
+	for _, field := range []string{"memory_psi some avg10=0", "avg10=0", "balloon_inflate 0", "balloon_deflate 0", "page_size 4096", "SwapTotal: 0", "SwapFree: 0"} {
 		t.Run(field, func(t *testing.T) {
 			runReclaimManager(t, MemoryReclaimManual, func(t *testing.T, g *fakeVZ) {
 				g.advance(t, resourceSampleInterval)
@@ -343,6 +343,33 @@ func TestPulseRequiresCompleteMeasurements(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A reported zero is a guest without swap; an absent line is unknown use.
+// Both parse for the standard policy, only the former counts for reclaim.
+func TestReclaimProbeDistinguishesMissingSwapFromZero(t *testing.T) {
+	probe := func(swap ...string) []byte {
+		lines := append([]string{"MemTotal: 12582912", "MemAvailable: 9437184"}, swap...)
+		lines = append(lines, "oom_kill 0", "balloon_inflate 0", "balloon_deflate 0", "page_size 4096",
+			"memory_psi some avg10=0", "boot 00000000-1234-1234-1234-123456789012")
+		return []byte(strings.Join(lines, "\n") + "\n")
+	}
+	for name, c := range map[string]struct {
+		swap             []string
+		incomplete       bool
+		total, available uint64
+	}{
+		"zero":         {[]string{"SwapTotal: 0", "SwapFree: 0"}, false, 0, 0},
+		"in use":       {[]string{"SwapTotal: 1048576", "SwapFree: 524288"}, false, testGiB, 512 * testMiB},
+		"no SwapTotal": {[]string{"SwapFree: 0"}, true, 0, 0},
+		"no SwapFree":  {[]string{"SwapTotal: 0"}, true, 0, 0},
+		"neither":      {nil, true, 0, 0},
+	} {
+		s, err := parseResources(probe(c.swap...))
+		if err != nil || s.reclaimIncomplete != c.incomplete || s.SwapTotal != c.total || s.SwapFree != c.available {
+			t.Fatalf("%s: %+v incomplete=%v %v", name, s, s.reclaimIncomplete, err)
+		}
 	}
 }
 
@@ -713,6 +740,80 @@ func TestRejectedRestoreTimesOutAndKeepsRetrying(t *testing.T) {
 			t.Fatalf("late recovery lost timeout: %+v", got)
 		}
 		g.request(t)
+	})
+}
+
+// The VM accepted the first restore, the guest confirmed it after the
+// timeout and every retry is rejected: the late confirmation still ends the
+// wait and keeps the timeout. An incomplete sample cannot confirm it.
+func TestAcceptedRestoreConfirmedLateDespiteRejectedRetries(t *testing.T) {
+	logged := reclaimEvents(t)
+	runReclaimManager(t, MemoryReclaimManual, func(t *testing.T, g *fakeVZ) {
+		g.bootTotal = g.maximum
+		g.advance(t, resourceSampleInterval)
+		id := g.request(t)
+		g.onSet = func() { g.lag = g.target == g.maximum } // the guest ignores the restore at first
+		for i := 0; g.target != g.maximum || len(g.sets) < 2; i++ {
+			if i > 20 {
+				t.Fatal("restore not accepted", g.sets)
+			}
+			g.advance(t, resourceSampleInterval)
+		}
+		g.onSet, g.rejectRestore = nil, 1000
+		s := g.advance(t, pulseRestoreTimeout+resourceSampleInterval)
+		if got := s.Reclaim; got.Active || !got.RestorePending || got.Result != reclaimRestoreTimeout || got.Request != id {
+			t.Fatalf("restore timeout not reported: %+v", got)
+		}
+		sets := len(g.sets)
+		if s = g.advance(t, 2*resourceSampleInterval); s.Error == "" || len(g.sets) <= sets {
+			t.Fatalf("retries not rejected: %+v, targets %v", s, g.sets)
+		}
+		g.lag = false // the guest now reports the full budget and no balloon
+		g.editProbe = func(data string) string { return strings.Replace(data, "SwapFree: 0", "", 1) }
+		if got := g.advance(t, resourceSampleInterval).Reclaim; !got.RestorePending || got.Result != reclaimRestoreTimeout {
+			t.Fatalf("incomplete sample confirmed recovery: %+v", got)
+		}
+		g.editProbe = nil
+		got := g.advance(t, resourceSampleInterval).Reclaim
+		if got.Active || got.RestorePending || got.Result != reclaimRestoreTimeout || got.Request != id || got.EndedAt.IsZero() {
+			t.Fatalf("late confirmation ignored or timeout lost: %+v", got)
+		}
+		if n := logged("result=" + reclaimRestoreTimeout); n != 1 {
+			t.Fatalf("restore timeout logged %d times", n)
+		}
+		sets = len(g.sets)
+		g.advance(t, 2*resourceSampleInterval)
+		if len(g.sets) != sets {
+			t.Fatalf("confirmed recovery still retried: %v", g.sets)
+		}
+		next := g.request(t)
+		if got := g.advance(t, resourceSampleInterval).Reclaim; !got.Active || got.Request != next {
+			t.Fatalf("next request blocked: %+v", got)
+		}
+	})
+}
+
+// A full budget the VM never accepted cannot be confirmed, even by a sample
+// that reports no balloon.
+func TestNeverAcceptedRestoreIsNotConfirmed(t *testing.T) {
+	runReclaimManager(t, MemoryReclaimManual, func(t *testing.T, g *fakeVZ) {
+		g.advance(t, resourceSampleInterval)
+		g.request(t)
+		g.rejectRestore = 1000
+		for i := 0; g.rejectRestore == 1000; i++ {
+			if i > 20 {
+				t.Fatal("restore not attempted", g.sets)
+			}
+			g.advance(t, resourceSampleInterval)
+		}
+		g.lag, g.balloon = true, 0
+		got := g.advance(t, time.Minute).Reclaim
+		if !got.RestorePending || got.Result != reclaimRestoreTimeout || g.target == g.maximum {
+			t.Fatalf("unaccepted restore confirmed: %+v, targets %v", got, g.sets)
+		}
+		if _, err := RequestMemoryRelease(g.dir, time.Now()); !errors.Is(err, ErrMemoryReleasePending) {
+			t.Fatal("request before the budget was accepted:", err)
+		}
 	})
 }
 

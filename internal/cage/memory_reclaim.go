@@ -439,16 +439,28 @@ func (r *reclaimPulse) target(dir string, p *memoryPolicy, status ResourceStatus
 	} else if interrupted == reclaimProbeFailed && !r.last.RestorePending {
 		r.finish(now, interrupted)
 	}
+	// A successful set only submitted the target. Require a fresh, complete
+	// sample showing the original guest-visible capacity and balloon size.
+	recovered := r.last.RestorePending && interrupted != reclaimProbeFailed && status.Guest != nil &&
+		status.Guest.Total >= r.initialTotal && status.Guest.Balloon <= r.initialBalloon
 	if r.restore {
+		// Retries after a timeout may keep being rejected while the VM already
+		// holds the full budget it accepted earlier: the guest's late
+		// confirmation still ends the wait. A target the VM never accepted
+		// cannot be confirmed by any sample. finish keeps a timed-out result.
+		if recovered && p.target >= r.maximum {
+			r.restore = false
+			r.finish(now, reclaimComplete)
+			r.last.RestorePending = false
+			return r.maximum
+		}
 		if r.last.RestorePending && !now.Before(r.restoreBy) {
 			r.restoreTimedOut(now)
 		}
 		return r.maximum
 	}
 	if r.last.RestorePending {
-		// A successful set only submitted the target. Require a fresh sample
-		// showing the original guest-visible capacity and balloon size.
-		if interrupted != reclaimProbeFailed && status.Guest.Total >= r.initialTotal && status.Guest.Balloon <= r.initialBalloon {
+		if recovered {
 			r.finish(now, reclaimComplete)
 			r.last.RestorePending = false
 		} else if !now.Before(r.restoreBy) {

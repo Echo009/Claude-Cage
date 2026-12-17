@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "./api";
 import { InlineSelect } from "./inline-select";
-import { newReleaseID, observationIsFresh, pendingRelease, reclaimView, refusedRelease } from "./memory-reclaim-state.mjs";
+import { newReleaseID, observationIsFresh, pendingRelease, reclaimView, refusedRelease, releaseOutcomeUnknown } from "./memory-reclaim-state.mjs";
 import { SafetyMessage } from "./safety-message";
 import { useTranslation } from "./interface-language.mjs";
 import { useWindowVisibility } from "./window-visibility";
@@ -28,12 +28,16 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
   const [conflict, setConflict] = useState(null);
   const [unverified, setUnverified] = useState(null);
   const [sending, setSending] = useState(null);
-  const { mode, manual, ready, canRelease, feedback, settled, unverified: replaced, conflictResolved } =
+  const { mode, manual, ready, canRelease, feedback, settled, seen, unverified: replaced, conflictResolved } =
     reclaimView({ data, running, busy, fresh, pending, conflict, unverified }, tr);
   useEffect(() => {
     // A release can finish after a later, unrelated mode save failed.
     if (settled) setPending(null);
   }, [settled]);
+  useEffect(() => {
+    // Track a request the agent showed in progress until its own result.
+    if (seen) setPending(current => current && { ...current, seen: true });
+  }, [seen]);
   useEffect(() => setUnverified(replaced), [replaced]);
   useEffect(() => {
     // A later read can clear a refused release, never an unrelated save error.
@@ -61,8 +65,9 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
       if (body.release) setPending(pendingRelease(reply, body.request_id, sentAt, performance.now()));
       else onMode(reply.mode);
     } catch (e) {
-      if (body.release && !e.status) {
-        // Don't retry a possibly accepted request. Poll for this click's ID.
+      if (body.release && releaseOutcomeUnknown(e)) {
+        // A lost reply or a 5xx may follow an accepted request: don't offer
+        // a retry at once. Poll for this click's ID until its lifetime ends.
         setPending(pendingRelease(null, body.request_id, sentAt, performance.now()));
       } else {
         if (body.release && e.status === 409) setConflict(refusedRelease(e.recovery, observation, performance.now()));
@@ -74,6 +79,11 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
       onSaving(false);
     }
   };
+  // While conflict is set, error is that refusal's message: submit clears
+  // both before any request, and only a refused release sets them together.
+  // Hide it in the render that finds it outdated, not after the effect; a
+  // save error (conflict null) or a refusal still in force stays visible.
+  const shownError = conflict && conflictResolved ? "" : error;
   // Native disabled blurs the combobox before a keyboard selection is saved.
   const blockWhileSaving = event => {
     if (sending?.mode && event.key !== "Tab") event.stopPropagation();
@@ -94,8 +104,8 @@ function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode })
       {ready && " " + tr("切换模式会立即保存，无需重启。")}
     </p>
     {manual && <button type="button" className="text-button" disabled={!canRelease} onClick={() => submit({ release: true, request_id: newReleaseID() })}>{tr("一键释放内存")}</button>}
-    {error && <p role="alert" className="error-message"><SafetyMessage message={error} /></p>}
-    {!sending?.release && feedback && (!error || observation?.memory_reclaim?.restore_pending) &&
+    {shownError && <p role="alert" className="error-message"><SafetyMessage message={shownError} /></p>}
+    {!sending?.release && feedback && (!shownError || observation?.memory_reclaim?.restore_pending) &&
       <p role="status" className="field-help">{feedback}</p>}
   </div>;
 }
