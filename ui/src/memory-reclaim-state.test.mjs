@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { observationIsFresh, pendingRelease, reclaimFeedback, reclaimView, refusedRelease, releaseOutcomeUnknown, showsReclaimFeedback } from "./memory-reclaim-state.mjs";
+import { emptyReclaimMemory, invalidReservationMessage, observationIsFresh, pendingRelease, reclaimFeedback, reclaimMemory, reclaimView, refusedRelease, releaseOutcomeUnknown,
+  rememberReclaim, showsReclaimFeedback, subscribeReclaimMemory } from "./memory-reclaim-state.mjs";
 
 const tr = text => text;
 const restoringAfterStop = "本次回收已停止，正在恢复环境内存上限…";
@@ -316,6 +317,68 @@ test("an operation-busy refusal clears on a new idle read even when the sample h
   assert.deepEqual(panel.read("operation_still_busy", 3000), { canRelease: false, shown: refusal.error, error: refusal.error });
   assert.equal(panel.read("idle", 4000, undefined, undefined, true).error, refusal.error, "job still running");
   assert.deepEqual(panel.read("idle", 8000), { canRelease: true, shown: "本次回收已完成。", error: "" });
+});
+
+test("a refusal for a mode switched away and back clears on a later read in manual mode, never past a lock or queue", () => {
+  const before = step("mode_switched_elsewhere");
+  const back = step("mode_switched_back");
+  const refused = before.release;
+  assert.deepEqual([refused.status, refused.recovery], [409, "memory-reclaim-mode"]);
+  assert.deepEqual(back.resources, before.resources, "the next reads report the very same state");
+  assert.equal(back.release.status, 200, "the handler accepts a release again");
+  const panel = reclaimWindow();
+  assert.equal(panel.read("mode_switched_elsewhere", 0).canRelease, true);
+  // The reason is a code: the message may be translated.
+  const message = "Démarrez l’environnement et choisissez la libération manuelle de mémoire.";
+  panel.release({ ...refused, error: message }, 1000);
+  assert.equal(panel.read("mode_switched_elsewhere", 900).error, message, "a read started before the refusal");
+  assert.equal(panel.read("mode_switched_back", 2000, undefined, undefined, true).canRelease, false, "an operation still running");
+  for (const [now, observedAt] of [[4000, "2026-01-01T00:00:04Z"], [8000, "2026-01-01T00:00:08Z"]]) {
+    assert.deepEqual(panel.read("mode_switched_back", now, undefined, observedAt), { canRelease: true, shown: "本次回收已完成。", error: "" }, observedAt);
+  }
+  // A queued request still blocks the button after the refusal is outdated.
+  const conflict = refusedRelease(refused.recovery, before.resources.observation, 1000);
+  const queued = reclaimView({ data: { ...back.resources, memory_reclaim_blocker: "memory-reclaim-pending", readStartedAt: 2000 },
+    running: true, busy: false, fresh: true, pending: null, conflict, unverified: null }, tr);
+  assert.deepEqual([queued.conflictResolved, queued.canRelease, queued.feedback], [true, false, "已有内存回收请求等待处理。"]);
+});
+
+test("a reservation that is not a request file is explained, blocks release and clears once it is gone", () => {
+  const invalid = step("reservation_not_a_file");
+  assert.equal(invalid.resources.memory_reclaim_blocker, "memory-reclaim-invalid");
+  assert.deepEqual([invalid.release.status, invalid.release.recovery, invalid.release.error], [409, "memory-reclaim-invalid", invalidReservationMessage]);
+  assert.deepEqual(reclaimWindow().read("reservation_not_a_file", 0), { canRelease: false, shown: invalidReservationMessage, error: "" });
+  // A window that read the state before the directory appeared.
+  const panel = reclaimWindow();
+  assert.equal(panel.read("mode_switched_back", 0).canRelease, true);
+  panel.release(invalid.release, 1000);
+  assert.deepEqual(panel.read("reservation_not_a_file", 2000), { canRelease: false, shown: invalidReservationMessage, error: invalidReservationMessage });
+  assert.equal(step("reservation_restored").resources.memory_reclaim_blocker, "");
+  assert.deepEqual(panel.read("reservation_restored", 3000), { canRelease: true, shown: "本次回收已完成。", error: "" });
+  assert.equal(step("reservation_restored").release.status, 200);
+});
+
+test("a window keeps its release per connection and account while the settings page is closed", () => {
+  const scope = JSON.stringify(["connection-a", "account-a"]);
+  let renders = 0;
+  const stop = subscribeReclaimMemory(() => renders++);
+  try {
+    assert.equal(reclaimMemory(scope), emptyReclaimMemory);
+    // The POST answered after the page closed.
+    const pending = pendingRelease(null, "0123456789abcdef", 0, 0);
+    rememberReclaim(scope, { sending: { release: true, request_id: "0123456789abcdef" } });
+    rememberReclaim(scope, { pending });
+    rememberReclaim(scope, { sending: null });
+    assert.deepEqual(reclaimMemory(scope), { ...emptyReclaimMemory, pending });
+    rememberReclaim(scope, current => ({ pending: { ...current.pending, seen: true } }));
+    assert.equal(reclaimMemory(scope).pending.seen, true);
+    for (const other of [["connection-b", "account-a"], ["connection-a", "account-b"]]) {
+      assert.equal(reclaimMemory(JSON.stringify(other)), emptyReclaimMemory, String(other));
+    }
+    const before = renders;
+    rememberReclaim(scope, { error: "" });
+    assert.equal(renders, before, "an unchanged state does not render again");
+  } finally { stop(); }
 });
 
 test("only the running agent's sample can enable a release, as the handler decides", () => {

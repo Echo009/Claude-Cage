@@ -80,6 +80,7 @@ export const backendMessageKeys = [
   "请在环境运行时选择手动回收。",
   "请等待当前回收结束或新的内存采样。",
   "已有内存回收请求等待处理。",
+  "内存回收请求记录异常，暂时无法释放内存。异常解除后会自动恢复；若持续出现，请在设置中导出诊断包。",
   "无法提交内存回收请求。",
   // A running VM whose base share unmounted. Restart is not implied.
   "share.unmounted",

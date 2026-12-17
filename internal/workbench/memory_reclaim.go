@@ -74,6 +74,9 @@ func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goo
 		return
 	}
 	if !s.vmRunning() || cage.LoadMemoryReclaimMode(s.configPath) != cage.MemoryReclaimManual {
+		// Another window can switch the mode away and back between two
+		// samples: a later read showing manual mode outdates this refusal.
+		w.Header().Set("X-Cage-Recovery", reclaimModeRequired)
 		http.Error(w, "请在环境运行时选择手动回收。", http.StatusConflict)
 		return
 	}
@@ -107,6 +110,11 @@ func (s *Server) handleMemoryReclaim(w http.ResponseWriter, r *http.Request, goo
 		http.Error(w, "已有内存回收请求等待处理。", http.StatusConflict)
 		return
 	}
+	if errors.Is(err, cage.ErrMemoryReleaseInvalid) {
+		w.Header().Set("X-Cage-Recovery", reclaimRequestInvalid)
+		http.Error(w, reclaimRequestInvalidMessage, http.StatusConflict)
+		return
+	}
 	if err != nil {
 		http.Error(w, "无法提交内存回收请求。", http.StatusInternalServerError)
 		return
@@ -128,7 +136,13 @@ const (
 	reclaimOperationBusy  = "memory-reclaim-busy"
 	reclaimWaitSample     = "memory-reclaim-sample"
 	reclaimRequestPending = "memory-reclaim-pending"
+	reclaimModeRequired   = "memory-reclaim-mode"
+	// The reservation's name is taken by a directory, a link or an entry
+	// that cannot be inspected. It is reported, never removed or followed.
+	reclaimRequestInvalid = "memory-reclaim-invalid"
 )
+
+const reclaimRequestInvalidMessage = "内存回收请求记录异常，暂时无法释放内存。异常解除后会自动恢复；若持续出现，请在设置中导出诊断包。"
 
 // A successful resource read says nothing about the operation lock. Only
 // probe after a refused click so routine polling doesn't compete for s.op.
@@ -140,7 +154,11 @@ func (s *Server) reclaimBlocker(dir string) string {
 		s.reclaimLockContended.Store(false)
 		s.op.Unlock()
 	}
-	if cage.MemoryReleasePending(dir) {
+	pending, err := cage.MemoryReleasePending(dir)
+	switch {
+	case err != nil:
+		return reclaimRequestInvalid
+	case pending:
 		return reclaimRequestPending
 	}
 	return ""

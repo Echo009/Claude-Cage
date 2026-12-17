@@ -76,6 +76,10 @@ func readReclaimRecord(path string, record any) bool {
 		return false
 	}
 	defer f.Close()
+	// Never follow a link swapped in after the check above.
+	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
+		return false
+	}
 	data, err := io.ReadAll(io.LimitReader(f, 4097))
 	return err == nil && len(data) <= 4096 && json.Unmarshal(data, record) == nil
 }
@@ -106,11 +110,24 @@ type memoryReleaseRequest struct {
 // ErrMemoryReleasePending means the last request has not finished publishing.
 var ErrMemoryReleasePending = errors.New("memory release already pending")
 
+// ErrMemoryReleaseInvalid means the reservation's name is taken by something
+// that cannot be a request, such as a directory or a link, or cannot be
+// inspected. Neither side reads, follows or removes it: no release can be
+// reserved until it is gone, and then everything works again unchanged.
+var ErrMemoryReleaseInvalid = errors.New("memory release reservation is not a regular file")
+
 // MemoryReleasePending reports whether a release still holds its reservation.
 // Only the hostagent removes the file, including after publishing a result.
-func MemoryReleasePending(instanceDir string) bool {
-	_, err := os.Lstat(filepath.Join(instanceDir, memoryReleaseRequestFile))
-	return !errors.Is(err, os.ErrNotExist)
+// A regular file the hostagent cannot read expires like an old request.
+func MemoryReleasePending(instanceDir string) (bool, error) {
+	info, err := os.Lstat(filepath.Join(instanceDir, memoryReleaseRequestFile))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	case err != nil || !info.Mode().IsRegular():
+		return true, ErrMemoryReleaseInvalid
+	}
+	return true, nil
 }
 
 // RequestMemoryRelease asks the running hostagent for one manual reclaim pass.
@@ -132,6 +149,9 @@ func RequestMemoryReleaseWithID(instanceDir string, now time.Time, raw [8]byte) 
 	}
 	err = host.CreatePrivateFile(filepath.Join(instanceDir, memoryReleaseRequestFile), data)
 	if errors.Is(err, os.ErrExist) {
+		if _, invalid := MemoryReleasePending(instanceDir); invalid != nil {
+			return "", invalid
+		}
 		return "", ErrMemoryReleasePending
 	}
 	if err != nil {
@@ -177,7 +197,13 @@ func (r *reclaimPulse) published(dir string) {
 		return
 	}
 	if request.ID == r.last.Request {
-		if err := os.Remove(path); err != nil {
+		// Remove only the request file: never a directory or link that
+		// replaced it meanwhile.
+		if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
+			r.claimed = true
+			return
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return
 		}
 	}
@@ -269,7 +295,16 @@ type reclaimPulse struct {
 func (r *reclaimPulse) need(s ResourceSample) (use, floor uint64) {
 	hidden := r.maximum - min(r.maximum, s.Total+s.Balloon)
 	use = s.Total - s.Available + s.SwapTotal - s.SwapFree + hidden
-	return use, guestBudget(r.maximum, use)
+	return use, pulseFloor(r.maximum, use)
+}
+
+// pulseFloor is the standard policy's budget for this use, rounded up to
+// 256 MiB from the exact byte count: guestBudget, which the released policy
+// keeps unchanged, drops the bytes below a whole MiB before rounding.
+func pulseFloor(maximum, used uint64) uint64 {
+	const unit = uint64(256 << 20)
+	reserve := max(uint64(1<<30), used/4)
+	return min(maximum, max(uint64(2<<30), (used+reserve+unit+unit-1)/unit*unit))
 }
 
 // blocked names why a pass cannot start now, or returns "".
@@ -387,6 +422,28 @@ func (r *reclaimPulse) finish(now time.Time, result string) {
 		r.last.Trigger, result, r.last.Steps, r.last.RequestedBytes, r.last.AcknowledgedBytes, now.Sub(r.last.StartedAt).Milliseconds()))
 }
 
+// releaseHeld tracks giving back a target the standard policy lowered like
+// an interrupted pass: until the guest confirms the full budget no pass can
+// start, a missing confirmation reports restore_timeout once and the budget
+// keeps being reasserted. The standard policy's balloon is no baseline. Only
+// a balloon deflated below the level a new pass requires confirms recovery;
+// MemTotal need not return to its boot value, as the kernel may keep pages.
+func (r *reclaimPulse) releaseHeld(now time.Time, guest *ResourceSample) {
+	r.initialTotal, r.initialBalloon = 0, pulseDeflatedLimit-1
+	if guest != nil {
+		r.initialTotal = guest.Total
+	}
+	// A rejected restore is bounded by the same timeout as an unconfirmed one.
+	r.restoreBy = now.Add(pulseRestoreTimeout)
+	var request string
+	if r.claimed {
+		// published() still has to match the reservation it removes.
+		request = r.last.Request
+	}
+	r.last = MemoryReclaimStatus{Mode: r.last.Mode, RestorePending: true, Request: request, EndedAt: now, Result: reclaimModeChanged}
+	diagnostics.Log("info", "resources", "memory reclaim restore of the standard target result="+reclaimModeChanged)
+}
+
 // rejected handles a target the VM did not accept. A rejected step ends the
 // pass. A pass that reached its floor keeps restoring: the full budget is
 // retried and only the guest's confirmation or the timeout decides its result.
@@ -423,6 +480,9 @@ func (r *reclaimPulse) target(dir string, p *memoryPolicy, status ResourceStatus
 		if mode == MemoryReclaimSmart && p.target < r.maximum {
 			// A lower standard target must also be released on entry.
 			r.restore = true
+			if !r.last.RestorePending {
+				r.releaseHeld(now, status.Guest)
+			}
 		}
 		r.last.Mode = mode
 		r.modeSince = now

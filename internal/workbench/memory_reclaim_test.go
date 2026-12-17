@@ -211,6 +211,72 @@ func TestReclaimReleaseNamesPreviousRequestAndRefusalReason(t *testing.T) {
 	release(http.StatusConflict, reclaimWaitSample)
 	publish(time.Now(), cage.MemoryReclaimStatus{Trigger: "manual", Request: other, Result: "complete", Steps: 1})
 	release(http.StatusOK, "")
+	if err := os.Remove(filepath.Join(dir, "memory-release-request.json")); err != nil {
+		t.Fatal(err)
+	}
+	// Another window switches to standard and back between two samples. The
+	// refusal names its reason, so the same state in a later read clears it.
+	setMode := func(mode cage.MemoryReclaimMode) {
+		t.Helper()
+		if err := writePrivate(cage.MemoryReclaimPath(s.configPath), map[string]cage.MemoryReclaimMode{"mode": mode}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setMode(cage.MemoryReclaimStandard)
+	release(http.StatusConflict, reclaimModeRequired)
+	setMode(cage.MemoryReclaimManual)
+	release(http.StatusOK, "")
+}
+
+// A directory in place of the reservation is neither a queued request nor
+// removed: reads and clicks report it by its own reason until it is gone.
+func TestReclaimReservationThatIsNotAFile(t *testing.T) {
+	s, dir, write := reclaimInstance(t)
+	if err := writePrivate(cage.MemoryReclaimPath(s.configPath), map[string]cage.MemoryReclaimMode{"mode": cage.MemoryReclaimManual}); err != nil {
+		t.Fatal(err)
+	}
+	write("cage-running.json", map[string]int{"pid": os.Getpid()})
+	now := time.Now()
+	write("cage-resources.json", cage.ResourceStatus{Version: 1, PID: os.Getpid(), UpdatedAt: now, ObservedAt: now,
+		Guest: &cage.ResourceSample{}, Reclaim: &cage.MemoryReclaimStatus{Mode: cage.MemoryReclaimManual}})
+	blocker := func() string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.resourceStatusForHost(w, httptest.NewRequest(http.MethodGet, "/api/environment/resources", nil), "darwin")
+		var view struct {
+			Blocker *string `json:"memory_reclaim_blocker"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.Blocker == nil {
+			t.Fatalf("no blocker reported: %s", w.Body.String())
+		}
+		return *view.Blocker
+	}
+	path := filepath.Join(dir, "memory-release-request.json")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := blocker(); got != reclaimRequestInvalid {
+		t.Fatalf("directory reported as %q", got)
+	}
+	w := postReclaim(s, `{"release":true}`)
+	if w.Code != http.StatusConflict || w.Header().Get("X-Cage-Recovery") != reclaimRequestInvalid || strings.TrimSpace(w.Body.String()) != reclaimRequestInvalidMessage {
+		t.Fatalf("directory reservation: %d %q %s", w.Code, w.Header().Get("X-Cage-Recovery"), w.Body.String())
+	}
+	if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+		t.Fatal("the directory was removed or replaced", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := blocker(); got != "" {
+		t.Fatalf("blocker after the directory is gone: %q", got)
+	}
+	if w := postReclaim(s, `{"release":true}`); w.Code != http.StatusOK {
+		t.Fatalf("release after recovery: %d %s", w.Code, w.Body.String())
+	}
+	if got := blocker(); got != reclaimRequestPending {
+		t.Fatalf("a normal request reported as %q", got)
+	}
 }
 
 func TestReclaimCorrelatesLostResponseAndDistinguishesBusy(t *testing.T) {

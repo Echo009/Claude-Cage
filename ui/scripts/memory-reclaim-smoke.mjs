@@ -22,6 +22,13 @@ let refuseSample = false;
 let operationBusy = false;
 let loseReply = false;
 let gatewayError = false;
+// Another window switched the mode away just before the click.
+let modeElsewhere = false;
+// A directory or link holds the reservation's name.
+let invalidReservation = false;
+const invalidMessage = "内存回收请求记录异常，暂时无法释放内存。异常解除后会自动恢复；若持续出现，请在设置中导出诊断包。";
+// Delays an accepted release's reply.
+let holdReply;
 // memory_reclaim_blocker as the handler reports it: the refusal that set it
 // still applies to reads until the test releases the lock or reservation.
 let blocker = "";
@@ -63,7 +70,7 @@ const { browser, page, errors } = await createWorkbench({
       }
       return route.fulfill({ json });
     });
-    await page.route("**/api/environment/resources/reclaim", route => {
+    await page.route("**/api/environment/resources/reclaim", async route => {
       assert.equal(route.request().method(), "POST");
       const body = route.request().postDataJSON();
       actions.push(body);
@@ -73,6 +80,13 @@ const { browser, page, errors } = await createWorkbench({
         return route.fulfill({ json: { ok: true, mode: body.mode } });
       }
       assert.match(body.request_id, /^[0-9a-f]{16}$/);
+      if (modeElsewhere) {
+        return route.fulfill({ status: 409, headers: { "X-Cage-Recovery": "memory-reclaim-mode" }, contentType: "text/plain; charset=utf-8", body: "请在环境运行时选择手动回收。\n" });
+      }
+      if (invalidReservation) {
+        blocker = "memory-reclaim-invalid";
+        return route.fulfill({ status: 409, headers: { "X-Cage-Recovery": "memory-reclaim-invalid" }, contentType: "text/plain; charset=utf-8", body: invalidMessage + "\n" });
+      }
       if (operationBusy) {
         blocker = "memory-reclaim-busy";
         holdRead = new Promise(resolve => { resumeRead = resolve; });
@@ -103,6 +117,11 @@ const { browser, page, errors } = await createWorkbench({
       // A gateway in front of the handler failed after it accepted the request.
       if (gatewayError) return route.fulfill({ status: 502, contentType: "text/plain; charset=utf-8", body: "Bad Gateway\n" });
       if (immediateResult) sample = { mode: "manual", active: false, trigger: "manual", request, result: immediateResult };
+      if (holdReply) {
+        const pause = holdReply;
+        holdReply = null;
+        await pause;
+      }
       return route.fulfill({ json: { ok: true, request, previous } });
     });
   },
@@ -402,6 +421,88 @@ try {
   await panel.locator("button:enabled").and(release).waitFor();
   assert.equal(acceptedIDs.length, 13, "each click was sent exactly once");
 
+  // Another window switched to standard just before this click and back to
+  // manual before the next sample: later reads report the very same state,
+  // and only the refusal's code tells that its reason is gone.
+  modeElsewhere = true;
+  await release.click();
+  const modeRefusal = panel.getByRole("alert").filter({ hasText: "请在环境运行时选择手动回收。" });
+  await modeRefusal.waitFor();
+  modeElsewhere = false;
+  await modeRefusal.waitFor({ state: "hidden" });
+  await panel.locator("button:enabled").and(release).waitFor();
+
+  // Something other than a request file holds the reservation: explained,
+  // no release while it remains, and everything works again once it is gone.
+  invalidReservation = true;
+  await release.click();
+  const invalid = panel.getByRole("alert").filter({ hasText: invalidMessage });
+  await invalid.waitFor();
+  invalidReservation = false;
+  await (await nextRead()).finished();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await invalid.count(), 1, "the anomaly is still reported");
+  assert.equal(await release.isDisabled(), true, "no release while the anomaly remains");
+  blocker = "";
+  await invalid.waitFor({ state: "hidden" });
+  await panel.locator("button:enabled").and(release).waitFor();
+  assert.equal(acceptedIDs.length, 13, "refused clicks were not accepted");
+
+  // The settings page unmounts on every other section. This window's own
+  // request is still tracked when it comes back.
+  const section = name => page.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name, exact: true }).click();
+  const leave = async () => {
+    await section("外观");
+    await memory.waitFor({ state: "detached" });
+  };
+  // A 502 may follow an accepted request: no retry and no earlier result.
+  gatewayError = true;
+  await release.click();
+  await feedback("已请求回收，等待采样。");
+  gatewayError = false;
+  await leave();
+  await section("环境与恢复");
+  await feedback("已请求回收，等待采样。");
+  await (await nextRead()).finished();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await release.isDisabled(), true, "a page shown again keeps waiting for its own request");
+  assert.equal(await panel.getByText("本次回收已完成。").count(), 0, "the previous result is not this request's");
+  sample = { ...sample, request: acceptedIDs.at(-1), result: "complete" };
+  await feedback("本次回收已完成。");
+  await panel.locator("button:enabled").and(release).waitFor();
+  // Seen in recovery, then replaced by another window while away: that
+  // result is not this page's, even without the POST reply.
+  loseReply = true;
+  await release.click();
+  await feedback("已请求回收，等待采样。");
+  loseReply = false;
+  sample = { mode: "manual", active: true, trigger: "manual", request: acceptedIDs.at(-1), result: "restoring", restore_pending: true, steps: 1 };
+  await feedback("已达到回收目标，正在恢复环境内存上限…");
+  await leave();
+  sample = { mode: "manual", active: false, trigger: "manual", request: "00000000000000f4", result: "complete", steps: 1 };
+  await section("环境与恢复");
+  await feedback("已有较新的回收请求，无法核实此前请求的结果。");
+  assert.equal(await panel.getByText("本次回收已完成。").count(), 0, "another window's result is not this page's");
+  await panel.locator("button:enabled").and(release).waitFor();
+  // Left while the POST was in flight: its reply still belongs to this page.
+  let answer;
+  holdReply = new Promise(resolve => { answer = resolve; });
+  const posted = page.waitForResponse(response => response.url().endsWith("/api/environment/resources/reclaim"));
+  await release.click();
+  await leave();
+  answer();
+  await (await posted).finished();
+  await section("环境与恢复");
+  await feedback("已请求回收，等待采样。");
+  assert.equal(await release.isDisabled(), true, "a reply received while the page was closed is kept");
+  assert.equal(await panel.getByText("已有较新的回收请求，无法核实此前请求的结果。").count(), 0);
+  sample = { ...sample, request: acceptedIDs.at(-1), result: "nothing_to_release" };
+  await feedback("暂无可回收的内存。");
+  await panel.locator("button:enabled").and(release).waitFor();
+  assert.equal(acceptedIDs.length, 16, "each click was sent exactly once");
+  // Restore the unsaved allocation the page dropped on leaving.
+  await memory.fill("6");
+
   // With the reply lost, another window's recovery and its timeout come
   // first. A mode save failing meanwhile outlives this page's own result.
   loseReply = true;
@@ -480,5 +581,5 @@ try {
   await open(true);
   assert.equal(await mode.count(), 0);
   assert.deepEqual(errors, []);
-  console.log("Memory reclaim: modes, stale polls, draft isolation, one-shot feedback, request order, refusal reasons, blockers, tracked recovery, replaced results, gateway errors, failures and unsupported runtimes passed.");
+  console.log("Memory reclaim: modes, stale polls, draft isolation, one-shot feedback, request order, refusal reasons, mode switches elsewhere, invalid reservations, blockers, tracked recovery across page visits, replaced results, gateway errors, failures and unsupported runtimes passed.");
 } finally { await browser.close(); }

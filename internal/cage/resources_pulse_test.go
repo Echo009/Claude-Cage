@@ -486,6 +486,148 @@ func TestSwitchFromHeldStandardTargetRetriesRecovery(t *testing.T) {
 	})
 }
 
+// The standard policy's balloon is no baseline: smart mode tracks giving its
+// lower target back to the guest's confirmation like an interrupted pass.
+// Without one it times out once, keeps reasserting the budget and starts
+// nothing; a late confirmation keeps the timeout and allows a new pass.
+func TestSwitchFromHeldStandardTargetTracksRecovery(t *testing.T) {
+	runReclaimManager(t, MemoryReclaimStandard, func(t *testing.T, g *fakeVZ) {
+		g.warning, g.critical = true, true
+		held := g.advance(t, hostPressureReclaimDelay+2*resourceSampleInterval)
+		balloon := g.maximum - held.Target
+		if balloon != 3328*testMiB || held.Reclaim.RestorePending {
+			t.Fatalf("standard policy did not hold a lower target: %+v %+v", held, held.Reclaim)
+		}
+		before := len(g.sets)
+		g.mode, g.warning, g.critical = MemoryReclaimSmart, false, false
+		// The VM accepts the full budget, the guest does not confirm it yet.
+		g.onSet = func() { g.lag = g.target == g.maximum }
+		status := g.advance(t, time.Minute)
+		got := status.Reclaim
+		if status.Target != g.maximum || status.Guest.Balloon != balloon || got.Active || !got.RestorePending ||
+			got.Result != reclaimRestoreTimeout || got.EndedAt.IsZero() || len(g.sets) < before+3 {
+			t.Fatalf("held target not tracked to recovery: %+v %+v, targets %v", status, got, g.sets)
+		}
+		for _, target := range g.sets[before:] {
+			if target != g.maximum {
+				t.Fatalf("recovery lowered the target: %v", g.sets)
+			}
+		}
+		g.mode = MemoryReclaimManual
+		if got := g.advance(t, resourceSampleInterval).Reclaim; got.Active || !got.RestorePending || got.Result != reclaimRestoreTimeout {
+			t.Fatalf("mode change ended the pending recovery: %+v", got)
+		}
+		id := g.request(t)
+		if got := g.advance(t, resourceSampleInterval).Reclaim; got.Active || !got.RestorePending || got.Request == id {
+			t.Fatalf("a pass started before the guest confirmed the budget: %+v", got)
+		}
+		g.onSet, g.lag = nil, false
+		if got := g.advance(t, resourceSampleInterval).Reclaim; got.RestorePending || got.Active || got.Result != reclaimRestoreTimeout {
+			t.Fatalf("late recovery lost the timeout result: %+v", got)
+		}
+		if got := g.advance(t, resourceSampleInterval).Reclaim; !got.Active || got.Request != id {
+			t.Fatalf("request after the confirmed recovery: %+v", got)
+		}
+	})
+}
+
+// A balloon that never deflates below the level a new pass requires does
+// not confirm recovery, even when MemTotal stays short of its boot value.
+func TestHeldStandardTargetConfirmedByDeflatedBalloonOnly(t *testing.T) {
+	runReclaimManager(t, MemoryReclaimStandard, func(t *testing.T, g *fakeVZ) {
+		g.warning, g.critical = true, true
+		g.advance(t, hostPressureReclaimDelay+2*resourceSampleInterval)
+		g.mode, g.warning, g.critical = MemoryReclaimSmart, false, false
+		// The first restore is rejected, then accepted; the guest deflates
+		// only part of the balloon at first.
+		g.rejectRestore, g.lag = 1, true
+		g.advance(t, resourceSampleInterval)
+		if got := g.advance(t, resourceSampleInterval); got.Target != g.maximum || !got.Reclaim.RestorePending {
+			t.Fatalf("rejected restore not retried: %+v %+v", got, got.Reclaim)
+		}
+		g.balloon = pulseDeflatedLimit
+		if got := g.advance(t, resourceSampleInterval).Reclaim; !got.RestorePending {
+			t.Fatalf("a partly deflated balloon confirmed recovery: %+v", got)
+		}
+		// The kernel keeps some pages: MemTotal stays below its boot value.
+		g.balloon, g.bootTotal = 0, g.bootTotal-64*testMiB
+		if got := g.advance(t, resourceSampleInterval).Reclaim; got.RestorePending || got.Result != reclaimModeChanged {
+			t.Fatalf("deflated balloon did not confirm recovery: %+v", got)
+		}
+	})
+}
+
+// The pulse floor rounds the exact byte count up to 256 MiB, so a guest just
+// above 11.5 GiB of need has only 256 MiB to give and no pass starts. The
+// standard policy keeps its released arithmetic.
+func TestPulseFloorRoundsExactBytesUp(t *testing.T) {
+	if got := guestBudget(12*testGiB, 9*testGiB+4096); got != 11*testGiB+512*testMiB {
+		t.Fatalf("standard budget changed: %d MiB", got/testMiB)
+	}
+	for _, c := range []struct {
+		extra, floor uint64
+		start        bool
+	}{{0, 11*testGiB + 512*testMiB, true}, {4096, 11*testGiB + 768*testMiB, false}, {testMiB, 11*testGiB + 768*testMiB, false}} {
+		t.Run(fmt.Sprint(c.extra), func(t *testing.T) {
+			r := reclaimPulse{maximum: 12 * testGiB}
+			if use, floor := r.need(pulseGuest{12 * testGiB, 11 * testGiB, 8*testGiB + c.extra, 0}.sample()); use != 9*testGiB+c.extra || floor != c.floor {
+				t.Fatalf("use %d floor %d", use, floor)
+			}
+			runReclaimManager(t, MemoryReclaimManual, func(t *testing.T, g *fakeVZ) {
+				g.used = 8*testGiB + c.extra
+				g.advance(t, resourceSampleInterval)
+				id := g.request(t)
+				got := g.advance(t, resourceSampleInterval).Reclaim
+				if c.start {
+					if !got.Active || got.Request != id || len(g.sets) != 1 || g.sets[0] != c.floor {
+						t.Fatalf("pass with 512 MiB to return: %+v, targets %v", got, g.sets)
+					}
+				} else if got.Active || got.Result != reclaimNothing || len(g.sets) != 0 {
+					t.Fatalf("pass below the minimum gain: %+v, targets %v", got, g.sets)
+				}
+			})
+		})
+	}
+}
+
+// Something other than a request file in place of the reservation is never
+// read, followed or removed and starts nothing. Once it is gone, requests
+// work again. A corrupt regular file expires without running.
+func TestManualReleaseIgnoresInvalidReservation(t *testing.T) {
+	runReclaimManager(t, MemoryReclaimManual, func(t *testing.T, g *fakeVZ) {
+		g.advance(t, resourceSampleInterval)
+		path := filepath.Join(g.dir, memoryReleaseRequestFile)
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := RequestMemoryRelease(g.dir, time.Now()); !errors.Is(err, ErrMemoryReleaseInvalid) {
+			t.Fatal("request over a directory:", err)
+		}
+		if got := g.advance(t, 3*resourceSampleInterval).Reclaim; got.Active || got.Result != "" || len(g.sets) != 0 {
+			t.Fatalf("directory treated as a request: %+v, targets %v", got, g.sets)
+		}
+		if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+			t.Fatal("directory removed:", err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(`{"id":"0123456789abcdef","requested_at":`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := g.advance(t, resourceSampleInterval).Reclaim; got.Active || got.Result != reclaimExpired || len(g.sets) != 0 {
+			t.Fatalf("corrupt request: %+v, targets %v", got, g.sets)
+		}
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("corrupt request left behind:", err)
+		}
+		id := g.request(t)
+		if got := g.advance(t, resourceSampleInterval).Reclaim; !got.Active || got.Request != id {
+			t.Fatalf("request after the anomaly: %+v", got)
+		}
+	})
+}
+
 func TestManualReleaseRunsOncePerRequest(t *testing.T) {
 	runReclaimManager(t, MemoryReclaimManual, func(t *testing.T, g *fakeVZ) {
 		g.advance(t, resourceSampleInterval)

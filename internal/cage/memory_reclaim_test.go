@@ -125,6 +125,44 @@ func TestMemoryReleaseRequestReservedUntilPublicationAndExpires(t *testing.T) {
 	}
 }
 
+// A link in place of the reservation is never followed, even to a valid
+// request, and never removed; it refuses new requests with its own error.
+func TestMemoryReleaseReservationLinkNotFollowed(t *testing.T) {
+	dir, now := t.TempDir(), time.Now()
+	elsewhere := t.TempDir()
+	if _, err := RequestMemoryRelease(elsewhere, now); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, memoryReleaseRequestFile)
+	if err := os.Symlink(filepath.Join(elsewhere, memoryReleaseRequestFile), path); err != nil {
+		t.Skip("symbolic links unavailable:", err)
+	}
+	if pending, err := MemoryReleasePending(dir); !pending || !errors.Is(err, ErrMemoryReleaseInvalid) {
+		t.Fatal("link reported as", pending, err)
+	}
+	if _, err := RequestMemoryRelease(dir, now); !errors.Is(err, ErrMemoryReleaseInvalid) {
+		t.Fatal("request over a link:", err)
+	}
+	if _, ok, stale := readMemoryReleaseRequest(dir, now); ok || stale {
+		t.Fatal("link followed", ok, stale)
+	}
+	r := reclaimPulse{claimed: true, last: MemoryReclaimStatus{EndedAt: now}}
+	r.published(dir)
+	if _, err := os.Lstat(path); err != nil || !r.claimed {
+		t.Fatal("link removed or reservation released", err, r.claimed)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	r.published(dir)
+	if pending, err := MemoryReleasePending(dir); r.claimed || pending || err != nil {
+		t.Fatal("not recovered after the link was removed", r.claimed, pending, err)
+	}
+	if _, err := RequestMemoryRelease(dir, now); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMemoryReleaseConcurrentClicks(t *testing.T) {
 	dir, now := t.TempDir(), time.Now()
 	type response struct {

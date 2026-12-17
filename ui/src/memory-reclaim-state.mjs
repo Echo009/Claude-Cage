@@ -42,6 +42,31 @@ export function reclaimStateKey(observation) {
   return JSON.stringify([observation?.pid, sample?.mode, sample?.request, sample?.active, sample?.restore_pending, sample?.result]);
 }
 
+// What this window knows about its own release, refusal and save error. The
+// settings page unmounts on every other section, while a request, its reply
+// or its result may still arrive: keep it in module state, which lives as
+// long as this window and is never shared with another one. A scope names
+// the connection and account, so nothing carries over between environments.
+// Only the handler and agent decide whether a release can run.
+export const emptyReclaimMemory = Object.freeze({ pending: null, conflict: null, unverified: null, error: "", sending: null });
+const reclaimMemories = new Map();
+const reclaimListeners = new Set();
+
+export const reclaimMemory = scope => reclaimMemories.get(scope) ?? emptyReclaimMemory;
+
+export function rememberReclaim(scope, change) {
+  const previous = reclaimMemory(scope);
+  const next = { ...previous, ...(typeof change === "function" ? change(previous) : change) };
+  if (Object.keys(next).every(key => Object.is(next[key], previous[key]))) return;
+  reclaimMemories.set(scope, Object.freeze(next));
+  for (const listener of reclaimListeners) listener();
+}
+
+export function subscribeReclaimMemory(listener) {
+  reclaimListeners.add(listener);
+  return () => reclaimListeners.delete(listener);
+}
+
 // Use the same 8 random bytes as a server-assigned release ID. The window
 // needs its ID before sending, since a lost response can still mean success.
 export function newReleaseID() {
@@ -70,11 +95,22 @@ export function refusedRelease(recovery, observation, now) {
   return { recovery, at: now, key: reclaimStateKey(observation), sample: observation?.observed_at };
 }
 
+// The handler's text for a reservation that is not a request file.
+export const invalidReservationMessage = "内存回收请求记录异常，暂时无法释放内存。异常解除后会自动恢复；若持续出现，请在设置中导出诊断包。";
+
 function refusalEnded(conflict, data, busy) {
   if (!(data.readStartedAt > conflict.at)) return false;
   const { observation, memory_reclaim_blocker: blocker } = data;
   if (conflict.recovery === "memory-reclaim-busy") {
     return !busy && blocker !== "memory-reclaim-busy";
+  }
+  // The mode was not manual or the VM not running when the click arrived.
+  // Another window may have switched away and back before any new sample:
+  // a later read in manual mode with a running agent (required by the
+  // caller) answers it. A lock or queued request still blocks the button.
+  if (conflict.recovery === "memory-reclaim-mode") return true;
+  if (conflict.recovery === "memory-reclaim-invalid") {
+    return blocker !== undefined && blocker !== "memory-reclaim-invalid";
   }
   if (conflict.recovery === "memory-reclaim-pending" && blocker !== undefined) {
     const sample = observation.memory_reclaim;
@@ -135,6 +171,7 @@ export function reclaimView({ data, running, busy, fresh, pending, conflict, unv
   else if (pending && !seen && !observed && !superseded) feedback = tr("已请求回收，等待采样。");
   else if (running && !ready) feedback = tr("等待采样");
   else if (blocker === "memory-reclaim-busy") feedback = tr("另一个操作仍在进行，请稍候");
+  else if (blocker === "memory-reclaim-invalid") feedback = tr(invalidReservationMessage);
   else if (blocker === "memory-reclaim-pending") feedback = tr("已有内存回收请求等待处理。");
   else if (replaced) feedback = tr("已有较新的回收请求，无法核实此前请求的结果。");
   else if (ready && showsReclaimFeedback(mode, sample)) feedback = reclaimFeedback(sample, tr);

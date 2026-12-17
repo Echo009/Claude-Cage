@@ -527,6 +527,186 @@
         "request": "0000000000000005",
         "previous": "0000000000000004"
       }
+    },
+    {
+      "name": "mode_switched_elsewhere",
+      "resources": {
+        "memory_reclaim_blocker": "",
+        "memory_reclaim_mode": "manual",
+        "memory_reclaim_sample_current": true,
+        "observation": {
+          "cpu_percent": 0,
+          "cpus": 4,
+          "guest": {
+            "available_bytes": 8589934592,
+            "balloon_bytes": 0,
+            "boot_id": "00000000-1234-1234-1234-123456789012",
+            "memory_stall_percent": 0,
+            "oom_kills": 0,
+            "swap_free_bytes": 0,
+            "swap_total_bytes": 0,
+            "total_bytes": 12884901888
+          },
+          "host_pressure": false,
+          "maximum_bytes": 12884901888,
+          "memory_reclaim": {
+            "active": false,
+            "mode": "manual",
+            "request": "0000000000000005",
+            "result": "complete",
+            "steps": 1,
+            "trigger": "manual"
+          },
+          "observed_at": "2026-01-01T00:00:00Z",
+          "pid": 1000,
+          "pressure": false,
+          "target_bytes": 12884901888,
+          "updated_at": "2026-01-01T00:00:00Z",
+          "version": 1
+        },
+        "observation_age_ms": 0,
+        "running": true
+      },
+      "release": {
+        "status": 409,
+        "error": "请在环境运行时选择手动回收。",
+        "recovery": "memory-reclaim-mode"
+      }
+    },
+    {
+      "name": "mode_switched_back",
+      "resources": {
+        "memory_reclaim_blocker": "",
+        "memory_reclaim_mode": "manual",
+        "memory_reclaim_sample_current": true,
+        "observation": {
+          "cpu_percent": 0,
+          "cpus": 4,
+          "guest": {
+            "available_bytes": 8589934592,
+            "balloon_bytes": 0,
+            "boot_id": "00000000-1234-1234-1234-123456789012",
+            "memory_stall_percent": 0,
+            "oom_kills": 0,
+            "swap_free_bytes": 0,
+            "swap_total_bytes": 0,
+            "total_bytes": 12884901888
+          },
+          "host_pressure": false,
+          "maximum_bytes": 12884901888,
+          "memory_reclaim": {
+            "active": false,
+            "mode": "manual",
+            "request": "0000000000000005",
+            "result": "complete",
+            "steps": 1,
+            "trigger": "manual"
+          },
+          "observed_at": "2026-01-01T00:00:00Z",
+          "pid": 1000,
+          "pressure": false,
+          "target_bytes": 12884901888,
+          "updated_at": "2026-01-01T00:00:00Z",
+          "version": 1
+        },
+        "observation_age_ms": 0,
+        "running": true
+      },
+      "release": {
+        "status": 200,
+        "request": "0000000000000006",
+        "previous": "0000000000000005"
+      }
+    },
+    {
+      "name": "reservation_not_a_file",
+      "resources": {
+        "memory_reclaim_blocker": "memory-reclaim-invalid",
+        "memory_reclaim_mode": "manual",
+        "memory_reclaim_sample_current": true,
+        "observation": {
+          "cpu_percent": 0,
+          "cpus": 4,
+          "guest": {
+            "available_bytes": 8589934592,
+            "balloon_bytes": 0,
+            "boot_id": "00000000-1234-1234-1234-123456789012",
+            "memory_stall_percent": 0,
+            "oom_kills": 0,
+            "swap_free_bytes": 0,
+            "swap_total_bytes": 0,
+            "total_bytes": 12884901888
+          },
+          "host_pressure": false,
+          "maximum_bytes": 12884901888,
+          "memory_reclaim": {
+            "active": false,
+            "mode": "manual",
+            "request": "0000000000000006",
+            "result": "complete",
+            "steps": 1,
+            "trigger": "manual"
+          },
+          "observed_at": "2026-01-01T00:00:00Z",
+          "pid": 1000,
+          "pressure": false,
+          "target_bytes": 12884901888,
+          "updated_at": "2026-01-01T00:00:00Z",
+          "version": 1
+        },
+        "observation_age_ms": 0,
+        "running": true
+      },
+      "release": {
+        "status": 409,
+        "error": "内存回收请求记录异常，暂时无法释放内存。异常解除后会自动恢复；若持续出现，请在设置中导出诊断包。",
+        "recovery": "memory-reclaim-invalid"
+      }
+    },
+    {
+      "name": "reservation_restored",
+      "resources": {
+        "memory_reclaim_blocker": "",
+        "memory_reclaim_mode": "manual",
+        "memory_reclaim_sample_current": true,
+        "observation": {
+          "cpu_percent": 0,
+          "cpus": 4,
+          "guest": {
+            "available_bytes": 8589934592,
+            "balloon_bytes": 0,
+            "boot_id": "00000000-1234-1234-1234-123456789012",
+            "memory_stall_percent": 0,
+            "oom_kills": 0,
+            "swap_free_bytes": 0,
+            "swap_total_bytes": 0,
+            "total_bytes": 12884901888
+          },
+          "host_pressure": false,
+          "maximum_bytes": 12884901888,
+          "memory_reclaim": {
+            "active": false,
+            "mode": "manual",
+            "request": "0000000000000006",
+            "result": "complete",
+            "steps": 1,
+            "trigger": "manual"
+          },
+          "observed_at": "2026-01-01T00:00:00Z",
+          "pid": 1000,
+          "pressure": false,
+          "target_bytes": 12884901888,
+          "updated_at": "2026-01-01T00:00:00Z",
+          "version": 1
+        },
+        "observation_age_ms": 0,
+        "running": true
+      },
+      "release": {
+        "status": 200,
+        "request": "0000000000000007",
+        "previous": "0000000000000006"
+      }
     }
   ]
 }

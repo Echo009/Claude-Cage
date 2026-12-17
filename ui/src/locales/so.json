@@ -444,6 +444,7 @@
   "请在环境运行时选择手动回收。": "Bilow deegaanka oo dooro inaad gacanta ku bannayso xusuusta.",
   "请等待当前回收结束或新的内存采样。": "Sug inta bannaynta hadda socota dhammaanayso ama inta cabbir cusub la helayo.",
   "已有内存回收请求等待处理。": "Codsi bannaynta xusuusta ah ayaa hore u sugaya.",
+  "内存回收请求记录异常，暂时无法释放内存。异常解除后会自动恢复；若持续出现，请在设置中导出诊断包。": "Diiwaanka codsiga bannaynta xusuusta waa khaldan yahay, hadda xusuusta lama bannayn karo. Marka cilladda la xalliyo si toos ah ayuu u soo kabanayaa; haddii ay sii socoto, ka dhoofi xirmada baaritaanka gudaha dejinta.",
   "无法提交内存回收请求。": "Codsiga bannaynta xusuusta lama diri karin.",
   "已达到回收目标，正在恢复环境内存上限…": "Hadafkii waa la gaaray. Xadka xusuusta deegaanka ayaa la soo celinayaa…",
   "恢复环境内存上限超时。": "Waqtigii soo celinta xadka xusuusta deegaanka wuu dhammaaday.",

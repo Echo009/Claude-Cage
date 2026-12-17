@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { api } from "./api";
+import { useAccount } from "./account";
+import { getClientContext } from "./client-context.mjs";
 import { InlineSelect } from "./inline-select";
-import { newReleaseID, observationIsFresh, pendingRelease, reclaimView, refusedRelease, releaseOutcomeUnknown } from "./memory-reclaim-state.mjs";
+import { newReleaseID, observationIsFresh, pendingRelease, reclaimMemory, reclaimView, refusedRelease, releaseOutcomeUnknown, rememberReclaim, subscribeReclaimMemory } from "./memory-reclaim-state.mjs";
 import { SafetyMessage } from "./safety-message";
 import { useTranslation } from "./interface-language.mjs";
 import { useWindowVisibility } from "./window-visibility";
@@ -20,63 +22,61 @@ async function readResources() {
   return { ...await api("/environment/resources"), readStartedAt };
 }
 
-function MemoryReclaimSettings({ data, running, busy, fresh, onSaving, onMode }) {
+// The release state this window keeps for the connection and account shown,
+// across the settings page unmounting. See reclaimMemory.
+function useReclaimMemory() {
+  const binding = useAccount()?.account?.device_binding ?? "";
+  const scope = JSON.stringify([getClientContext().connection_id, binding]);
+  const memory = useSyncExternalStore(subscribeReclaimMemory, () => reclaimMemory(scope));
+  return [memory, useCallback(change => rememberReclaim(scope, change), [scope])];
+}
+
+function MemoryReclaimSettings({ data, running, busy, fresh, memory, remember, onMode }) {
   const tr = useTranslation();
   const observation = data.observation;
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState(null);
-  const [conflict, setConflict] = useState(null);
-  const [unverified, setUnverified] = useState(null);
-  const [sending, setSending] = useState(null);
+  const { error, pending, conflict, unverified, sending } = memory;
   const { mode, manual, ready, canRelease, feedback, settled, seen, unverified: replaced, conflictResolved } =
     reclaimView({ data, running, busy, fresh, pending, conflict, unverified }, tr);
   useEffect(() => {
     // A release can finish after a later, unrelated mode save failed.
-    if (settled) setPending(null);
-  }, [settled]);
+    if (settled) remember({ pending: null });
+  }, [settled, remember]);
   useEffect(() => {
     // Track a request the agent showed in progress until its own result.
-    if (seen) setPending(current => current && { ...current, seen: true });
-  }, [seen]);
-  useEffect(() => setUnverified(replaced), [replaced]);
+    if (seen) remember(current => current.pending ? { pending: { ...current.pending, seen: true } } : {});
+  }, [seen, remember]);
+  useEffect(() => remember({ unverified: replaced }), [replaced, remember]);
   useEffect(() => {
     // A later read can clear a refused release, never an unrelated save error.
-    if (conflictResolved) {
-      setConflict(null);
-      setError("");
-    }
-  }, [conflictResolved]);
+    if (conflictResolved) remember({ conflict: null, error: "" });
+  }, [conflictResolved, remember]);
   const submit = async (body) => {
     if (busy || body.mode === mode || (body.release && (!canRelease || !observationIsFresh(data)))) return;
-    setError("");
-    setConflict(null);
-    setSending(body);
+    // Bound to this scope: a reply arriving after the page closed, or after
+    // a switch to another connection or account, updates only this one.
+    remember({ error: "", conflict: null, sending: body, ...(body.release && { pending: null, unverified: null }) });
     const sentAt = performance.now();
-    if (body.release) {
-      setPending(null);
-      setUnverified(null);
-    }
-    onSaving(true);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error(tr("操作失败"))), 10000);
     try {
       const reply = await api("/environment/resources/reclaim", body, "POST", {}, { signal: controller.signal });
       if (!reply?.ok || (body.release ? !reply.request : reply.mode !== body.mode)) throw new Error(tr("操作失败"));
-      if (body.release) setPending(pendingRelease(reply, body.request_id, sentAt, performance.now()));
+      if (body.release) remember({ pending: pendingRelease(reply, body.request_id, sentAt, performance.now()) });
       else onMode(reply.mode);
     } catch (e) {
       if (body.release && releaseOutcomeUnknown(e)) {
         // A lost reply or a 5xx may follow an accepted request: don't offer
         // a retry at once. Poll for this click's ID until its lifetime ends.
-        setPending(pendingRelease(null, body.request_id, sentAt, performance.now()));
+        remember({ pending: pendingRelease(null, body.request_id, sentAt, performance.now()) });
       } else {
-        if (body.release && e.status === 409) setConflict(refusedRelease(e.recovery, observation, performance.now()));
-        setError(e.message);
+        remember({
+          ...(body.release && e.status === 409 && { conflict: refusedRelease(e.recovery, observation, performance.now()) }),
+          error: e.message,
+        });
       }
     } finally {
       clearTimeout(timer);
-      setSending(null);
-      onSaving(false);
+      remember({ sending: null });
     }
   };
   // While conflict is set, error is that refusal's message: submit clears
@@ -117,7 +117,10 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
   const [error, setError] = useState("");
   const [readError, setReadError] = useState("");
   const [starting, setStarting] = useState(false);
-  const [savingReclaim, setSavingReclaim] = useState(false);
+  // A reclaim save or release may still be in flight from before this page
+  // was last closed: it pauses polling and other changes until answered.
+  const [reclaim, rememberReclaimState] = useReclaimMemory();
+  const savingReclaim = Boolean(reclaim.sending);
   const [draft, setDraft] = useState(null);
   const [saved, setSaved] = useState(false);
   useEffect(() => {
@@ -265,6 +268,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
     {data?.running && <details className="resource-observation-note"><summary>{tr("资源统计说明")}</summary><p className="field-help">{tr("内存用量不含可回收缓存；这些数值反映环境内部状态，主机系统监视器还会统计虚拟化开销。")}</p></details>}
     {data?.memory_reclaim_mode && <MemoryReclaimSettings
       data={data} running={data.running && status.vm_running} busy={busy} fresh={currentSample}
-      onSaving={setSavingReclaim} onMode={mode => setData(current => ({ ...current, memory_reclaim_mode: mode }))} />}
+      memory={reclaim} remember={rememberReclaimState}
+      onMode={mode => setData(current => ({ ...current, memory_reclaim_mode: mode }))} />}
   </section>;
 }

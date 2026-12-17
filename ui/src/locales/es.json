@@ -445,6 +445,7 @@
   "请在环境运行时选择手动回收。": "Inicia el entorno y elige la liberación manual de memoria.",
   "请等待当前回收结束或新的内存采样。": "Espera a que termine la liberación actual o a la próxima medición de memoria.",
   "已有内存回收请求等待处理。": "Ya hay una solicitud de liberación de memoria pendiente.",
+  "内存回收请求记录异常，暂时无法释放内存。异常解除后会自动恢复；若持续出现，请在设置中导出诊断包。": "El registro de la solicitud de liberación de memoria es anómalo: por ahora no se puede liberar memoria. Se recuperará automáticamente cuando desaparezca la anomalía; si persiste, exporta el paquete de diagnóstico en Ajustes.",
   "无法提交内存回收请求。": "No se pudo enviar la solicitud de liberación de memoria.",
   "已达到回收目标，正在恢复环境内存上限…": "Objetivo alcanzado. Restaurando el límite de memoria del entorno…",
   "恢复环境内存上限超时。": "Se agotó el tiempo para restaurar el límite de memoria del entorno.",
