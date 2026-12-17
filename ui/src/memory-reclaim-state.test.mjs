@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { emptyReclaimMemory, invalidReservationMessage, observationIsFresh, pendingRelease, reclaimFeedback, reclaimMemory, reclaimView, refusedRelease, releaseOutcomeUnknown,
-  rememberReclaim, showsReclaimFeedback, subscribeReclaimMemory } from "./memory-reclaim-state.mjs";
+import { emptyReclaimMemory, invalidReservationMessage, observationIsFresh, reclaimFeedback, reclaimReducer, reclaimView,
+  refusedRelease, releaseOutcomeUnknown, showsReclaimFeedback } from "./memory-reclaim-state.mjs";
 
 const tr = text => text;
 const restoringAfterStop = "本次回收已停止，正在恢复环境内存上限…";
@@ -18,43 +18,36 @@ const step = name => {
   return found;
 };
 
-// One window's MemoryReclaimSettings: the state it keeps between reads and
-// the effects resources.jsx applies after each render.
+// Replay the real UI events against the same reducer as the settings panel.
 function reclaimWindow() {
-  let state = { pending: null, conflict: null, unverified: null, error: "" };
+  let state = emptyReclaimMemory;
   let last;
+  const send = event => { state = reclaimReducer(state, event); };
   return {
-    // The fixture normalizes sample times; observedAt tells samples apart.
     read(name, now, change = sample => sample, observedAt, busy = false) {
       const { resources } = step(name);
       const observation = { ...resources.observation, memory_reclaim: change(resources.observation.memory_reclaim) };
       if (observedAt) observation.observed_at = observation.updated_at = observedAt;
       const data = { ...resources, observation, readStartedAt: now };
-      const fresh = observationIsFresh(data, now);
-      for (;;) {
-        const view = reclaimView({ data, running: true, busy, fresh, ...state }, tr);
-        const next = { ...state, unverified: view.unverified };
-        if (view.settled) next.pending = null;
-        if (view.seen && next.pending) next.pending = { ...next.pending, seen: true };
-        if (view.conflictResolved) Object.assign(next, { conflict: null, error: "" });
-        last = { data, view };
-        if (JSON.stringify(next) === JSON.stringify(state)) break;
-        state = next;
-      }
-      return { canRelease: last.view.canRelease, shown: state.error || last.view.feedback, error: state.error };
+      const render = () => reclaimView({ data, running: true, busy, fresh: observationIsFresh(data, now), ...state }, tr);
+      const view = render();
+      send({ type: "poll", source: state, ...view });
+      last = { data, view: render() };
+      assert.equal(reclaimReducer(state, { type: "poll", source: state, ...last.view }), state, "the render must settle");
+      return { canRelease: last.view.canRelease, shown: last.view.alert || last.view.feedback, error: state.error };
     },
-    // The click on the release button, answered as the handler answered it.
     release(reply, sentAt, now = sentAt, requestID = reply.request) {
       assert.equal(last.view.canRelease, true, "the button was disabled");
-      state = { pending: null, conflict: null, unverified: null, error: "" };
-      if (reply.status === 200 || releaseOutcomeUnknown(reply)) {
-        state.pending = pendingRelease(reply.status ? reply : null, requestID, sentAt, now);
-      } else {
-        if (reply.status === 409) state.conflict = refusedRelease(reply.recovery, last.data.observation, now);
-        state.error = reply.error;
-      }
+      const body = { release: true, request_id: requestID };
+      send({ type: "submit", body });
+      const response = reply.status === 200 ? { reply } : { error: { ...reply, message: reply.error } };
+      send({ type: "reply", body, ...response, sentAt, now, observation: last.data.observation });
     },
-    failSave(message) { state.error = message; },
+    failSave(message) {
+      const body = { mode: "smart" };
+      send({ type: "submit", body });
+      send({ type: "reply", body, error: { status: 500, message } });
+    },
   };
 }
 
@@ -358,27 +351,50 @@ test("a reservation that is not a request file is explained, blocks release and 
   assert.equal(step("reservation_restored").release.status, 200);
 });
 
-test("a window keeps its release per connection and account while the settings page is closed", () => {
-  const scope = JSON.stringify(["connection-a", "account-a"]);
-  let renders = 0;
-  const stop = subscribeReclaimMemory(() => renders++);
-  try {
-    assert.equal(reclaimMemory(scope), emptyReclaimMemory);
-    // The POST answered after the page closed.
-    const pending = pendingRelease(null, "0123456789abcdef", 0, 0);
-    rememberReclaim(scope, { sending: { release: true, request_id: "0123456789abcdef" } });
-    rememberReclaim(scope, { pending });
-    rememberReclaim(scope, { sending: null });
-    assert.deepEqual(reclaimMemory(scope), { ...emptyReclaimMemory, pending });
-    rememberReclaim(scope, current => ({ pending: { ...current.pending, seen: true } }));
-    assert.equal(reclaimMemory(scope).pending.seen, true);
-    for (const other of [["connection-b", "account-a"], ["connection-a", "account-b"]]) {
-      assert.equal(reclaimMemory(JSON.stringify(other)), emptyReclaimMemory, String(other));
+test("window state stays local, rejects stale events and returns to the empty state after completion", () => {
+  const reply = step("idle").release;
+  const body = { release: true, request_id: reply.request };
+  const sent = reclaimReducer(emptyReclaimMemory, { type: "submit", body });
+  const response = { type: "reply", body, reply, sentAt: 0, now: 1 };
+  assert.equal(reclaimReducer(emptyReclaimMemory, response), emptyReclaimMemory, "a new owner ignores late replies");
+  const waiting = reclaimReducer(sent, response);
+  assert.equal(waiting.pending.id, reply.request);
+  const observed = reclaimReducer(waiting, { type: "poll", source: waiting, seen: true, unverified: null });
+  assert.equal(observed.pending.seen, true);
+  assert.equal(reclaimReducer(observed, { type: "poll", source: waiting, settled: true }), observed);
+  assert.equal(reclaimReducer(observed, { type: "poll", source: observed, settled: true, unverified: null }), emptyReclaimMemory);
+});
+
+test("reservation failures are visible independently of the request outcome and of a pending recovery", () => {
+  for (const status of [undefined, 500, 502, 503, 504]) {
+    const panel = reclaimWindow();
+    panel.read("idle", 0);
+    panel.release({ status, error: "gateway" }, 100, 200, step("idle").release.request);
+    for (const at of [500, 35199, 35200, 60000]) {
+      const view = panel.read("reservation_not_a_file", at);
+      assert.equal(view.canRelease, false);
+      assert.equal(view.shown, invalidReservationMessage);
     }
-    const before = renders;
-    rememberReclaim(scope, { error: "" });
-    assert.equal(renders, before, "an unchanged state does not render again");
-  } finally { stop(); }
+    assert.equal(panel.read("reservation_restored", 65000).canRelease, true);
+    assert.equal(panel.read("complete", 66000).shown, "本次回收已完成。");
+  }
+  const data = { ...step("restoring").resources, memory_reclaim_blocker: "memory-reclaim-invalid" };
+  const view = reclaimView({ data, running: true, busy: false, fresh: true }, tr);
+  assert.equal(view.alert, invalidReservationMessage);
+  assert.equal(view.feedback, "已达到回收目标，正在恢复环境内存上限…");
+  assert.equal(view.canRelease, false);
+});
+
+test("every server blocker wins over stale timeout advice, without settling someone else's request", () => {
+  for (const [blocker, message] of [["memory-reclaim-pending", "已有内存回收请求等待处理。"],
+    ["memory-reclaim-busy", "另一个操作仍在进行，请稍候"], ["memory-reclaim-invalid", invalidReservationMessage]]) {
+    const pending = { id: "missing", previous: "0000000000000001", sentAt: 0, deadline: 35000 };
+    const data = { ...step("idle").resources, memory_reclaim_blocker: blocker, readStartedAt: 36000 };
+    const view = reclaimView({ data, running: true, busy: false, fresh: true, pending }, tr);
+    assert.equal(view.canRelease, false);
+    assert.equal(view.alert || view.feedback, message);
+    assert.equal(view.settled, false);
+  }
 });
 
 test("only the running agent's sample can enable a release, as the handler decides", () => {

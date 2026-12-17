@@ -81,6 +81,7 @@ const { browser, page, errors } = await createWorkbench({
       }
       assert.match(body.request_id, /^[0-9a-f]{16}$/);
       if (modeElsewhere) {
+        holdRead = new Promise(resolve => { resumeRead = resolve; });
         return route.fulfill({ status: 409, headers: { "X-Cage-Recovery": "memory-reclaim-mode" }, contentType: "text/plain; charset=utf-8", body: "请在环境运行时选择手动回收。\n" });
       }
       if (invalidReservation) {
@@ -416,7 +417,14 @@ try {
   gatewayError = false;
   await visible(false);
   await page.clock.fastForward(36000);
+  // The outcome of the old click is uncertain, but the reason a new
+  // release is currently blocked is known.
+  blocker = "memory-reclaim-invalid";
   await visible(true);
+  await panel.getByRole("alert").filter({ hasText: invalidMessage }).waitFor();
+  assert.equal(await release.isDisabled(), true);
+  assert.equal(await panel.getByText("暂时无法确认").count(), 0);
+  blocker = "";
   await feedback("暂时无法确认");
   await panel.locator("button:enabled").and(release).waitFor();
   assert.equal(acceptedIDs.length, 13, "each click was sent exactly once");
@@ -429,6 +437,7 @@ try {
   const modeRefusal = panel.getByRole("alert").filter({ hasText: "请在环境运行时选择手动回收。" });
   await modeRefusal.waitFor();
   modeElsewhere = false;
+  resumeRead();
   await modeRefusal.waitFor({ state: "hidden" });
   await panel.locator("button:enabled").and(release).waitFor();
 
@@ -462,6 +471,11 @@ try {
   gatewayError = false;
   await leave();
   await section("环境与恢复");
+  await feedback("已请求回收，等待采样。");
+  // Closing the entire dialog must keep the same window's request, too.
+  await page.keyboard.press("Escape");
+  await panel.waitFor({ state: "detached" });
+  await open();
   await feedback("已请求回收，等待采样。");
   await (await nextRead()).finished();
   await page.evaluate(() => new Promise(requestAnimationFrame));

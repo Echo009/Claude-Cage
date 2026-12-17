@@ -42,29 +42,40 @@ export function reclaimStateKey(observation) {
   return JSON.stringify([observation?.pid, sample?.mode, sample?.request, sample?.active, sample?.restore_pending, sample?.result]);
 }
 
-// What this window knows about its own release, refusal and save error. The
-// settings page unmounts on every other section, while a request, its reply
-// or its result may still arrive: keep it in module state, which lives as
-// long as this window and is never shared with another one. A scope names
-// the connection and account, so nothing carries over between environments.
-// Only the handler and agent decide whether a release can run.
+// Owned by one window's connection and account. Closing a settings page
+// keeps this state, replacing the owner drops it, including late replies.
 export const emptyReclaimMemory = Object.freeze({ pending: null, conflict: null, unverified: null, error: "", sending: null });
-const reclaimMemories = new Map();
-const reclaimListeners = new Set();
 
-export const reclaimMemory = scope => reclaimMemories.get(scope) ?? emptyReclaimMemory;
-
-export function rememberReclaim(scope, change) {
-  const previous = reclaimMemory(scope);
-  const next = { ...previous, ...(typeof change === "function" ? change(previous) : change) };
-  if (Object.keys(next).every(key => Object.is(next[key], previous[key]))) return;
-  reclaimMemories.set(scope, Object.freeze(next));
-  for (const listener of reclaimListeners) listener();
-}
-
-export function subscribeReclaimMemory(listener) {
-  reclaimListeners.add(listener);
-  return () => reclaimListeners.delete(listener);
+export function reclaimReducer(state, event) {
+  switch (event.type) {
+    case "submit":
+      return { ...(event.body.release ? emptyReclaimMemory : state), error: "", conflict: null, sending: event.body };
+    case "reply": {
+      const { body, reply, error, sentAt, now, observation } = event;
+      if (state.sending !== body) return state;
+      if (body.release && (!error || releaseOutcomeUnknown(error))) {
+        // An ambiguous reply must not cause a second POST.
+        return { ...emptyReclaimMemory, pending: pendingRelease(reply, body.request_id, sentAt, now) };
+      }
+      const conflict = body.release && error?.status === 409 ? refusedRelease(error.recovery, observation, now) : null;
+      return { ...state, sending: null, error: error?.message ?? "", conflict };
+    }
+    case "poll": {
+      // A render based on an older snapshot must not settle a later click.
+      if (state !== event.source) return state;
+      const { settled, seen, unverified, conflictResolved } = event;
+      if (!settled && !seen && unverified === state.unverified && !conflictResolved) return state;
+      let pending = state.pending;
+      if (settled) pending = null;
+      else if (seen && pending) pending = { ...pending, seen: true };
+      const error = conflictResolved ? "" : state.error;
+      const conflict = conflictResolved ? null : state.conflict;
+      if (!pending && !unverified && !conflict && !error && !state.sending) return emptyReclaimMemory;
+      return { ...state, pending, unverified, conflict, error };
+    }
+    default:
+      throw new Error("Unknown reclaim event");
+  }
 }
 
 // Use the same 8 random bytes as a server-assigned release ID. The window
@@ -123,7 +134,7 @@ function refusalEnded(conflict, data, busy) {
 // Everything the panel derives from one read of the resources endpoint.
 // pending tracks this window's release, conflict a refusal with 409, and
 // unverified a later request that replaced this window's own result.
-export function reclaimView({ data, running, busy, fresh, pending, conflict, unverified }, tr) {
+export function reclaimView({ data, running, busy, fresh, pending, conflict, unverified, error = "" }, tr) {
   const mode = data.memory_reclaim_mode;
   const manual = mode === "manual";
   const observation = data.observation;
@@ -135,7 +146,7 @@ export function reclaimView({ data, running, busy, fresh, pending, conflict, unv
   // A failed target write can still report an ongoing recovery and timeout.
   const ready = current && !observation.error;
   const progressing = current && (sample.active || sample.restore_pending);
-  const blocker = manual && data.memory_reclaim_blocker;
+  const blocker = running && manual && data.memory_reclaim_blocker;
   // After POST the panel redraws with the cached read. Only a read started
   // after the click can answer or supersede this window's request.
   const after = !pending || data.readStartedAt > pending.sentAt;
@@ -161,22 +172,24 @@ export function reclaimView({ data, running, busy, fresh, pending, conflict, unv
   const canRelease = Boolean(manual && ready && sample.active === false && !sample.restore_pending && !busy && !blocker &&
     (!conflict || conflictResolved) &&
     (!pending || expired || superseded || finished));
+  // Keep admission errors separate from progress. The current reservation
+  // can explain a disabled button even if the earlier POST was inconclusive.
+  const alert = blocker === "memory-reclaim-invalid" ? tr(invalidReservationMessage) : conflictResolved ? "" : error;
   let feedback = "";
   if (manual && !running) feedback = tr("环境未运行");
   else if (data.memory_reclaim_restart_required) feedback = tr("请重启环境以应用内存回收模式。");
   // Agent progress takes precedence over this window's unconfirmed click.
   // It does not acknowledge the click unless the IDs also match.
   else if (progressing) feedback = reclaimFeedback(sample, tr);
+  else if (ready && blocker === "memory-reclaim-busy") feedback = tr("另一个操作仍在进行，请稍候");
+  else if (ready && blocker === "memory-reclaim-pending" && (!pending || expired || finished || superseded)) feedback = tr("已有内存回收请求等待处理。");
   else if (expired) feedback = pending.previous === undefined ? tr("暂时无法确认") : tr("回收未完成，请稍后重试。");
   else if (pending && !seen && !observed && !superseded) feedback = tr("已请求回收，等待采样。");
   else if (running && !ready) feedback = tr("等待采样");
-  else if (blocker === "memory-reclaim-busy") feedback = tr("另一个操作仍在进行，请稍候");
-  else if (blocker === "memory-reclaim-invalid") feedback = tr(invalidReservationMessage);
-  else if (blocker === "memory-reclaim-pending") feedback = tr("已有内存回收请求等待处理。");
   else if (replaced) feedback = tr("已有较新的回收请求，无法核实此前请求的结果。");
   else if (ready && showsReclaimFeedback(mode, sample)) feedback = reclaimFeedback(sample, tr);
   return {
-    mode, manual, ready, canRelease, feedback,
+    mode, manual, ready, canRelease, alert, feedback: alert && !progressing ? "" : feedback,
     // The component clears its request once its own result is published or
     // it was replaced; progress alone does not answer it.
     settled: Boolean(pending && (finished || superseded || !running || !manual)),

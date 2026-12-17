@@ -9,7 +9,7 @@ import { InlineSelect } from "./inline-select";
 import { LanguageSettings } from "./language-settings";
 import { clientKeyboard, getClientContext, isRemoteClient, saveClientKeyboard } from "./client-context.mjs";
 import { shortcut, usesControl } from "./platform.mjs";
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   Bell,
   ChevronDown,
@@ -42,6 +42,7 @@ import { EnvironmentStorage } from "./environment-storage";
 import { EnvironmentCache } from "./environment-cache";
 import { EnvironmentDeviceReset } from "./environment-device-reset";
 import { ResourceSettings } from "./resources";
+import { emptyReclaimMemory, reclaimReducer } from "./memory-reclaim-state.mjs";
 import { DiagnosticSettings } from "./diagnostics.jsx";
 import { AccountSettings } from "./account";
 import { AboutSettings } from "./about-settings";
@@ -108,7 +109,16 @@ const sectionGroups = [
     ["about", "关于", Info],
   ],
 ];
-export function SettingsPanel({
+// The outer component is keyed by connection and account in App. Only the
+// release state lives beyond the dialog, never drafts or polling effects.
+export function SettingsPanel({ open, ...props }) {
+  const [reclaim, dispatchReclaim] = useReducer(reclaimReducer, emptyReclaimMemory);
+  return open ? <SettingsDialog {...props} reclaim={reclaim} dispatchReclaim={dispatchReclaim} /> : null;
+}
+
+function SettingsDialog({
+  reclaim,
+  dispatchReclaim,
   current,
   status,
   workspace = "",
@@ -888,7 +898,8 @@ export function SettingsPanel({
                     onOpenProxy={() => setSection("network")}
                   />
                 )}
-                {!status.storage_recovery?.required && <ResourceSettings status={status} onConfirm={onConfirm} onDirtyChange={setResourceDirty} />}
+                {!status.storage_recovery?.required && <ResourceSettings status={status} onConfirm={onConfirm}
+                  onDirtyChange={setResourceDirty} reclaim={reclaim} dispatchReclaim={dispatchReclaim} />}
                 <DiagnosticSettings />
                 {status.can_restore && (
                   <button

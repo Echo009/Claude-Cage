@@ -278,6 +278,7 @@ type reclaimPulse struct {
 	maximum                      uint64
 	claimed                      bool // the manual request still owns the exclusive file
 	modeSince                    time.Time
+	standardHeld                 bool // standard reduction not yet confirmed deflated by the guest
 	restore                      bool // the driver still needs a full-budget target
 	restoreBy                    time.Time
 	initialTotal, initialBalloon uint64
@@ -394,6 +395,10 @@ func (r *reclaimPulse) accepted(now time.Time, previous, target uint64) {
 		r.stepSince = now
 		r.last.Steps++
 		r.last.RequestedBytes = max(r.last.RequestedBytes, r.maximum-target)
+	} else if target < previous {
+		// Remember the reduction across the driver's later acceptance of
+		// the full target. This bookkeeping never changes standard policy.
+		r.standardHeld = true
 	}
 	if target >= r.maximum {
 		r.restore = false
@@ -428,13 +433,17 @@ func (r *reclaimPulse) finish(now time.Time, result string) {
 // keeps being reasserted. The standard policy's balloon is no baseline. Only
 // a balloon deflated below the level a new pass requires confirms recovery;
 // MemTotal need not return to its boot value, as the kernel may keep pages.
-func (r *reclaimPulse) releaseHeld(now time.Time, guest *ResourceSample) {
+func (r *reclaimPulse) releaseHeld(now time.Time, guest *ResourceSample, fullTarget bool) {
+	r.standardHeld = false
 	r.initialTotal, r.initialBalloon = 0, pulseDeflatedLimit-1
 	if guest != nil {
 		r.initialTotal = guest.Total
 	}
-	// A rejected restore is bounded by the same timeout as an unconfirmed one.
-	r.restoreBy = now.Add(pulseRestoreTimeout)
+	// If already submitted, keep the original confirmation deadline.
+	r.restore = !fullTarget
+	if r.restore {
+		r.restoreBy = now.Add(pulseRestoreTimeout)
+	}
 	var request string
 	if r.claimed {
 		// published() still has to match the reservation it removes.
@@ -475,14 +484,16 @@ func (r *reclaimPulse) restoreTimedOut(now time.Time) {
 // active pass's acknowledgement and result.
 func (r *reclaimPulse) target(dir string, p *memoryPolicy, status ResourceStatus, mode MemoryReclaimMode, interrupted string) uint64 {
 	now := status.UpdatedAt
+	fullTarget := p.target == r.maximum
+	guest := status.Guest
+	observed := interrupted != reclaimProbeFailed && guest != nil && !guest.reclaimIncomplete
+	if interrupted == reclaimRestarted || (fullTarget && observed && guest.Balloon < pulseDeflatedLimit) {
+		r.standardHeld = false
+	}
 	if r.last.Mode != mode {
 		r.finish(now, reclaimModeChanged)
-		if mode == MemoryReclaimSmart && p.target < r.maximum {
-			// A lower standard target must also be released on entry.
-			r.restore = true
-			if !r.last.RestorePending {
-				r.releaseHeld(now, status.Guest)
-			}
+		if mode == MemoryReclaimSmart && !r.last.RestorePending && (!fullTarget || r.standardHeld) {
+			r.releaseHeld(now, guest, fullTarget)
 		}
 		r.last.Mode = mode
 		r.modeSince = now
@@ -499,33 +510,22 @@ func (r *reclaimPulse) target(dir string, p *memoryPolicy, status ResourceStatus
 	} else if interrupted == reclaimProbeFailed && !r.last.RestorePending {
 		r.finish(now, interrupted)
 	}
-	// A successful set only submitted the target. Require a fresh, complete
-	// sample showing the original guest-visible capacity and balloon size.
-	recovered := r.last.RestorePending && interrupted != reclaimProbeFailed && status.Guest != nil &&
-		status.Guest.Total >= r.initialTotal && status.Guest.Balloon <= r.initialBalloon
-	if r.restore {
-		// Retries after a timeout may keep being rejected while the VM already
-		// holds the full budget it accepted earlier: the guest's late
-		// confirmation still ends the wait. A target the VM never accepted
-		// cannot be confirmed by any sample. finish keeps a timed-out result.
-		if recovered && p.target >= r.maximum {
-			r.restore = false
-			r.finish(now, reclaimComplete)
-			r.last.RestorePending = false
-			return r.maximum
-		}
-		if r.last.RestorePending && !now.Before(r.restoreBy) {
-			r.restoreTimedOut(now)
-		}
-		return r.maximum
-	}
+	// Switching modes, stopping a pulse and retrying a rejected write all
+	// use the same completion rule. A late guest confirmation wins even
+	// during retries, but only after the driver accepted the full budget.
 	if r.last.RestorePending {
-		if recovered {
+		if fullTarget && observed && guest.Total >= r.initialTotal && guest.Balloon <= r.initialBalloon {
+			r.restore = false
 			r.finish(now, reclaimComplete)
 			r.last.RestorePending = false
 		} else if !now.Before(r.restoreBy) {
 			r.restoreTimedOut(now)
 		}
+		return r.maximum
+	}
+	if r.restore {
+		// A guest restart invalidated the old baseline, but the driver
+		// can still need the command that restores its full target.
 		return r.maximum
 	}
 	pressure := status.Pressure || interrupted == reclaimGuestPressure

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
@@ -531,6 +532,70 @@ func TestSwitchFromHeldStandardTargetTracksRecovery(t *testing.T) {
 	})
 }
 
+// The standard policy can have submitted the full target by the time the
+// user switches. Exercise both sides of the guest's acknowledgement, with
+// no change to the standard driver's cadence before the switch.
+func TestSwitchDuringStandardRecovery(t *testing.T) {
+	for _, from := range []MemoryReclaimMode{MemoryReclaimStandard, MemoryReclaimManual} {
+		for _, scenario := range []string{"confirmed", "late", "warning", "probe failure", "rejected retry"} {
+			t.Run(string(from)+"/"+scenario, func(t *testing.T) {
+				runReclaimManager(t, from, func(t *testing.T, g *fakeVZ) {
+					g.critical, g.warning = true, true
+					g.advance(t, hostPressureReclaimDelay+2*resourceSampleInterval)
+					if g.target >= g.maximum {
+						t.Fatal("expected a standard reduction")
+					}
+					g.critical, g.warning = false, false
+					g.onSet = func() { g.lag = g.target == g.maximum }
+					s := g.advance(t, hostCalmRestoreDelay+resourceSampleInterval)
+					if g.target != g.maximum || s.Guest.Balloon < pulseDeflatedLimit || s.Reclaim.RestorePending {
+						t.Fatalf("expected accepted but unconfirmed restore: %+v, targets %v", s, g.sets)
+					}
+					n := len(g.sets)
+					g.mode, g.onSet = MemoryReclaimSmart, nil
+					g.warning = scenario == "warning"
+					g.lag = scenario != "confirmed"
+					g.probeFailure = scenario == "probe failure"
+					if scenario == "rejected retry" {
+						g.rejectRestore = 100
+					}
+					s = g.advance(t, resourceSampleInterval)
+					if !g.lag {
+						if s.Reclaim.RestorePending || len(g.sets) != n {
+							t.Fatal("a confirmed restore was submitted again")
+						}
+						return
+					}
+					if !s.Reclaim.RestorePending || s.Reclaim.Active {
+						t.Fatalf("lost outstanding restore at handoff: %+v", s.Reclaim)
+					}
+					g.probeFailure = false
+					s = g.advance(t, time.Minute)
+					if !s.Reclaim.RestorePending || s.Reclaim.Result != reclaimRestoreTimeout || len(g.sets) <= n {
+						t.Fatalf("missing timeout or retry: %+v, targets %v", s.Reclaim, g.sets)
+					}
+					for _, v := range g.sets[n:] {
+						if v != g.maximum {
+							t.Fatal("lowered before confirmation", g.sets)
+						}
+					}
+					g.lag, g.warning = false, false
+					s = g.advance(t, resourceSampleInterval)
+					if s.Reclaim.RestorePending || s.Reclaim.Result != reclaimRestoreTimeout || s.Error != "" {
+						t.Fatalf("late confirmation lost the timeout or left a block: %+v", s.Reclaim)
+					}
+					g.mode = MemoryReclaimManual
+					g.advance(t, resourceSampleInterval)
+					id := g.request(t)
+					if next := g.advance(t, resourceSampleInterval).Reclaim; !next.Active || next.Request != id {
+						t.Fatalf("next pass blocked: %+v", next)
+					}
+				})
+			})
+		}
+	}
+}
+
 // A balloon that never deflates below the level a new pass requires does
 // not confirm recovery, even when MemTotal stays short of its boot value.
 func TestHeldStandardTargetConfirmedByDeflatedBalloonOnly(t *testing.T) {
@@ -626,6 +691,72 @@ func TestManualReleaseIgnoresInvalidReservation(t *testing.T) {
 			t.Fatalf("request after the anomaly: %+v", got)
 		}
 	})
+}
+
+// Combine faults instead of resetting the controller after each event.
+// Each seed is replayable, including the final period of healthy samples.
+func TestReclaimTransitionsConverge(t *testing.T) {
+	modes := []MemoryReclaimMode{MemoryReclaimStandard, MemoryReclaimManual, MemoryReclaimSmart}
+	for seed := 1; seed <= 18; seed++ {
+		t.Run(fmt.Sprintf("seed-%02d", seed), func(t *testing.T) {
+			runReclaimManager(t, modes[seed%len(modes)], func(t *testing.T, g *fakeVZ) {
+				rng := rand.New(rand.NewSource(int64(seed)))
+				prev := g.advance(t, resourceSampleInterval)
+				for i := range 80 {
+					if i%9 == 0 || rng.Intn(7) == 0 {
+						g.mode = modes[rng.Intn(len(modes))]
+					}
+					if i%10 == 0 {
+						g.warning = rng.Intn(4) != 0
+						g.critical = g.warning && rng.Intn(2) == 1
+					}
+					if i%11 == 0 {
+						g.lag = rng.Intn(3) == 1
+					}
+					g.stall = 0
+					if rng.Intn(16) == 0 {
+						g.stall = 2
+					}
+					if rng.Intn(22) == 0 {
+						g.kills++
+					}
+					if rng.Intn(41) == 0 {
+						g.boot++
+					}
+					g.probeFailure, g.reject = rng.Intn(11) == 0, rng.Intn(9) == 0
+					if g.mode == MemoryReclaimManual && prev.Reclaim.Mode == g.mode &&
+						!prev.Reclaim.RestorePending && !prev.Reclaim.Active && rng.Intn(2) == 0 {
+						if _, err := RequestMemoryRelease(g.dir, time.Now()); err != nil && !errors.Is(err, ErrMemoryReleasePending) {
+							t.Fatal(err)
+						}
+					}
+					n := len(g.sets)
+					s := g.advance(t, resourceSampleInterval)
+					if s.Target > g.maximum || s.Target < 2*testGiB || (s.Reclaim.RestorePending && s.Target < prev.Target) {
+						t.Fatalf("step %d: invalid target %d after %d: %+v", i, s.Target, prev.Target, s.Reclaim)
+					}
+					if prev.Reclaim.RestorePending {
+						for _, v := range g.sets[n:] {
+							if v != g.maximum {
+								t.Fatalf("step %d: lowering during recovery: %+v", i, prev.Reclaim)
+							}
+						}
+					}
+					if s.Reclaim.Result == reclaimComplete && (s.Reclaim.Active || s.Reclaim.RestorePending) {
+						t.Fatalf("step %d: premature completion: %+v", i, s.Reclaim)
+					}
+					prev = s
+				}
+				g.lag, g.warning, g.critical, g.reject, g.probeFailure = false, false, false, false, false
+				g.mode, g.stall = MemoryReclaimManual, 0
+				s := g.advance(t, time.Minute)
+				busy, err := MemoryReleasePending(g.dir)
+				if busy || err != nil || s.Error != "" || s.Target != g.maximum || s.Reclaim.RestorePending || s.Reclaim.Active {
+					t.Fatalf("did not settle: pending=%t err=%v status=%+v reclaim=%+v", busy, err, s, s.Reclaim)
+				}
+			})
+		})
+	}
 }
 
 func TestManualReleaseRunsOncePerRequest(t *testing.T) {

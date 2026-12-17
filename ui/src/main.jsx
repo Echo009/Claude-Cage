@@ -2839,17 +2839,17 @@ function App() {
         ))}
       </div>
       <BrowserUploads requests={status.ready ? browser.uploads : []} onStatus={notify} />
-      {settingsOpen && (
-        <SettingsPanel
-          current={settings}
-          status={status}
-          workspace={workspace}
-          initialSection={settingsSection}
-          onClose={() => setSettingsOpen(false)}
-          onSaved={refreshSettings}
-          onConfirm={confirm}
-        />
-      )}
+      <SettingsPanel
+        key={JSON.stringify([clientConnectionId, account?.device_binding])}
+        open={settingsOpen}
+        current={settings}
+        status={status}
+        workspace={workspace}
+        initialSection={settingsSection}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={refreshSettings}
+        onConfirm={confirm}
+      />
       {projectDialog && (
         <ProjectDialog
           current={settings}
