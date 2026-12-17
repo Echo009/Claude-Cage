@@ -71,7 +71,15 @@ def cli_missing(prefix):
     if not sys.platform.startswith("linux") or prefix[0] not in ("claude", "official"):
         return False
     search = [str(Path.home() / ".local/bin"), *(p for p in os.environ.get("PATH", os.defpath).split(os.pathsep) if p and p != SHIM)]
-    return not shutil.which("claude", path=os.pathsep.join(search)) and not claude_installing()
+    binary = shutil.which("claude", path=os.pathsep.join(search))
+    # The launcher and its checker arrive in the same component update. An
+    # older environment can still run this controller before the update.
+    runtime = Path("/usr/local/bin/client_runtime.py")
+    if binary and runtime.is_file():
+        incomplete = runpy.run_path(runtime).get("incomplete_claude_launcher")
+        if incomplete and incomplete(binary):
+            binary = None
+    return not binary and not claude_installing()
 
 
 def single_turn_notice():

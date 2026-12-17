@@ -3,8 +3,7 @@ package vmname
 import (
 	"path/filepath"
 
-	"github.com/lima-vm/lima/v2/pkg/limatype/filenames"
-	"github.com/lima-vm/lima/v2/pkg/osutil"
+	"github.com/Lee-xeo/Claude-Cage/shared/socketpath"
 )
 
 // HomeLimit fits the longest Lima socket in this profile's UNIX socket path.
@@ -25,6 +24,6 @@ func HomeLimit(home string, logical bool) Limit {
 		real = parent
 	}
 	// <home>/<name>/<socket>, shorter than UnixPathMax (its NUL).
-	n := osutil.UnixPathMax - 1 - len(real) - len("/") - len("/"+filenames.LongestSock)
+	n := socketpath.UnixPathMax - 1 - len(real) - len("/") - len("/"+socketpath.LongestSock)
 	return Limit(max(1, min(n, 76)))
 }

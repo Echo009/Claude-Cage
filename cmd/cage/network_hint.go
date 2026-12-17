@@ -7,7 +7,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 // A guest connection refused by the closed egress gate does not say why, so
@@ -15,7 +15,7 @@ import (
 func warnClosedNetwork(configPath string, stderr io.Writer) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	status, err := workbench.AgentCall(ctx, configPath, "status", nil)
+	status, err := desktopclient.AgentCall(ctx, configPath, "status", nil)
 	if err != nil {
 		// Without a reachable workbench there is no gate state to report.
 		return

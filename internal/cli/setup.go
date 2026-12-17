@@ -1,3 +1,5 @@
+//go:build !cage_cloud
+
 package cli
 
 import (
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	agentvm "github.com/Lee-xeo/Claude-Cage"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/env"

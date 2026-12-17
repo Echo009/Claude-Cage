@@ -15,6 +15,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
 func startControlledRequest(t *testing.T, manager *terminalManager, input terminalRequest, kind string) (*terminalSession, *controlledTerminal) {
@@ -48,7 +50,7 @@ func TestTerminalCountsAndBulkActionsTouchOnlyTheirState(t *testing.T) {
 	shell, _ := startControlledRequest(t, &manager, terminalRequest{}, "shell")
 	host, _ := startControlledRequest(t, &manager, terminalRequest{hostInput: true}, "claude")
 	ended, endedFile := startControlledRequest(t, &manager, terminalRequest{}, "claude")
-	login, _ := startControlledRequest(t, &manager, terminalRequest{BackgroundLogin: true}, "claude-login")
+	login, _ := startControlledRequest(t, &manager, terminalRequest{TerminalRequest: controlapi.TerminalRequest{BackgroundLogin: true}}, "claude-login")
 	exitNormally(t, ended, endedFile)
 
 	if got, want := manager.counts(), (terminalCounts{Running: 2, Claude: 1, HostControlled: 1, Ended: 1}); got != want {

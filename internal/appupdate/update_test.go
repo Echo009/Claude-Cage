@@ -35,6 +35,7 @@ func TestReleaseSelectionPreservesChannelsAndNumericPrereleases(t *testing.T) {
 		t.Fatalf("downgrade: %#v %v", c, err)
 	}
 }
+
 // An Intel Mac takes only the amd64 package; a release that published no
 // Intel package is skipped rather than offering the Apple Silicon one.
 func TestIntelMacSelectsOnlyItsOwnPackage(t *testing.T) {
@@ -150,7 +151,7 @@ func TestPrivateReleaseAndMissingProxyDoNotReportCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	if code := Run(filepath.Join(t.TempDir(), "config.json"), []string{"check"}, &output); code == 0 || strings.Contains(output.String(), `"phase":"current"`) {
+	if code := (Updater{}).Run(filepath.Join(t.TempDir(), "config.json"), []string{"check"}, &output); code == 0 || strings.Contains(output.String(), `"phase":"current"`) {
 		t.Fatal(code, output.String())
 	}
 }

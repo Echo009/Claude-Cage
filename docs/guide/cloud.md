@@ -13,6 +13,8 @@ keywords: 云端 远程部署 VPS SSH 无KVM rootless 服务器 主机 指纹 �
 
 本机模式在电脑上运行 Debian 虚拟机，云端模式在服务器的容器里运行同一套 Linux 环境；需要服务器常驻任务时选择云端。两种方式沿用同一套工作台。本机环境见[Debian 环境](guest-systems.md)。
 
+如果使用单独构建的轻量客户端，打开后直接选择 SSH 主机。本机保留连接配置，不会创建虚拟机。空白服务器仍可从侧栏部署容器服务。远程插件需要在电脑上执行操作时，请在原生窗口逐次确认。普通浏览器页面、服务器和 Agent 都不能代替本机窗口批准。
+
 ## 准备服务器
 
 目标服务器可使用 Linux x86_64（amd64）或 ARM64（aarch64），需具备 systemd 用户服务、cgroup v2、rootless 用户命名空间、至少 65,536 个 subordinate UID/GID，以及 `/dev/fuse`、`/dev/net/tun`。普通 SSH 用户需要相应权限；还需 OpenSSH、curl、tar、sha256sum、iproute2 与 iptables 等基础工具。

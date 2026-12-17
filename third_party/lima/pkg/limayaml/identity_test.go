@@ -2,11 +2,12 @@ package limayaml
 
 import (
 	"context"
-	"github.com/goccy/go-yaml"
 	"testing"
 
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
+	"github.com/goccy/go-yaml"
 	"github.com/lima-vm/lima/v2/pkg/limatype"
+
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 func TestGuestIdentityYAMLRoundTripAndFallback(t *testing.T) {

@@ -18,6 +18,8 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/gorilla/websocket"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 const hostCLIHeader = "X-Cage-Local-CLI"
@@ -297,7 +299,7 @@ func (s *Server) hostCLIStart(ctx context.Context, c *hostCLIConn, in hostCLIReq
 		if !filepath.IsAbs(in.Directory) {
 			return nil, errors.New("请选择绝对项目路径")
 		}
-		dir, err = validateWorkspace(in.Directory, s.profile)
+		dir, err = desktopclient.ValidateWorkspace(in.Directory, s.profile)
 		if err != nil {
 			return nil, err
 		}

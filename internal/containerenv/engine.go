@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 type State struct {

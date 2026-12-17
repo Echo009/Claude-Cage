@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -222,9 +223,6 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 	if err := os.WriteFile(scriptPath, []byte(desktopAuthBrowser), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(runtimeDir, "browser-language"), []byte("ja-JP\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	capture := filepath.Join(dir, "capture.json")
 	fakeChromium := "#!" + py + "\nimport json, os, pathlib, sys\n" +
 		"profile = ''\n" +
@@ -249,6 +247,7 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 			"PATH=" + bin + ":/usr/bin:/bin",
 			"HOME=" + home,
 			"XDG_RUNTIME_DIR=" + runtimeDir,
+			"LANG=en_US.UTF-8",
 			"TZ=Asia/Tokyo",
 			"CAGE_LANGUAGE=en-US",
 			"CAGE_INTERNAL_MARKER=leak",
@@ -273,14 +272,25 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 		return got.Args, got.Prefs, got.CageKeys, got.TZ
 	}
 
-	// Sign-in URL uses the same persistent profile as other pages, never --incognito,
-	// applies WebRTC/QUIC/AutomationControlled/lang flags, and strips CAGE_* env vars.
+	// The default locale needs no pre-created Preferences file or language switch.
+	languagePath := filepath.Join(runtimeDir, "browser-language")
+	if err := os.WriteFile(languagePath, []byte("en-US\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fresh, initial, _, _ := runCase("https://claude.ai/login")
+	if len(initial) != 0 || strings.Contains(strings.Join(fresh, " "), "--lang=") {
+		t.Fatalf("default Chromium locale was overridden: %v %v", fresh, initial)
+	}
+	if err := os.WriteFile(languagePath, []byte("ja-JP\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the same persistent profile and network restrictions on both paths.
+	// The account browser is interactive and needs no Blink overrides.
 	args, prefs, cageKeys, tz := runCase("https://claude.ai/oauth/authorize?state=test")
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"--disable-quic",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-		"--disable-blink-features=AutomationControlled",
 		"--lang=ja-JP",
 		"--user-data-dir=" + filepath.Join(home, ".config/chromium"),
 	} {
@@ -293,6 +303,9 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 	}
 	if strings.Contains(joined, "--incognito") {
 		t.Fatalf("sign-in args must not enable --incognito: %v", args)
+	}
+	if strings.Contains(joined, "--disable-blink-features") {
+		t.Fatalf("sign-in browser changed native Blink behavior: %v", args)
 	}
 	if len(cageKeys) != 0 {
 		t.Fatalf("CAGE_* env leaked into chromium: %v", cageKeys)
@@ -310,19 +323,18 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 		t.Fatalf("temporary sign-in profile was not cleaned up: %v", matches)
 	}
 
-	// Regular URL reuses HOME/.config/chromium with the same hardening flags.
-	regArgs, _, regCageKeys, _ := runCase("https://example.org/docs")
-	regJoined := strings.Join(regArgs, " ")
-	for _, want := range []string{
-		"--user-data-dir=" + filepath.Join(home, ".config/chromium"),
-		"--disable-quic",
-		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-		"--disable-blink-features=AutomationControlled",
-		"--lang=ja-JP",
-	} {
-		if !strings.Contains(regJoined, want) {
-			t.Fatalf("regular args missing %q: %v", want, regArgs)
-		}
+	// Opening another tab must not discard extra languages from Chromium.
+	profile := filepath.Join(home, ".config/chromium/Default/Preferences")
+	if err := os.WriteFile(profile, []byte(`{"intl":{"accept_languages":"ja-JP,ja,en-US,en","selected_languages":"ja-JP,ja,en-US,en"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	regArgs, regPrefs, regCageKeys, _ := runCase("https://example.org/docs")
+	if len(regArgs) == 0 || !slices.Equal(regArgs[:len(regArgs)-1], args[:len(args)-1]) {
+		t.Fatalf("regular and login browser options differ: %v vs %v", regArgs, args)
+	}
+	regIntl, _ := regPrefs["intl"].(map[string]any)
+	if regIntl["accept_languages"] != "ja-JP,ja,en-US,en" || regIntl["selected_languages"] != "ja-JP,ja,en-US,en" {
+		t.Fatalf("browser lost additional languages: %v", regIntl)
 	}
 	if len(regCageKeys) != 0 {
 		t.Fatalf("CAGE_* env leaked into regular chromium: %v", regCageKeys)

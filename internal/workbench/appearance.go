@@ -11,42 +11,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
-type AppearanceFonts struct {
-	UI   string `json:"ui" toml:"ui"`
-	Code string `json:"code" toml:"code"`
-}
-type AppearanceTheme struct {
-	Preset        string            `json:"preset"`
-	Accent        string            `json:"accent" toml:"accent"`
-	Surface       string            `json:"surface" toml:"surface"`
-	Ink           string            `json:"ink" toml:"ink"`
-	Contrast      int               `json:"contrast" toml:"contrast"`
-	OpaqueWindows bool              `json:"opaqueWindows" toml:"opaqueWindows"`
-	Fonts         AppearanceFonts   `json:"fonts" toml:"fonts"`
-	Colors        map[string]string `json:"colors,omitempty"`
-	Terminal      map[string]string `json:"terminal,omitempty"`
-}
-type SavedAppearanceTheme struct {
-	ID    string          `json:"id"`
-	Name  string          `json:"name"`
-	Light AppearanceTheme `json:"lightTheme"`
-	Dark  AppearanceTheme `json:"darkTheme"`
-}
-type Appearance struct {
-	CustomThemes      []SavedAppearanceTheme `json:"customThemes,omitempty"`
-	Mode              string                 `json:"mode"`
-	Light             AppearanceTheme        `json:"lightTheme"`
-	Dark              AppearanceTheme        `json:"darkTheme"`
-	UIFontSize        int                    `json:"uiFontSize"`
-	CodeFontSize      int                    `json:"codeFontSize"`
-	PointerCursors    bool                   `json:"pointerCursors"`
-	FontSmoothing     bool                   `json:"fontSmoothing"`
-	ReducedMotion     string                 `json:"reducedMotion"`
-	SyncGuestTheme    bool                   `json:"syncGuestTheme"`
-	BlurStatusNetwork bool                   `json:"blurStatusNetwork"`
-}
+type AppearanceFonts = controlapi.AppearanceFonts
+type AppearanceTheme = controlapi.AppearanceTheme
+type SavedAppearanceTheme = controlapi.SavedAppearanceTheme
+type Appearance controlapi.Appearance
 
 func defaultAppearance() Appearance {
 	return Appearance{Mode: "system", Light: AppearanceTheme{Preset: "codex", Accent: "#339cff", Surface: "#ffffff", Ink: "#1a1c1f", Contrast: 45}, Dark: AppearanceTheme{Preset: "codex", Accent: "#339cff", Surface: "#181818", Ink: "#ffffff", Contrast: 60}, UIFontSize: 14, CodeFontSize: 13, FontSmoothing: true, ReducedMotion: "system", SyncGuestTheme: true}

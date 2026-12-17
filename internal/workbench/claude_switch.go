@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
 type claudeSwitchInput struct {
@@ -326,7 +328,7 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 		if err != nil || status.subject() != record.Account.Subject {
 			return fail(errors.New("目标账号身份无法确认，保留待恢复历史"))
 		}
-		_, err = s.createTerminalLocked(terminalRequest{Workspace: record.Workspace, Kind: "claude", sharedID: id, requestContext: ctx})
+		_, err = s.createTerminalLocked(terminalRequest{TerminalRequest: controlapi.TerminalRequest{Workspace: record.Workspace, Kind: "claude"}, sharedID: id, requestContext: ctx})
 		if err != nil {
 			return fail(err)
 		}

@@ -37,6 +37,9 @@ enum UpdatesTests {
         try CageUpdateFiles.privateDirectory(root)
         defer { try? FileManager.default.removeItem(at: root) }
         let ownExecutable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        try expect(CageUpdateProcess.executable(getpid())?.path == ownExecutable.resolvingSymlinksInPath().path,
+                   "kernel pathname identifies the current executable")
+        try expect(CageUpdateProcess.executable(-1) == nil, "invalid process identity is rejected")
         func fixtureBundle(_ name: String) throws -> URL {
             let bundle = root.appendingPathComponent(name + ".app").resolvingSymlinksInPath()
             try CageUpdateFiles.privateDirectory(bundle.appendingPathComponent("Contents/MacOS"))

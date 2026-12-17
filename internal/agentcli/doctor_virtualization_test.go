@@ -88,22 +88,14 @@ func TestAgentDoctorReportsHostVirtualizationBeforeInstall(t *testing.T) {
 func TestAgentDoctorVirtualizationNotApplicableWithoutLocalVM(t *testing.T) {
 	calls := stubInspectHost(t, guestos.Inspection{WorkbenchSupport: "supported", Detail: "must not be probed"})
 	profile := t.TempDir()
-	if got := hostVirtualizationCheck(context.Background(), profile, true); got["status"] != "not_applicable" || !strings.Contains(got["message"].(string), "远程主机") {
-		t.Fatalf("client: %+v", got)
-	}
 	if err := os.WriteFile(filepath.Join(profile, "container.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := hostVirtualizationCheck(context.Background(), profile, false); got["status"] != "not_applicable" || !strings.Contains(got["message"].(string), "容器") {
+	if got := hostVirtualizationCheck(context.Background(), profile); got["status"] != "not_applicable" || !strings.Contains(got["message"].(string), "容器") {
 		t.Fatalf("container: %+v", got)
 	}
 	if *calls != 0 {
 		t.Fatalf("host probed %d times for a backend without a local VM", *calls)
 	}
-	if got := targetVirtualizationNote("selected"); got["status"] != "unknown" || got["next_action"] != "host.inspect" {
-		t.Fatalf("remote target reported as checked: %+v", got)
-	}
-	if got := targetVirtualizationNote("client"); got["status"] != "not_applicable" {
-		t.Fatalf("client target: %+v", got)
-	}
+
 }

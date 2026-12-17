@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
@@ -66,9 +67,6 @@ type hostTools struct {
 	// is locked and the plugin receives secrets; unlocking starts them again.
 	awaitingUnlock bool
 }
-
-// hostCommandsPlugin is the name of the built-in plugin that runs commands.
-const hostCommandsPlugin = "commands"
 
 func hostPluginsOff(p Preferences) []string {
 	if p.HostPluginsOff == "" {
@@ -150,14 +148,14 @@ func (s *Server) startHostTools(serving bool) error {
 	if err != nil {
 		return err
 	}
-	approvals := newHostApprovals()
-	approvals.allowAnyDir = true
-	approvals.checkProject = s.checkCLIHostProject
-	approvals.remoteAsk = s.remoteApprovals.ask
-	approvals.uiAsk = s.uiApprovals.ask
-	approvals.neverAlways[workspaceControlPlugin+"/"+workspaceControlManageTool] = true
+	approvals := desktopclient.NewHostApprovals()
+	approvals.AllowAnyDir = true
+	approvals.CheckProject = s.checkCLIHostProject
+	approvals.RemoteAsk = s.remoteApprovals.ask
+	approvals.UIAsk = s.clientState.UIApprovals.Ask
+	approvals.NeverAlways[workspaceControlPlugin+"/"+workspaceControlManageTool] = true
 	// Preferences include the command every new terminal runs.
-	approvals.neverAlways[workspaceControlPlugin+"/"+workspaceControlPreferencesTool] = true
+	approvals.NeverAlways[workspaceControlPlugin+"/"+workspaceControlPreferencesTool] = true
 	jobs := hostbridge.NewJobs()
 	ctx, cancel := context.WithCancel(s.lifetimeContext())
 	// Plugins the user installed run beside the built-in command tool. One
@@ -176,9 +174,9 @@ func (s *Server) startHostTools(serving bool) error {
 		}
 	}
 	external, failures := hostbridge.LoadPlugins(ctx, filepath.Join(s.profile, "plugins"), hostbridge.LoadOptions{
-		Taken: hostbridge.CommandTools(true, true), TakenPrompts: []string{hostCommandsPlugin}, Off: off, Version: version.Version,
+		Taken: hostbridge.CommandTools(true, true), TakenPrompts: []string{desktopclient.HostCommandsPlugin}, Off: off, Version: version.Version,
 		ProjectDir: s.hostActiveProjectDir(), CheckProject: s.checkCLIHostProject,
-		Approve: approvals.approveTool, Guest: s.guestPluginCommand, GuestOnly: !serving, Env: s.workspaceControlPluginEnv(control)})
+		Approve: approvals.ApproveTool, Guest: s.guestPluginCommand, GuestOnly: !serving, Env: s.workspaceControlPluginEnv(control)})
 	var problems []string
 	pluginProblems := map[string]string{}
 	missingPrograms := map[string]string{}
@@ -214,13 +212,13 @@ func (s *Server) startHostTools(serving bool) error {
 		}
 	}
 	var plugins []hostbridge.Plugin
-	if !slices.Contains(off, hostCommandsPlugin) {
+	if !slices.Contains(off, desktopclient.HostCommandsPlugin) {
 		plugins = append(plugins, hostbridge.Command{
 			Dirs:          s.hostToolDirs,
 			DefaultDir:    s.hostActiveProjectDir,
 			MapDir:        paths.FromGitBash,
-			Approve:       approvals.approve,
-			ApproveFile:   approvals.approveFile,
+			Approve:       approvals.Approve,
+			ApproveFile:   approvals.ApproveFile,
 			Jobs:          jobs,
 			AllowAnyDir:   true,
 			ProtectedDirs: s.hostProtectedDirs,
@@ -230,13 +228,13 @@ func (s *Server) startHostTools(serving bool) error {
 		plugins = append(plugins, plugin)
 	}
 	// What each plugin declares decides whether a grant still covers it.
-	approvals.grants, approvals.permissions = s.hostGrantStore(), map[string][]string{}
+	approvals.Grants, approvals.Permissions = s.hostGrantStore(), map[string][]string{}
 	for _, plugin := range external {
-		approvals.permissions[plugin.Manifest.Name] = plugin.Manifest.Permissions
+		approvals.Permissions[plugin.Manifest.Name] = plugin.Manifest.Permissions
 		// A plugin that stays inside the environment, declaring nothing
 		// that reaches out of it, acts only where Claude already does.
 		if plugin.Manifest.Kind == hostbridge.KindGuest && len(plugin.Manifest.Permissions) == 0 {
-			approvals.unasked[plugin.Manifest.Name] = true
+			approvals.Unasked[plugin.Manifest.Name] = true
 		}
 	}
 	tools := &hostTools{cancel: cancel, ctx: ctx, done: make(chan struct{}), control: control, plugins: external, jobs: jobs,
@@ -261,7 +259,7 @@ func (s *Server) startHostTools(serving bool) error {
 	s.reattachClientPluginBridge(bridge)
 	forward := fmt.Sprintf("127.0.0.1:%d:%s", hostToolsPort, bridge.Addr())
 	args := []string{"-o", "ExitOnForwardFailure=yes", "-N", "-T", "-R", forward}
-	if s.accountDesktopsSupported() {
+	if s.accountNetworksSupported() {
 		args = append(args, "-R", hostToolsSocket+":"+bridge.Addr())
 	}
 	if err := s.prepareHostToolsForward(ctx); err != nil {
@@ -318,7 +316,7 @@ func (s *Server) prepareHostToolsForward(ctx context.Context) error {
 	defer cancel()
 	cmd := s.sshCommand(release, "-T", s.sshTarget(), "--", "exec /bin/sh")
 	script := fmt.Sprintf(hostToolsReleaseScript, hostToolsPort)
-	if s.accountDesktopsSupported() {
+	if s.accountNetworksSupported() {
 		// sshd can leave its pathname socket behind when the session ends.
 		script += `set -e
 sudo -n install -d -m 0700 -o "$(id -u)" ` + hostToolsSocketDir + `
@@ -571,7 +569,7 @@ func (s *Server) restartProjectPlugins() <-chan struct{} {
 // offering a tool or prompt name another plugin already offers.
 func (s *Server) checkRestartedToolNames(tools *hostTools, restarted *hostbridge.External) error {
 	taken := hostbridge.CommandTools(true, true)
-	takenPrompts := []string{hostCommandsPlugin}
+	takenPrompts := []string{desktopclient.HostCommandsPlugin}
 	for _, plugin := range tools.plugins {
 		if plugin != restarted {
 			taken = append(taken, plugin.Tools()...)
@@ -696,7 +694,7 @@ func (s *Server) applyHostToolsConfig(ctx context.Context, guest Guest, token st
 	if !prefs.HostTools {
 		return writeHostToolsConfig(ctx, guest, "", "remove")
 	}
-	hostMode := !slices.Contains(hostPluginsOff(prefs), hostCommandsPlugin)
+	hostMode := !slices.Contains(hostPluginsOff(prefs), desktopclient.HostCommandsPlugin)
 	return writeHostToolsConfigMode(ctx, guest, token, "add", hostMode)
 }
 

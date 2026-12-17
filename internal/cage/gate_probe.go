@@ -161,6 +161,26 @@ type exitProbeResult struct {
 	timing   exitProbeStageTiming
 }
 
+// Keep configured order even when several requests finish out of order. The
+// per-service timing and failure are recorded separately in diagnostics.
+func exitProbeFailureReports(services []exitProbeService, failures []string) []string {
+	var reasons []string
+	names := make(map[string][]string)
+	for i, failure := range failures {
+		if failure == "" {
+			continue
+		}
+		if names[failure] == nil {
+			reasons = append(reasons, failure)
+		}
+		names[failure] = append(names[failure], services[i].name)
+	}
+	for i, reason := range reasons {
+		reasons[i] = strings.Join(names[reason], "、") + "：" + strings.TrimRight(reason, "。；;")
+	}
+	return reasons
+}
+
 // probeExitIPServices returns the first valid public IPv4 reported by any
 // service. Every request uses the same proxied client; no result is accepted
 // unless it passes the same validation, so a fallback never widens the check.
@@ -211,7 +231,7 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		service := services[result.index]
 		// Fixed service IDs survive URL redaction in exported diagnostics.
 		diagnostics.Log("warn", "exit-probe", fmt.Sprintf("service=%s stage=%s dial_ms=%d tls_ms=%d ttfb_ms=%d duration_ms=%d error=%v cause=%v", service.id, result.timing.stage, result.timing.dialMS, result.timing.tlsMS, result.timing.ttfbMS, result.duration.Milliseconds(), result.err, errors.Unwrap(result.err)))
-		failures[result.index] = service.name + "：" + result.err.Error()
+		failures[result.index] = result.err.Error()
 		var networkError net.Error
 		timedOut := errors.Is(result.err, context.DeadlineExceeded) || (errors.As(result.err, &networkError) && networkError.Timeout())
 		if !timedOut {
@@ -239,15 +259,11 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 			timer.Reset(stagger)
 		}
 	}
-	var reported []string
-	for _, failure := range failures {
-		if failure != "" {
-			reported = append(reported, failure)
-		}
-	}
 	if ctx.Err() != nil {
 		return "", usererror.Wrap("通过所选代理查询出口 IP", ctx.Err(), "外网保持关闭。")
 	}
+	reported := exitProbeFailureReports(services, failures)
+	detail := strings.Join(reported, "；")
 	failure, onlyCoreTimeouts := coreDialFailure(probeStarted)
 	if failure != nil && allHandshakeUnanswered {
 		// The core never reached the node, so the tunnel carried nothing to a
@@ -265,7 +281,7 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 		// connectivity check and the ClientHello hints would not help. Trojan
 		// and similar servers hand unauthenticated or unparsable streams to a
 		// fallback web server, which produces exactly this answer.
-		return "", usererror.New("通过所选代理建立 TLS 连接", strings.Join(reported, "；"), "节点没有按代理协议转发请求，而是直接返回了网页响应，常见于节点的密码、协议、端口或传输设置与服务端不一致，或代理核心与该节点不兼容；请核对节点配置后重新导入并应用，或切换代理节点；外网保持关闭。", errors.Join(ErrTLSHandshakeFailed, http.ErrSchemeMismatch))
+		return "", usererror.New("通过所选代理建立 TLS 连接", detail, "节点没有按代理协议转发请求，而是直接返回了网页响应，常见于节点的密码、协议、端口或传输设置与服务端不一致，或代理核心与该节点不兼容；请核对节点配置后重新导入并应用，或切换代理节点；外网保持关闭。", errors.Join(ErrTLSHandshakeFailed, http.ErrSchemeMismatch))
 	}
 	if allHandshakeInterruptions && coreInterfaceDialRefused(probeStarted) {
 		// The core log is shared with concurrent requests. Its refusal can
@@ -284,16 +300,16 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 					// The core logs every node it cannot reach, and it logged
 					// none during this probe: the node most likely took the
 					// connection and closed it without carrying anything.
-					return "", usererror.Coded("node.forward.closed", "经代理节点转发请求", strings.Join(reported, "；"), "连通性检查地址同样没有应答，而代理核心没有记录到连接节点失败：节点很可能接受了连接，却没有转发数据。常见于节点的密码、UUID、加密方式或传输设置与服务端不一致，或服务商已停用该节点；REALITY 节点缺少 client-fingerprint，或 client-fingerprint、public-key、short-id 与服务端不一致时也会这样，可在节点 YAML 中添加 client-fingerprint: chrome 并核对 REALITY 参数。请更新订阅或核对节点配置后重新导入并应用，或切换节点。"+exitProbeIPv4Hint+"；外网保持关闭。", ErrProxyConnectFailed)
+					return "", usererror.Coded("node.forward.closed", "经代理节点转发请求", detail, "连通性检查地址同样没有应答，而代理核心没有记录到连接节点失败：节点很可能接受了连接，却没有转发数据。常见于节点的密码、UUID、加密方式或传输设置与服务端不一致，或服务商已停用该节点；REALITY 节点缺少 client-fingerprint，或 client-fingerprint、public-key、short-id 与服务端不一致时也会这样，可在节点 YAML 中添加 client-fingerprint: chrome 并核对 REALITY 参数。请更新订阅或核对节点配置后重新导入并应用，或切换节点。"+exitProbeIPv4Hint+"；外网保持关闭。", ErrProxyConnectFailed)
 				}
-				return "", usererror.New("代理节点无法连通", strings.Join(reported, "；"), "通过所选代理访问连通性检查地址也未成功，节点可能无法连通；请检查节点地址、端口、账号密码以及本机到节点的网络，或切换节点；"+exitProbeIPv4Hint+"；外网保持关闭。", ErrProxyConnectFailed)
+				return "", usererror.New("检测代理出口", "可能是代理节点无法连通。"+detail, "通过所选代理访问连通性检查地址也未成功，请检查节点地址、端口、账号密码以及本机到节点的网络，或切换节点；"+exitProbeIPv4Hint+"；外网保持关闭。", ErrProxyConnectFailed)
 			}
 		}
-		return "", usererror.New("TLS 握手失败", strings.Join(reported, "；"), "所选代理链路在 TLS 握手阶段中断（如返回 EOF）。"+exitProbeIPv4Hint+"；确认支持 IPv4 后，可尝试在“设置 → 网络与代理”开启“TLS ClientHello 分段传输兼容模式”；若使用未设置 client-fingerprint 的 VMess/VLESS/Trojan 等 TLS/gRPC 节点，也可尝试在节点 YAML 中添加 client-fingerprint: safari 或 firefox 后重新导入并应用，或切换代理节点；外网保持关闭。", ErrTLSHandshakeFailed)
+		return "", usererror.New("TLS 握手", detail, "所选代理链路在 TLS 握手阶段中断（如返回 EOF）。"+exitProbeIPv4Hint+"；确认支持 IPv4 后，可尝试在“设置 → 网络与代理”开启“TLS ClientHello 分段传输兼容模式”；若使用未设置 client-fingerprint 的 VMess/VLESS/Trojan 等 TLS/gRPC 节点，也可尝试在节点 YAML 中添加 client-fingerprint: safari 或 firefox 后重新导入并应用，或切换代理节点；外网保持关闭。", ErrTLSHandshakeFailed)
 	}
 	if allTimedOut {
 		title := "实时出口采样超时"
-		next := "实时出口采样超时，请稍后重试或切换更稳定的代理节点；外网保持关闭。"
+		next := "请稍后重试或切换更稳定的代理节点；外网保持关闭。"
 		cause := errors.Join(ErrExitProbeTimeout, context.DeadlineExceeded)
 		if allTLSHandshakeFailed {
 			title = "TLS 握手超时"
@@ -313,12 +329,12 @@ func probeExitIPServices(ctx context.Context, client *http.Client, services []ex
 				next = "通过所选代理访问连通性检查地址同样超时，节点可能无法连通；请检查节点地址、端口、账号密码以及本机到节点的网络，或切换节点；若节点使用 TLS/gRPC 且未设置 client-fingerprint（如 VMess+gRPC+TLS），可尝试在节点 YAML 中添加 client-fingerprint: safari 或 firefox 后重新导入并应用，或尝试在“设置 → 网络与代理”开启“TLS ClientHello 分段传输兼容模式”；外网保持关闭。"
 			}
 		}
-		return "", usererror.New(title, strings.Join(reported, "；"), next, cause)
+		return "", usererror.New("检测代理出口", title+"。"+detail, next, cause)
 	}
 	if allProxyConnectFailed {
-		return "", usererror.New("代理连接失败", strings.Join(reported, "；"), "未能通过所选代理建立连接，请检查代理核心与节点状态；外网保持关闭。", ErrProxyConnectFailed)
+		return "", usererror.New("代理连接", detail, "未能通过所选代理建立连接，请检查代理核心与节点状态；外网保持关闭。", ErrProxyConnectFailed)
 	}
-	return "", errors.New("通过所选代理查询出口 IP 失败：" + strings.Join(reported, "；") + "。未能确认出口时，外网保持关闭。")
+	return "", errors.New("通过所选代理查询出口 IP 失败：" + detail + "。请检查所选代理，稍后重新检测。未能确认出口时，外网保持关闭。")
 }
 
 // coreDialFailure returns why the managed proxy core could not reach a node
@@ -672,14 +688,14 @@ func queryExitIPServiceTimed(ctx context.Context, client *http.Client, service e
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return "", snapshot(), fmt.Errorf("查询出口 IP 失败：检测服务返回 HTTP %d。请检查所选代理，稍后重新检测；外网保持关闭。", resp.StatusCode)
+		return "", snapshot(), fmt.Errorf("检测服务返回 HTTP %d", resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
 	if err != nil {
 		return "", snapshot(), usererror.Wrap("读取出口检测响应", err, "请稍后重新检测。")
 	}
 	if len(body) > 4096 {
-		return "", snapshot(), errors.New("查询出口 IP 失败：检测服务没有返回有效的 IP 记录。请更换可用节点或稍后重新检测；外网保持关闭。")
+		return "", snapshot(), errors.New("检测服务没有返回有效的 IP 记录")
 	}
 	text := strings.TrimSpace(string(body))
 	if service.trace {

@@ -15,8 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 	"github.com/pkg/sftp"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 )
 
 // Exercise the real HTTP Upgrade and file protocol with a deliberately
@@ -66,15 +68,15 @@ func TestNativeCloudShareGrantAndRevocation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	session := &remotehost.Session{Origin: cloud.URL, Context: ctx, Transport: cloud.Client().Transport, Manifest: remotehost.PublicManifest{Capabilities: map[string]bool{"client_project_share": true}}}
-	g := newRemoteGateway(profile)
-	g.desktop = &desktopGateway{generation: "selected", active: &desktopTarget{mode: "remote", ctx: ctx, session: session}}
+	g := desktopclient.NewGateway(profile)
+	g.Desktop = &desktopclient.DesktopGateway{Generation: "selected", Active: &desktopclient.DesktopTarget{Mode: "remote", Ctx: ctx, Session: session}}
 	s := &Server{profile: profile, token: token, remote: g}
 	request := func(method, route, body, generation string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "/api/client/"+route, strings.NewReader(body))
-		r.Header.Set(connectionHeader, generation)
+		r.Header.Set(desktopclient.ConnectionHeader, generation)
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
-		s.clientRequest(w, r)
+		s.endpoint().ClientRequest(w, r)
 		return w
 	}
 	body := func(secret string) string {
@@ -88,7 +90,7 @@ func TestNativeCloudShareGrantAndRevocation(t *testing.T) {
 		t.Fatal("stale native picker", w.Code)
 	}
 	w := request("POST", "project-shares", body(token), "selected")
-	var grant ClientProjectShare
+	var grant desktopclient.ClientProjectShare
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &grant) != nil {
 		t.Fatal("grant:", w.Code, w.Body.String())
 	}
@@ -144,12 +146,12 @@ func TestNativeCloudShareGrantAndRevocation(t *testing.T) {
 	afterDisconnect := <-peers
 	defer afterDisconnect.Close()
 	cancel()
-	g.drainClosedClientShares()
+	g.DrainClosedClientShares()
 	afterDisconnect.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, err = afterDisconnect.Read(buf[:]); err != io.EOF {
 		t.Fatal("disconnected SFTP tunnel still accessible", err)
 	}
-	if len(g.clientShares) != 0 {
+	if len(g.ClientShares) != 0 {
 		t.Fatal("disconnected grants retained")
 	}
 }

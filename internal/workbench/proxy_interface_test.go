@@ -68,6 +68,39 @@ func interfaceMonitorServer(t *testing.T) (*Server, *cage.EgressGate) {
 	return s, gate
 }
 
+func TestRecoverProxyBeforeContainerServicesStart(t *testing.T) {
+	s, gate := interfaceMonitorServer(t)
+	validate, start, stop := validateProxyCore, startProxyCore, stopProxyCore
+	t.Cleanup(func() { validateProxyCore, startProxyCore, stopProxyCore = validate, start, stop })
+	validateProxyCore = func(context.Context, string, managedproxy.Store) error { return nil }
+	startProxyCore = func(context.Context, string, managedproxy.Store) error { return nil }
+	stopProxyCore = func(string) error { return nil }
+	p, err := managedproxy.Load(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first mount failed before the browser was installed. A proxy
+	// restart must sync the new revision without trying to attach yet.
+	if err := s.applyProxy(p, cfg, proxyApplyOptions{checkAfterAttach: true}); err != nil {
+		t.Fatalf("recovery before guest services: %v", err)
+	}
+	after, err := loadConfig(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := gate.Status()
+	if s.networkPaused || status.Mode != cage.GateClosed || after.ProxyRevision == cfg.ProxyRevision || status.Configuration != after.Fingerprint() {
+		t.Fatalf("proxy was not synced behind a closed gate: paused=%v mode=%s", s.networkPaused, status.Mode)
+	}
+	if err := s.checkNetworkIfWanted(); err == nil || gate.Status().Mode != cage.GateClosed {
+		t.Fatal("normal startup skipped the required checks with guest services missing")
+	}
+}
+
 func TestInterfaceRecoveryRevokesGateAndPreservesManualPause(t *testing.T) {
 	previous := physicalProxyInterface
 	t.Cleanup(func() { physicalProxyInterface = previous })

@@ -2,11 +2,16 @@ package workbench
 
 import (
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
@@ -30,6 +35,41 @@ func TestPackageFailurePreservesInstallProxyRejection(t *testing.T) {
 	}
 	if err := packageInstallFailure("启动环境", cause, message+"\n"+log); err == nil || !strings.Contains(err.Error(), "下载连接提前中断") {
 		t.Fatalf("stale denial from a previous attempt: %v", err)
+	}
+}
+
+func TestPackageInstallFailureUsesLastAPTAttempt(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the Debian bootstrap requires a POSIX shell")
+	}
+	for _, eof := range []string{"SSL connection failed: unexpected eof while reading", "unexpected eof while reading"} {
+		dir := t.TempDir()
+		for name, body := range map[string]string{
+			"sudo":       `exec "$@"`,
+			"dpkg":       "exit 1",
+			"dpkg-query": "echo 3.0.3",
+			"apt-get": `case "$*" in *install*) ;; *) exit 0;; esac
+if [ ! -f "$TMPDIR/interrupted" ]; then
+  touch "$TMPDIR/interrupted"
+  echo "E: Failed to fetch https://deb.debian.org/apt.deb  $EOF_REASON" >&2
+  echo 'E: Unable to fetch some archives' >&2
+else
+  echo 'E: Write error (28: No space left on device)' >&2
+fi
+exit 100`,
+		} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script := strings.ReplaceAll(cage.APTBootstrapScript, ". /etc/os-release", "ID=debian; VERSION_ID=13")
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "TMPDIR=" + dir, "EOF_REASON=" + eof}
+		out, cause := cmd.CombinedOutput()
+		err := packageInstallFailure("安装基础软件包", cause, string(out))
+		if cause == nil || err == nil || !strings.Contains(err.Error(), "磁盘空间不足") || strings.Contains(err.Error(), "unexpected eof") {
+			t.Errorf("failed to report the final error: %v\n%s", err, out)
+		}
 	}
 }
 

@@ -6,12 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 )
 
 func TestDesktopImportPreservesBothLegacyProfilesAndRemovedHost(t *testing.T) {
 	full := t.TempDir()
-	entry := filepath.Dir(desktopConfigPath(filepath.Join(full, "config.json")))
+	entry := filepath.Dir(desktopclient.DesktopConfigPath(filepath.Join(full, "config.json")))
 	client := filepath.Join(full, "client")
 	first, err := remotehost.NewStore(full).Upsert(remotehost.HostProfile{Name: "full", Host: "full.example", User: "test", Auth: remotehost.AuthConfig{Kind: "agent"}})
 	if err != nil {
@@ -23,8 +24,8 @@ func TestDesktopImportPreservesBothLegacyProfilesAndRemovedHost(t *testing.T) {
 	}
 	id := "722f6417-7290-42d6-95f9-8de08970f23d"
 	instance := randomToken()
-	saved := SavedDownload{ID: id, InstanceID: instance, Name: "result.txt", Path: filepath.Join(t.TempDir(), "result.txt"), SavedAt: time.Now().UTC()}
-	if err := writePrivate(savedDownloadPath(filepath.Join(client, "remote-downloads", instance), id), saved); err != nil {
+	saved := desktopclient.SavedDownload{ID: id, InstanceID: instance, Name: "result.txt", Path: filepath.Join(t.TempDir(), "result.txt"), SavedAt: time.Now().UTC()}
+	if err := writePrivate(desktopclient.SavedDownloadPath(filepath.Join(client, "remote-downloads", instance), id), saved); err != nil {
 		t.Fatal(err)
 	}
 	if err := importDesktopConnections(full, entry); err != nil {
@@ -37,7 +38,7 @@ func TestDesktopImportPreservesBothLegacyProfilesAndRemovedHost(t *testing.T) {
 	if _, err = dest.Get(other.ID); err != nil {
 		t.Fatal(err)
 	}
-	result, err := readSavedDownload(filepath.Join(entry, "remote-downloads", instance), id)
+	result, err := desktopclient.ReadSavedDownload(filepath.Join(entry, "remote-downloads", instance), id)
 	if err != nil || result.Path != saved.Path || !result.SavedAt.Equal(saved.SavedAt) {
 		t.Fatalf("imported saved download: %+v %v", result, err)
 	}

@@ -221,8 +221,8 @@ func TestAgentAwakeCodexRelaunchInSameTerminal(t *testing.T) {
 func TestAgentAwakeBelongsToLocalDesktop(t *testing.T) {
 	gateway, local := gatewayFixture(t)
 	gateway.desktopEntry = true
-	d := gateway.remote.desktop
-	generation := chooseLocal(t, d, d.context().ConnectionID)
+	d := gateway.remote.Desktop
+	generation := chooseLocal(t, d, d.Context().ConnectionID)
 	path := "/api/agent-awake?connection=" + generation
 	input := `{"enabled":true,"pairedMode":"activity"}`
 	if w := request(gateway, "POST", path, gateway.origin, input, true); w.Code != 403 || local.commands.Load() != 0 {
@@ -231,9 +231,9 @@ func TestAgentAwakeBelongsToLocalDesktop(t *testing.T) {
 	if w := desktopRequestForTest(gateway, "POST", path, []byte(input)); w.Code != 200 || local.commands.Load() != 1 {
 		t.Fatal("local desktop could not set local policy", w.Code)
 	}
-	d.mu.Lock()
-	d.active.mode = "remote"
-	d.mu.Unlock()
+	d.Mu.Lock()
+	d.Active.Mode = "remote"
+	d.Mu.Unlock()
 	if w := desktopRequestForTest(gateway, "POST", path, []byte(input)); w.Code != 403 || local.commands.Load() != 1 {
 		t.Fatal("remote selection reached workload power policy", w.Code)
 	}

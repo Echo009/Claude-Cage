@@ -2,18 +2,19 @@ package vm
 
 import (
 	"encoding/json"
-	"github.com/Lee-xeo/Claude-Cage/internal/cage"
-	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
 
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
 	"github.com/lima-vm/lima/v2/pkg/limatype/filenames"
 	"github.com/lima-vm/lima/v2/pkg/limayaml"
 	"github.com/lima-vm/lima/v2/pkg/yqutil"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 func TestLimaManualHostnameAndAccounts(t *testing.T) {

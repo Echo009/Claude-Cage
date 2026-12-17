@@ -11,6 +11,7 @@ import (
 )
 
 const (
+	pendingBrowserLabel      = "待登录账号"
 	accountBrowserOpener     = "/usr/local/lib/desktop-auth-browser.py"
 	accountBrowserIPPage     = "https://api.ip.sb/ip"
 	accountBrowserClaudePage = "https://claude.ai/login"
@@ -109,7 +110,7 @@ func (s *Server) prepareAccountBrowser(id, guest string) (claudeAccount, error) 
 		if !validClaudeID(guest) || list.find(guest) != nil || (id != "" && (id != list.PendingLogin || id != guest)) {
 			return empty, errors.New("账号记录已变化，请重新选择账号")
 		}
-		a = &claudeAccount{ID: guest, Source: "managed", Status: "signed_out", Label: "待登录账号"}
+		a = &claudeAccount{ID: guest, Source: "managed", Status: "signed_out", Label: pendingBrowserLabel}
 		if id != "" {
 			a.ProxyNodeID = list.PendingProxyNode
 			list.PendingLogin, list.PendingProxyNode = "", ""

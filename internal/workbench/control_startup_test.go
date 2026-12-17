@@ -10,19 +10,21 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestControllerStartsAfterProbeReleasesLock(t *testing.T) {
 	profile := t.TempDir()
-	lock, err := openControllerLock(profile, os.O_CREATE|os.O_RDWR)
+	lock, err := desktopclient.OpenControllerLock(profile, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if err := lockController(lock); err != nil {
+	if err := desktopclient.LockController(lock); err != nil {
 		t.Fatal(err)
 	}
-	defer unlockController(lock)
+	defer desktopclient.UnlockController(lock)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -61,14 +63,14 @@ func TestControllerStartsAfterProbeReleasesLock(t *testing.T) {
 		t.Fatalf("controller mistook a status probe for a running service: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
-	if err := unlockController(lock); err != nil {
+	if err := desktopclient.UnlockController(lock); err != nil {
 		t.Fatal(err)
 	}
 	for {
-		c, err := connectController(profile)
+		c, err := desktopclient.ConnectController(profile)
 		if err == nil {
-			defer c.close()
-			status, err := c.call("POST", "/api/handoff", map[string]string{"token": c.record.Token}, nil)
+			defer c.Close()
+			status, err := c.Call("POST", "/api/handoff", map[string]string{"token": c.Record.Token}, nil)
 			if err != nil || status != http.StatusOK {
 				t.Fatalf("shutdown: HTTP %d, %v", status, err)
 			}

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
@@ -197,7 +199,7 @@ exec sleep 30`)
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for processExists(pid) {
+	for host.ProcessExists(pid) {
 		if time.Now().After(deadline) {
 			t.Fatalf("SSH process %d survived the cancelled request", pid)
 		}
@@ -243,7 +245,7 @@ func TestBrowserSSHCloseDuringReadDoesNotHang(t *testing.T) {
 	data, _ := os.ReadFile(pidFile)
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
 	deadline = time.Now().Add(5 * time.Second)
-	for pid > 0 && processExists(pid) {
+	for pid > 0 && host.ProcessExists(pid) {
 		if time.Now().After(deadline) {
 			t.Fatalf("SSH process %d survived closing", pid)
 		}

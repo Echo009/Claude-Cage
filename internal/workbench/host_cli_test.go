@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 // The opt-in travels only when set, so default requests keep their exact
@@ -267,7 +269,7 @@ func TestHostCLIConcurrentLaunchersSpawnOneService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	t.Cleanup(func() {
-		if _, err := PrepareUpdate(config, false); err != nil {
+		if _, err := workloadLauncher.PrepareUpdate(config, false); err != nil {
 			t.Error(err)
 		}
 	})
@@ -282,11 +284,11 @@ func TestHostCLIConcurrentLaunchersSpawnOneService(t *testing.T) {
 	for range count {
 		go func() {
 			<-begin
-			c, started, err := startControllerExecutable(ctx, config, exe)
+			c, started, err := workloadLauncher.StartControllerExecutable(ctx, config, exe)
 			r := launch{started: started, err: err}
 			if c != nil {
-				r.pid = c.record.PID
-				c.close()
+				r.pid = c.Record.PID
+				c.Close()
 			}
 			results <- r
 		}()
@@ -472,11 +474,11 @@ func TestHostCLILoginUsesGuestBrowserAndSelectsVerifiedAccount(t *testing.T) {
 	defer s.browserControl.close()
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	client, err := agentConnect(ctx, s.configPath)
+	client, err := desktopclient.AgentConnect(ctx, s.configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.close()
+	defer client.Close()
 	call := func(action, selector string) string {
 		t.Helper()
 		var out, stderr bytes.Buffer
@@ -534,11 +536,11 @@ func TestHostCLILoginDoesNotFallBackWhenAccountBrowserFails(t *testing.T) {
 		}
 		return errors.New("test profile unavailable")
 	}
-	client, err := agentConnect(ctx, s.configPath)
+	client, err := desktopclient.AgentConnect(ctx, s.configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.close()
+	defer client.Close()
 	var out, stderr bytes.Buffer
 	if n, err := cliExchange(ctx, client, hostCLIRequest{Action: "use-account", Account: "#1"}, strings.NewReader(""), &out, &stderr, nil); n != 0 || err != nil {
 		t.Fatalf("pin test account: %d %v %s", n, err, stderr.String())

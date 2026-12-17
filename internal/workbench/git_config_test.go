@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func isolatedGitConfig(t *testing.T) string {
@@ -36,7 +38,7 @@ func TestHostGitConfigurationIsNotManaged(t *testing.T) {
 			t.Fatalf("retired %s route: %d %s", method, w.Code, w.Body.String())
 		}
 	}
-	if _, err := AgentCall(context.Background(), s.configPath, "host.git.enable", json.RawMessage(`{"confirm":true}`)); err == nil {
+	if _, err := desktopclient.AgentCall(context.Background(), s.configPath, "host.git.enable", json.RawMessage(`{"confirm":true}`)); err == nil {
 		t.Fatal("retired agent action accepted")
 	}
 	saved, err := os.ReadFile(path)

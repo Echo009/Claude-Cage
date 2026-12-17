@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 const testBrowserFileID = "34e399c1-78fe-4cf1-93b0-d7fef431b211"
@@ -103,7 +105,7 @@ func TestBrowserUploadStreamsOnlyToLiveChooser(t *testing.T) {
 	if code := call(s.origin, true, "../private", 1); code != 400 {
 		t.Fatal(code)
 	}
-	if code := call(s.origin, true, "video.mp4", browserFileLimit+1); code != 413 {
+	if code := call(s.origin, true, "video.mp4", desktopclient.BrowserFileLimit+1); code != 413 {
 		t.Fatal(code)
 	}
 	if code := call(s.origin, true, "video.mp4", int64(len(data))); code != 422 {
@@ -190,7 +192,7 @@ func TestSaveDownloadNeverPublishesPartialOrClobbersOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, reader := range []io.Reader{failedDownloadReader{}, strings.NewReader("short")} {
-		if err := saveDownloadedStream(path, reader, 100); err == nil {
+		if err := desktopclient.SaveDownloadedStream(path, reader, 100); err == nil {
 			t.Fatal("partial save accepted")
 		}
 		got, _ := os.ReadFile(path)
@@ -199,7 +201,7 @@ func TestSaveDownloadNeverPublishesPartialOrClobbersOnFailure(t *testing.T) {
 		}
 	}
 	data := bytes.Repeat([]byte{0, 255, 77}, 1<<19)
-	if err := saveDownloadedStream(path, bytes.NewReader(data), int64(len(data))); err != nil {
+	if err := desktopclient.SaveDownloadedStream(path, bytes.NewReader(data), int64(len(data))); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(path)
@@ -214,20 +216,20 @@ func TestSaveDownloadNeverPublishesPartialOrClobbersOnFailure(t *testing.T) {
 
 func TestSavedDownloadLocationSurvivesDefaultSnapshot(t *testing.T) {
 	profile := t.TempDir()
-	chosen := SavedDownload{ID: testBrowserFileID, Name: "movie.mp4", Path: filepath.Join(t.TempDir(), "movie.mp4")}
-	if err := rememberDownload(profile, chosen, false); err != nil {
+	chosen := desktopclient.SavedDownload{ID: testBrowserFileID, Name: "movie.mp4", Path: filepath.Join(t.TempDir(), "movie.mp4")}
+	if err := desktopclient.RememberDownload(profile, chosen, false); err != nil {
 		t.Fatal(err)
 	}
 	fallback := chosen
 	fallback.Path = filepath.Join(t.TempDir(), "fallback.mp4")
-	if err := rememberDownload(profile, fallback, true); err != nil {
+	if err := desktopclient.RememberDownload(profile, fallback, true); err != nil {
 		t.Fatal(err)
 	}
-	got, err := readSavedDownload(profile, testBrowserFileID)
+	got, err := desktopclient.ReadSavedDownload(profile, testBrowserFileID)
 	if err != nil || got.Path != chosen.Path {
 		t.Fatal("chosen destination lost", err)
 	}
-	if _, err := readSavedDownload(profile, "../outside"); err == nil {
+	if _, err := desktopclient.ReadSavedDownload(profile, "../outside"); err == nil {
 		t.Fatal("path escape accepted")
 	}
 }
@@ -249,7 +251,7 @@ func TestCompletedDownloadsRemainAvailableAfterVMStops(t *testing.T) {
 	if err = os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, _ := json.Marshal(map[string]any{"tabs": []any{}, "downloads": []browserDownloadInfo{{ID: testBrowserFileID, Name: "video.mp4", State: "saved", Path: guestPath(path)}}})
+	snapshot, _ := json.Marshal(map[string]any{"tabs": []any{}, "downloads": []desktopclient.BrowserDownloadInfo{{ID: testBrowserFileID, Name: "video.mp4", State: "saved", Path: guestPath(path)}}})
 	if _, err = s.browserStateForHost(snapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -273,21 +275,21 @@ func TestCompletedDownloadsRemainAvailableAfterVMStops(t *testing.T) {
 
 func TestNativeSaveUsesAuthenticatedControllerAndPersistsChosenPath(t *testing.T) {
 	s := testServer(t)
-	lock, err := openControllerLock(s.profile, os.O_CREATE|os.O_RDWR)
+	lock, err := desktopclient.OpenControllerLock(s.profile, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if err := lockController(lock); err != nil {
+	if err := desktopclient.LockController(lock); err != nil {
 		t.Fatal(err)
 	}
-	defer unlockController(lock)
+	defer desktopclient.UnlockController(lock)
 	server := httptest.NewServer(s.handler())
 	defer server.Close()
 	endpoint, _ := url.Parse(server.URL)
 	port, _ := strconv.Atoi(endpoint.Port())
 	s.origin = "http://localhost:" + endpoint.Port()
-	if err := writePrivate(filepath.Join(s.profile, "control.json"), controlFile{Port: port, Token: s.token, PID: os.Getpid()}); err != nil {
+	if err := writePrivate(filepath.Join(s.profile, "control.json"), desktopclient.ControlFile{Port: port, Token: s.token, PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
 	directory, err := filepath.EvalSymlinks(t.TempDir())
@@ -300,10 +302,21 @@ func TestNativeSaveUsesAuthenticatedControllerAndPersistsChosenPath(t *testing.T
 	if err = os.WriteFile(source, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = rememberDownload(s.profile, SavedDownload{ID: testBrowserFileID, Name: "source.mp4", Path: source}, false); err != nil {
+	if err = desktopclient.RememberDownload(s.profile, desktopclient.SavedDownload{ID: testBrowserFileID, Name: "source.mp4", Path: source}, false); err != nil {
 		t.Fatal(err)
 	}
-	result, err := BrowserFile(s.configPath, "save", testBrowserFileID, destination)
+	// A client launched with the same profile must never consume the
+	// full application's files, even if the picker supplied a local ID.
+	for _, conn := range []string{"", "local"} {
+		leaked := filepath.Join(directory, "wrong-client-"+conn+".mp4")
+		if _, err := desktopclient.RemoteFiles(s.configPath, conn).BrowserFile("save", testBrowserFileID, leaked); err == nil {
+			t.Errorf("client accepted the local controller for %q", conn)
+		}
+		if _, err := os.Stat(leaked); !os.IsNotExist(err) {
+			t.Error("local download reached the wrong client")
+		}
+	}
+	result, err := desktopclient.BrowserFile(s.configPath, "save", testBrowserFileID, destination)
 	if err != nil || result.Path != destination {
 		t.Fatal(result, err)
 	}
@@ -312,13 +325,13 @@ func TestNativeSaveUsesAuthenticatedControllerAndPersistsChosenPath(t *testing.T
 	if !bytes.Equal(saved, data) || !bytes.Equal(original, data) {
 		t.Fatal("save changed source or bytes")
 	}
-	record, err := readSavedDownload(s.profile, testBrowserFileID)
+	record, err := desktopclient.ReadSavedDownload(s.profile, testBrowserFileID)
 	if err != nil || record.Path != destination {
 		t.Fatal("chosen path not persisted", err)
 	}
 	s.account.lock()
 	refused := filepath.Join(directory, "locked.mp4")
-	if _, err = BrowserFile(s.configPath, "save", testBrowserFileID, refused); err == nil {
+	if _, err = desktopclient.BrowserFile(s.configPath, "save", testBrowserFileID, refused); err == nil {
 		t.Fatal("locked native export accepted")
 	}
 	if _, err = os.Stat(refused); !os.IsNotExist(err) {

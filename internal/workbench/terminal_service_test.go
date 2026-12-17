@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
 func (m *terminalManager) start(cmd *exec.Cmd, workspace, kind string) (*terminalSession, error) {
@@ -380,7 +382,7 @@ func newControlledSession() (*terminalSession, *controlledTerminal) {
 
 func startControlledTerminal(t *testing.T, manager *terminalManager, previous *terminalSession, background bool, kind string) *terminalSession {
 	t.Helper()
-	input := terminalRequest{afterLogin: previous, BackgroundLogin: background}
+	input := terminalRequest{TerminalRequest: controlapi.TerminalRequest{BackgroundLogin: background}, afterLogin: previous}
 	if kind == "claude-login" && !background {
 		input.loginDraft = &claudeSelection{}
 	}

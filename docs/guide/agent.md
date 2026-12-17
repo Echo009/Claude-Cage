@@ -31,7 +31,7 @@ keywords: Agent CLI JSON 自动化 配置 接口 安装 诊断 修复 capabiliti
 
 `agent capabilities` 输出本构建的协议版本、操作清单、输入字段和退出码，不启动后台或创建配置。首次配置与每次升级后都先读取一次。机器阅读入口为 `/agent.md`、`/llms.txt`、`/llms-full.txt`，使用 Cage 的外部 Agent 从本页开始。
 
-所有 `agent` 命令自动输出 JSON，`--json` 可省略。示例把 `cage` 作为占位命令；执行时替换为上表路径。`--config /absolute/path/config.json` 明确选择配置；省略时使用 `CLAUDE_CAGE_CONFIG`，再省略则使用用户主目录下的 `.claude-cage/config.json`。每次输出中的 `config_path` 是实际目标。桌面配置的远端选择不会改变这个目标；管理服务器时，也可通过下文的 desktop / selected 范围管理桌面连接，或在授权的 SSH 通道内运行服务器接口。
+所有 `agent` 命令自动输出 JSON，`--json` 可省略。示例把 `cage` 作为占位命令；执行时替换为上表路径。`--config /absolute/path/config.json` 明确选择配置；省略时使用 `CLAUDE_CAGE_CONFIG`，两者都未设置时，完整版使用 `~/.claude-cage/config.json`，轻量客户端使用 `~/.claude-cage/client/config.json`。每次输出中的 `config_path` 是实际目标。桌面配置的远端选择不会改变这个目标；管理服务器时，也可通过下文的 desktop / selected 范围管理桌面连接，或在授权的 SSH 通道内运行服务器接口。
 
 ## 下载、校验与安装
 
@@ -80,7 +80,7 @@ cage agent host.inspect
 
 `cage agent doctor` 在安装环境之前也会复用同一探测，给出 `host_virtualization_*` 检查：`ok` 表示本机可以运行 Debian 环境；`blocked` 附带 `host.inspect` 的原因与处理方法（Cage 不会修改系统功能或启动设置）；`unknown` 表示当前上下文无法观测主机（如受限沙箱），不是不支持的结论；轻量客户端与容器运行时为 `not_applicable`。`--scope desktop|selected` 读取所选目标的快照，不以本机探测代替目标主机的检查。`host.inspect` 在无法观测主机时返回 `undetermined: true`。
 
-`init` 仅创建缺失的默认配置，已有有效配置会保留，损坏配置会报错。`cage agent service.start` 启动缺失的本机控制服务，复用同一构建的现有服务，遇到不匹配的构建会报错。此时虚拟机保持原来的状态，Agent 完成配置后可调用 `environment.start`。用户在主机终端运行 `cage start` 则会一并启动本机虚拟机，等待环境就绪。`doctor` 只读取当前状态。[主机终端命令](workbench.md#后台服务与运行环境)
+在完整版中，`init` 仅创建缺失的默认配置，已有有效配置会保留，损坏配置会报错。`cage agent service.start` 启动缺失的本机控制服务，复用同一构建的现有服务，遇到不匹配的构建会报错。此时虚拟机保持原来的状态，Agent 完成配置后可调用 `environment.start`。用户在主机终端运行 `cage start` 则会一并启动本机虚拟机，等待环境就绪。`doctor` 只读取当前状态。[主机终端命令](workbench.md#后台服务与运行环境)
 
 `service.start` 继承调用者进程所在的权限与沙箱上下文，无法脱离调用者沙箱运行；在受限的 Agent 沙箱中仅放开 Cage 配置目录的写入权限不足以调用系统虚拟化接口或运行虚拟机。若 Agent 运行在受限沙箱内，请在宿主普通环境中启动原生 Cage 桌面应用，让后台服务在沙箱外运行后再由 Agent 连接操作。`host.inspect` 是在当前 CLI 进程内执行的本地探测：在 macOS 受限沙箱中读取 `kern.hv_support` 可能返回权限错误（如 `Operation not permitted`），这只说明当前调用上下文无权检测，不代表主机缺乏虚拟化或已运行的原生桌面后台不可用；不要据此触发重建、重装或误判主机不兼容，应在普通终端运行 `sysctl kern.hv_support` 核对，或结合已运行原生后台的 `status`、`guest.options` 判断状态（`guest.options` 返回 `available: false` 也反映当前环境就绪状态，而非硬件虚拟化检测结果）。
 
@@ -279,10 +279,18 @@ cage agent diagnostics --output /absolute/path/new-cage-diagnostics.zip
 | --- | --- |
 | `local`，完整应用默认 | 明确 config_path 对应的本机工作负载，固定本机，不跟随 SSH 切换。 |
 | `desktop` | 完整应用的桌面连接配置、SSH 主机、本机信任和原生窗口队列。需要桌面连接服务运行。 |
-| `selected` | 完整应用桌面当前选择的环境，必须带 `--connection`，值取 client.context.connection_id。切换后旧代次被拒绝。 |
+| `selected` | 完整版或轻量客户端已选中的环境。用 `--connection` 传入 `client.context` 返回的 `connection_id`。断开、重连或切换后需重新读取。 |
 | `client`，轻量客户端默认 | 轻量客户端的连接服务；业务请求必须带当前 `--connection`，连接管理请求可不带。 |
 
-完整应用的 `--config` 仍指原主配置；desktop 范围会定位对应的 desktop-entry 服务。轻量客户端使用自己安装包中的 CLI，默认配置为 `~/.claude-cage/client/config.json`。需要桌面窗口时，Agent 可以用正常系统启动方式打开 Cage，再继续接口操作；没有要求用户必须亲手打开窗口。
+完整版的 `--config` 指向主配置。`desktop` 范围会找到相应的桌面连接服务。
+
+轻量客户端仅支持 `client` 和 `selected`。请打开轻量客户端，用它随附的命令行管理连接。`init` 仅准备客户端目录，`host.inspect` 返回 `not_applicable`。连接服务由客户端启动，`service.start` 会提示打开客户端。
+
+1. 调用 `client.hosts` 查看已保存的主机，或用 `client.hosts.create` 添加主机。
+2. 向 `client.connect` 传入 `host_id`，在 `client.context` 中查看连接进度。按可信渠道核对 SSH 指纹。空白主机需先征得用户同意，再传入 `deploy: true` 部署。
+3. 等待 `connection.state` 为 `connected`，再用本次的 `connection_id` 访问已选主机。调用 `client.disconnect` 时也要传入这个值。断开连接后，服务器上的任务继续运行。
+
+以下示例用完整版管理连接。轻量客户端将前两条命令的 `desktop` 换成 `client`。
 
 ```sh
 cage agent call client.context --scope desktop
@@ -308,7 +316,7 @@ cage agent call settings.get --scope selected --connection 当前连接代次
 | Tailscale 与 SSH 公钥 | tailscale.get，以及 install/connect/login/disconnect/logout/control-server/add-key/remove-key；自建控制服务器字段为 control_url（空字符串恢复官方），公钥字段为 key。 |
 | 浏览器首页 | browser.preferences.get/set；set 立即更新浏览器，失败保留旧值，长度限制与界面一致。settings.patch 单独修改首页时复用同一保存流程。 |
 | Cookie、权限、扩展、收藏 | browser.cookies/settings/extensions；favorites.get/change。Cookie 的 mode、scope、id、cookieKey 与界面相同；mode 为 set 时在 cookie 中给出 name、value、domain、path、secure、httpOnly、sameSite（Strict/Lax/None，可省略）和 expires（Unix 秒，省略为会话 Cookie），带 cookieKey 表示编辑该条。set 只写入 id 所指网站标签自身的会话和站点，规则与界面相同；partitioned 暂不支持，会被明确拒绝。value 属于敏感数据，应通过私有管道传入。 |
-| SSH 主机与部署、指纹核对、连接与切换 | desktop 范围 client.hosts、client.hosts.create、client.candidate/commit/cancel/disconnect/local-stop；更新/删除主机使用 PUT/DELETE /api/client/hosts/主机ID。保留同一连接代次、候选、指纹和本机任务去留规则。 |
+| SSH 主机与部署、指纹核对、连接与切换 | 两个客户端均有 `client.hosts`、`client.hosts.create` 和 `client.disconnect`。完整版用 `client.candidate/commit/cancel` 切换，轻量端用 `client.connect` 连接。更新或删除主机用 `PUT/DELETE /api/client/hosts/主机ID`。 |
 | 已归档会话、名称、固定、账户切换 | request 访问 /api/cli/sessions 和 /api/cli/sessions/会话ID/{metadata,account,archive,restore,purge,open}。 |
 | 文件选择、主题导入导出、App 更新 | native.submit 调现有 chooseFolder、importTheme、exportTheme、appUpdate 等原生 action。系统选择器和签名检查照常执行。 |
 

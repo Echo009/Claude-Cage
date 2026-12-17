@@ -74,6 +74,9 @@ export const backendMessageKeys = [
   ...browserControlFailureCodes,
   // A running VM whose base share unmounted. Restart is not implied.
   "share.unmounted",
+  "容器文件共享连接失败",
+  "请重试启动。若仍失败，请管理员检查服务器的 FUSE 挂载和 AppArmor 拒绝记录。",
+
   "客机磁盘空间不足，无法保存浏览器主页。请在设置的“环境与恢复”中查看客机磁盘用量并清理 APT 安装包缓存，再重新检测。",
   "无法读取客机磁盘用量",
   "安装包缓存未能清理，请确认 APT 空闲后重新盘点",
@@ -303,6 +306,7 @@ export const backendMessageKeys = [
   "节点已应用；启动 Cage 环境后完成联网检查",
   "代理节点已保存，外网尚未恢复；请重新检查联网条件：{0}",
   "随附的 Mihomo 核心未通过配置校验，请核对节点协议和参数；可在设置的“日志与诊断”中导出诊断包查看校验记录；原配置已保留",
+  "代理核心未能完成配置校验，请重试或查看“日志与诊断”。",
   "Cage 代理端口已被占用，请更换独立端口",
   "无法启动 Cage 自带代理核心",
   "代理核心启动失败，请查看私有代理日志",

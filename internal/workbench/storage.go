@@ -9,6 +9,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
@@ -132,12 +133,7 @@ func (s *Server) recoverEnvironmentStorage(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-type storageChangeRequest struct {
-	Directory string `json:"directory"`
-	Previous  string `json:"previous"`
-	Migrate   bool   `json:"migrate"`
-	Missing   bool   `json:"missing"`
-}
+type storageChangeRequest = controlapi.StorageChangeRequest
 
 func (s *Server) environmentStorage(w http.ResponseWriter, r *http.Request) {
 	if !s.localVMStorage() {

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 )
 
@@ -43,14 +44,14 @@ func gatewayFixture(t *testing.T) (*Server, *gatewayLocalFixture) {
 		_, _ = w.Write([]byte(`{"upstream":"local-controller"}`))
 	}))
 	t.Cleanup(f.endpoint.Close)
-	s.remote = newDesktopGateway(s.profile, f)
-	t.Cleanup(s.remote.close)
+	s.remote = desktopclient.NewDesktopGateway(s.profile, f)
+	t.Cleanup(s.remote.Close)
 	return s, f
 }
 
 func (f *gatewayLocalFixture) Attach(ctx context.Context, controllerID string) (*remotehost.Session, error) {
 	if controllerID != f.status.ControllerID {
-		return nil, errViewChanged
+		return nil, desktopclient.ErrViewChanged
 	}
 	return f.Connect(ctx)
 }
@@ -73,17 +74,17 @@ func (f *gatewayLocalFixture) ReleaseOwnedIdle(context.Context, DesktopLocalStat
 	return f.owned, nil
 }
 
-func candidateState(t *testing.T, d *desktopGateway, want string) *desktopCandidate {
+func candidateState(t *testing.T, d *desktopclient.DesktopGateway, want string) *desktopclient.DesktopCandidate {
 	t.Helper()
 	deadline := time.Now().Add(time.Second * 5)
 	for time.Now().Before(deadline) {
-		c := d.context().Candidate
+		c := d.Context().Candidate
 		if c != nil && c.Connection.State == want {
 			return c
 		}
 		time.Sleep(time.Millisecond * 5)
 	}
-	t.Fatalf("candidate did not reach %s: %+v", want, d.context().Candidate)
+	t.Fatalf("candidate did not reach %s: %+v", want, d.Context().Candidate)
 	return nil
 }
 
@@ -91,21 +92,21 @@ func gatewayRequest(s *Server, path, generation string) *httptest.ResponseRecord
 	r := httptest.NewRequest("GET", s.origin+path, nil)
 	r.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
 	if generation != "" {
-		r.Header.Set(connectionHeader, generation)
+		r.Header.Set(desktopclient.ConnectionHeader, generation)
 	}
 	w := httptest.NewRecorder()
 	s.handler().ServeHTTP(w, r)
 	return w
 }
 
-func chooseLocal(t *testing.T, d *desktopGateway, id string) string {
+func chooseLocal(t *testing.T, d *desktopclient.DesktopGateway, id string) string {
 	t.Helper()
-	c, e := d.prepare(switchRequest{ConnectionID: id, Mode: "local"})
+	c, e := d.Prepare(desktopclient.SwitchRequest{ConnectionID: id, Mode: "local"})
 	if e != nil {
 		t.Fatal(e)
 	}
 	candidateState(t, d, "connected")
-	if e = d.commit(context.Background(), switchRequest{ConnectionID: id, CandidateID: c.ID}); e != nil {
+	if e = d.Commit(context.Background(), desktopclient.SwitchRequest{ConnectionID: id, CandidateID: c.ID}); e != nil {
 		t.Fatal(e)
 	}
 	return c.ID
@@ -113,9 +114,9 @@ func chooseLocal(t *testing.T, d *desktopGateway, id string) string {
 
 func TestDesktopCandidateFailurePreservesLiveViewAndStaleLocalIDs(t *testing.T) {
 	s, f := gatewayFixture(t)
-	d := s.remote.desktop
-	none := d.context().ConnectionID
-	if c := d.context(); c.Mode != "none" || c.ConnectionID == "" || f.connections.Load() != 0 {
+	d := s.remote.Desktop
+	none := d.Context().ConnectionID
+	if c := d.Context(); c.Mode != "none" || c.ConnectionID == "" || f.connections.Load() != 0 {
 		t.Fatal("cold shell started a local controller", c)
 	}
 	if got := gatewayRequest(s, "/api/account", none); got.Code != 409 {
@@ -126,11 +127,11 @@ func TestDesktopCandidateFailurePreservesLiveViewAndStaleLocalIDs(t *testing.T) 
 		t.Fatal("selected view did not go to the local controller", got.Code, got.Body.String())
 	}
 	// The SSH connector fails on our nonexistent fixture key, before network access.
-	host, err := s.remote.store.Upsert(remotehost.HostProfile{Name: "fixture", Host: "127.0.0.1", Port: 22, User: "cage", Auth: remotehost.AuthConfig{Kind: "key_file", IdentityFile: filepath.Join(t.TempDir(), "absent")}})
+	host, err := s.remote.Store.Upsert(remotehost.HostProfile{Name: "fixture", Host: "127.0.0.1", Port: 22, User: "cage", Auth: remotehost.AuthConfig{Kind: "key_file", IdentityFile: filepath.Join(t.TempDir(), "absent")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	remote, err := d.prepare(switchRequest{ConnectionID: local, Mode: "remote", HostID: host.ID})
+	remote, err := d.Prepare(desktopclient.SwitchRequest{ConnectionID: local, Mode: "remote", HostID: host.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,19 +139,19 @@ func TestDesktopCandidateFailurePreservesLiveViewAndStaleLocalIDs(t *testing.T) 
 	if got := gatewayRequest(s, "/api/status", remote.ID); got.Code != 409 {
 		t.Fatal("uncommitted target dispatched a business API", got.Code)
 	}
-	if err = d.commit(context.Background(), switchRequest{ConnectionID: local, CandidateID: remote.ID, LocalAction: "stop"}); err == nil {
+	if err = d.Commit(context.Background(), desktopclient.SwitchRequest{ConnectionID: local, CandidateID: remote.ID, LocalAction: "stop"}); err == nil {
 		t.Fatal("failed candidate could stop or replace the current view")
 	}
 	if got := gatewayRequest(s, "/api/status", local); got.Code != 200 || f.commands.Load() != 2 || f.suspended.Load() != 0 {
 		t.Fatal("candidate failure affected the live view")
 	}
-	if err = d.cancelCandidate(switchRequest{ConnectionID: local, CandidateID: remote.ID}); err != nil {
+	if err = d.CancelCandidate(desktopclient.SwitchRequest{ConnectionID: local, CandidateID: remote.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if err = d.disconnect(context.Background(), switchRequest{ConnectionID: local}); err != nil {
+	if err = d.Disconnect(context.Background(), desktopclient.SwitchRequest{ConnectionID: local}); err != nil {
 		t.Fatal(err)
 	}
-	second := chooseLocal(t, d, d.context().ConnectionID)
+	second := chooseLocal(t, d, d.Context().ConnectionID)
 	if second == local || f.suspended.Load() != 1 {
 		t.Fatal("local reconnection reused a generation or failed to suspend the old view")
 	}
@@ -166,8 +167,8 @@ func TestDesktopCandidateFailurePreservesLiveViewAndStaleLocalIDs(t *testing.T) 
 
 func TestDesktopRemoteCommitRequiresDecisionBeforeReleasingObservedLocal(t *testing.T) {
 	s, f := gatewayFixture(t)
-	d := s.remote.desktop
-	original := chooseLocal(t, d, d.context().ConnectionID)
+	d := s.remote.Desktop
+	original := chooseLocal(t, d, d.Context().ConnectionID)
 	f.status = DesktopLocalStatus{Available: true, Known: true, Running: true, ServiceRunning: true, LiveTerminals: 1, ControllerID: "current-controller"}
 	// Supply a completed transport here; SSH key authentication and forwarding
 	// are tested by remotehost's real SSH fixture. This test owns the commit race.
@@ -176,17 +177,17 @@ func TestDesktopRemoteCommitRequiresDecisionBeforeReleasingObservedLocal(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	candidate := &desktopTarget{id: "remote-generation", mode: "remote", ctx: ctx, cancel: cancel, session: session}
-	d.mu.Lock()
-	d.pending = candidate
-	d.mu.Unlock()
-	in := switchRequest{ConnectionID: original, CandidateID: candidate.id, LocalAction: "auto"}
-	if err := d.commit(context.Background(), in); err == nil {
+	candidate := &desktopclient.DesktopTarget{Id: "remote-generation", Mode: "remote", Ctx: ctx, Cancel: cancel, Session: session}
+	d.Mu.Lock()
+	d.Pending = candidate
+	d.Mu.Unlock()
+	in := desktopclient.SwitchRequest{ConnectionID: original, CandidateID: candidate.Id, LocalAction: "auto"}
+	if err := d.Commit(context.Background(), in); err == nil {
 		t.Fatal("auto released a busy local controller")
 	}
 	in.LocalAction = "stop"
 	in.LocalControllerID = "obsolete-controller"
-	if err := d.commit(context.Background(), in); err == nil {
+	if err := d.Commit(context.Background(), in); err == nil {
 		t.Fatal("obsolete controller ID stopped the replacement")
 	}
 	in.LocalControllerID = f.status.ControllerID
@@ -197,28 +198,28 @@ func TestDesktopRemoteCommitRequiresDecisionBeforeReleasingObservedLocal(t *test
 		if got := gatewayRequest(s, "/api/status", original); got.Code != http.StatusConflict {
 			t.Fatal("another window admitted a business request while releasing the local controller")
 		}
-		return errDesktopLocalLocked
+		return desktopclient.ErrDesktopLocalLocked
 	}
-	if err := d.commit(context.Background(), in); !errors.Is(err, errDesktopLocalLocked) {
+	if err := d.Commit(context.Background(), in); !errors.Is(err, desktopclient.ErrDesktopLocalLocked) {
 		t.Fatalf("locked account result %v", err)
 	}
-	if d.context().ConnectionID != original || f.suspended.Load() != 0 {
+	if d.Context().ConnectionID != original || f.suspended.Load() != 0 {
 		t.Fatal("failed stop changed current selection")
 	}
 	if got := gatewayRequest(s, "/api/status", original); got.Code != http.StatusOK {
 		t.Fatal("failed stop left admission frozen for the retained local view")
 	}
 	in.LocalAction = "keep"
-	if err := d.commit(context.Background(), in); err != nil {
+	if err := d.Commit(context.Background(), in); err != nil {
 		t.Fatal(err)
 	}
-	if now := d.context(); now.Mode != "remote" || now.ConnectionID != candidate.id || now.Candidate != nil || f.suspended.Load() != 1 {
+	if now := d.Context(); now.Mode != "remote" || now.ConnectionID != candidate.Id || now.Candidate != nil || f.suspended.Load() != 1 {
 		t.Fatalf("incorrect committed view or unsuspended previous view: %+v", now)
 	}
 	if got := gatewayRequest(s, "/api/status", original); got.Code != 409 {
 		t.Fatal("old local request reached selected remote")
 	}
-	if err := d.disconnect(context.Background(), switchRequest{ConnectionID: original}); err == nil {
+	if err := d.Disconnect(context.Background(), desktopclient.SwitchRequest{ConnectionID: original}); err == nil {
 		t.Fatal("stale disconnect closed remote selection")
 	}
 }
@@ -227,27 +228,27 @@ func TestRemoteToRemoteSwitchHonorsBackgroundLocalDecision(t *testing.T) {
 	for _, action := range []string{"keep", "stop"} {
 		t.Run(action, func(t *testing.T) {
 			s, local := gatewayFixture(t)
-			d := s.remote.desktop
+			d := s.remote.Desktop
 			local.status = DesktopLocalStatus{Known: true, Available: true, ServiceRunning: true, Running: true, LiveTerminals: 1, ControllerID: "background-controller"}
 			// Use already authenticated views to isolate the decision made after
 			// B's handshake while A is still the selected workbench.
-			remoteView := func(id string) *desktopTarget {
+			remoteView := func(id string) *desktopclient.DesktopTarget {
 				ctx, cancel := context.WithCancel(context.Background())
 				session, err := local.Connect(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
-				return &desktopTarget{id: id, mode: "remote", ctx: ctx, cancel: cancel, session: session}
+				return &desktopclient.DesktopTarget{Id: id, Mode: "remote", Ctx: ctx, Cancel: cancel, Session: session}
 			}
 			a, b := remoteView("remote-A"), remoteView("remote-B")
-			d.mu.Lock()
-			d.generation, d.active, d.pending = a.id, a, b
-			d.mu.Unlock()
-			request := switchRequest{ConnectionID: a.id, CandidateID: b.id, LocalAction: "auto"}
-			if err := d.commit(context.Background(), request); err == nil {
+			d.Mu.Lock()
+			d.Generation, d.Active, d.Pending = a.Id, a, b
+			d.Mu.Unlock()
+			request := desktopclient.SwitchRequest{ConnectionID: a.Id, CandidateID: b.Id, LocalAction: "auto"}
+			if err := d.Commit(context.Background(), request); err == nil {
 				t.Fatal("background local work did not require an explicit choice")
 			}
-			if got := gatewayRequest(s, "/api/status", a.id); got.Code != http.StatusOK {
+			if got := gatewayRequest(s, "/api/status", a.Id); got.Code != http.StatusOK {
 				t.Fatal("A became unavailable while waiting for the local decision")
 			}
 			request.LocalAction, request.LocalControllerID = action, local.status.ControllerID
@@ -257,18 +258,18 @@ func TestRemoteToRemoteSwitchHonorsBackgroundLocalDecision(t *testing.T) {
 				if !stop || expected.ControllerID != local.status.ControllerID {
 					t.Fatal("stopped the wrong controller")
 				}
-				if got := gatewayRequest(s, "/api/status", a.id); got.Code != http.StatusOK {
+				if got := gatewayRequest(s, "/api/status", a.Id); got.Code != http.StatusOK {
 					t.Fatal("A was released before the local stop completed")
 				}
 				return nil
 			}
-			if err := d.commit(context.Background(), request); err != nil {
+			if err := d.Commit(context.Background(), request); err != nil {
 				t.Fatal(err)
 			}
 			if (action == "stop" && stops != 1) || (action == "keep" && stops != 0) || local.suspended.Load() != 0 {
 				t.Fatalf("incorrect workload action: stop count %d, account suspensions %d", stops, local.suspended.Load())
 			}
-			if d.context().ConnectionID != b.id || a.ctx.Err() == nil {
+			if d.Context().ConnectionID != b.Id || a.Ctx.Err() == nil {
 				t.Fatal("successful commit did not switch exclusively to B")
 			}
 		})
@@ -287,13 +288,13 @@ func TestRemoteAutoReleasesOnlyOwnedLocalService(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := gatewayFixture(t)
-			d := s.remote.desktop
+			d := s.remote.Desktop
 			f.status = DesktopLocalStatus{Known: true, Available: true, ServiceRunning: true, ControllerID: "idle-service"}
 			f.owned = tc.owned
 			if tc.localView {
-				chooseLocal(t, d, d.context().ConnectionID)
+				chooseLocal(t, d, d.Context().ConnectionID)
 			}
-			err := d.leaveLocal(context.Background(), switchRequest{LocalAction: "auto"}, d.active)
+			err := d.LeaveLocal(context.Background(), desktopclient.SwitchRequest{LocalAction: "auto"}, d.Active)
 			if err != nil || f.suspended.Load() != tc.wantSuspend {
 				t.Fatalf("auto used the wrong owner or directly stopped a controller: err=%v suspensions=%d", err, f.suspended.Load())
 			}
@@ -338,7 +339,7 @@ func TestDesktopGatewayCloseReleasesIdleLocalControllerRegardlessOfOrigin(t *tes
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := gatewayFixture(t)
-			d := s.remote.desktop
+			d := s.remote.Desktop
 			f.status = tc.status
 			f.owned = false
 			released := 0
@@ -358,13 +359,13 @@ func TestDesktopGatewayCloseReleasesIdleLocalControllerRegardlessOfOrigin(t *tes
 				if err != nil {
 					t.Fatal(err)
 				}
-				d.mu.Lock()
-				d.active = &desktopTarget{id: "remote-1", mode: "remote", ctx: ctx, cancel: cancel, session: session}
-				d.mu.Unlock()
+				d.Mu.Lock()
+				d.Active = &desktopclient.DesktopTarget{Id: "remote-1", Mode: "remote", Ctx: ctx, Cancel: cancel, Session: session}
+				d.Mu.Unlock()
 			} else {
-				chooseLocal(t, d, d.context().ConnectionID)
+				chooseLocal(t, d, d.Context().ConnectionID)
 			}
-			d.close()
+			d.Close()
 			want := 0
 			if tc.wantRelease {
 				want = 1

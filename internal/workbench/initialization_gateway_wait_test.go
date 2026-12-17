@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 )
 
@@ -28,7 +29,7 @@ func (p *initializationGatewayTransport) RoundTrip(r *http.Request) (*http.Respo
 	req.Header.Del("Cookie")
 	req.Header.Set("Origin", p.target.origin)
 	req.AddCookie(&http.Cookie{Name: p.target.cookieName(), Value: p.target.session})
-	req.AddCookie(&http.Cookie{Name: p.target.cookieName() + "-desktop", Value: trustedViewProof(p.target.token)})
+	req.AddCookie(&http.Cookie{Name: p.target.cookieName() + "-desktop", Value: desktopclient.TrustedViewProof(p.target.token)})
 	if p.forwarded != nil {
 		p.forwarded <- req.Context()
 	}
@@ -39,14 +40,14 @@ func (p *initializationGatewayTransport) RoundTrip(r *http.Request) (*http.Respo
 	return response, nil
 }
 
-func initializationGatewayTarget(id string, s *Server, p *initializationGatewayTransport) *desktopTarget {
+func initializationGatewayTarget(id string, s *Server, p *initializationGatewayTransport) *desktopclient.DesktopTarget {
 	ctx, cancel := context.WithCancel(context.Background())
 	session := &remotehost.Session{
 		Origin: s.origin, Context: ctx, Transport: p,
 		Client:   &http.Client{Transport: p},
 		Manifest: remotehost.PublicManifest{Platform: "windows", InstanceID: id},
 	}
-	return &desktopTarget{id: id, mode: "local", ctx: ctx, cancel: cancel, session: session}
+	return &desktopclient.DesktopTarget{Id: id, Mode: "local", Ctx: ctx, Cancel: cancel, Session: session}
 }
 
 func TestInitializationCompletionGatewaySwitchCancelsWaitingRequest(t *testing.T) {
@@ -61,16 +62,16 @@ func TestInitializationCompletionGatewaySwitchCancelsWaitingRequest(t *testing.T
 		newTransport := &initializationGatewayTransport{target: newController}
 		oldTarget := initializationGatewayTarget("old-initialization-view", oldController, oldTransport)
 		newTarget := initializationGatewayTarget("new-initialization-view", newController, newTransport)
-		defer oldTarget.close()
-		defer newTarget.close()
-		gateway := &desktopGateway{generation: oldTarget.id, active: oldTarget, pending: newTarget}
+		defer oldTarget.Close()
+		defer newTarget.Close()
+		gateway := &desktopclient.DesktopGateway{Generation: oldTarget.Id, Active: oldTarget, Pending: newTarget}
 		shell := testServer(t)
-		shell.remote = &remoteGateway{desktop: gateway}
+		shell.remote = &desktopclient.Gateway{Desktop: gateway}
 		request := func(generation string) *http.Request {
 			r := httptest.NewRequest(http.MethodPost, shell.origin+"/api/environment/initialization", strings.NewReader(`{"action":"complete"}`))
 			r.Header.Set("Origin", shell.origin)
 			r.Header.Set("Content-Type", "application/json")
-			r.Header.Set(connectionHeader, generation)
+			r.Header.Set(desktopclient.ConnectionHeader, generation)
 			r.AddCookie(&http.Cookie{Name: shell.cookieName(), Value: shell.session})
 			return r
 		}
@@ -82,20 +83,20 @@ func TestInitializationCompletionGatewaySwitchCancelsWaitingRequest(t *testing.T
 				oldController.op.Unlock()
 			}
 		}()
-		done := initializationWaitStart(shell, request(oldTarget.id))
+		done := initializationWaitStart(shell, request(oldTarget.Id))
 		forwarded := <-oldTransport.forwarded
 		initializationWaitPending(t, done)
 		time.Sleep(6 * time.Second)
 		initializationWaitPending(t, done)
-		if err := gateway.commit(context.Background(), switchRequest{ConnectionID: oldTarget.id, CandidateID: newTarget.id}); err != nil {
+		if err := gateway.Commit(context.Background(), desktopclient.SwitchRequest{ConnectionID: oldTarget.Id, CandidateID: newTarget.Id}); err != nil {
 			t.Fatal(err)
 		}
 		w := initializationWaitResult(t, done)
-		if w.Code < 400 || forwarded.Err() == nil || oldTarget.ctx.Err() == nil {
-			t.Fatalf("switch failed to revoke the waiting request: status=%d forwarded=%v target=%v", w.Code, forwarded.Err(), oldTarget.ctx.Err())
+		if w.Code < 400 || forwarded.Err() == nil || oldTarget.Ctx.Err() == nil {
+			t.Fatalf("switch failed to revoke the waiting request: status=%d forwarded=%v target=%v", w.Code, forwarded.Err(), oldTarget.Ctx.Err())
 		}
-		if gateway.context().ConnectionID != newTarget.id || oldTransport.calls != 1 || newTransport.calls != 0 {
-			t.Fatalf("old request was redirected or replayed: generation=%s old_calls=%d new_calls=%d", gateway.context().ConnectionID, oldTransport.calls, newTransport.calls)
+		if gateway.Context().ConnectionID != newTarget.Id || oldTransport.calls != 1 || newTransport.calls != 0 {
+			t.Fatalf("old request was redirected or replayed: generation=%s old_calls=%d new_calls=%d", gateway.Context().ConnectionID, oldTransport.calls, newTransport.calls)
 		}
 		initializationWaitUnchanged(t, oldController, oldBefore)
 		initializationWaitUnchanged(t, newController, newBefore)
@@ -113,12 +114,12 @@ func TestInitializationCompletionGatewaySwitchCancelsWaitingRequest(t *testing.T
 		// The stale generation stays rejected; only a fresh request explicitly
 		// addressed to the new generation can complete the new controller.
 		stale := httptest.NewRecorder()
-		shell.handler().ServeHTTP(stale, request(oldTarget.id))
+		shell.handler().ServeHTTP(stale, request(oldTarget.Id))
 		if stale.Code != http.StatusConflict || oldTransport.calls != 1 || newTransport.calls != 0 {
 			t.Fatalf("stale generation reached a controller: %d", stale.Code)
 		}
 		fresh := httptest.NewRecorder()
-		shell.handler().ServeHTTP(fresh, request(newTarget.id))
+		shell.handler().ServeHTTP(fresh, request(newTarget.Id))
 		if fresh.Code != http.StatusOK || !strings.Contains(fresh.Body.String(), `"completed":true`) || newTransport.calls != 1 {
 			t.Fatalf("fresh selected request failed: %d %s", fresh.Code, fresh.Body.String())
 		}

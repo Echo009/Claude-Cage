@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
 type hostCLIFocus struct {
@@ -133,7 +135,7 @@ func (s *Server) hostCLILogin(ctx context.Context, c *hostCLIConn) error {
 			return c.event(hostCLIEvent{Type: "exit", Message: "Claude 账号已登录，可使用 Claude Code。"})
 		}
 	}
-	t, err := s.createTerminal(terminalRequest{Kind: "claude-login", ClaudeAccountID: loginID, BackgroundLogin: true, requestContext: ctx})
+	t, err := s.createTerminal(terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude-login", ClaudeAccountID: loginID, BackgroundLogin: true}, requestContext: ctx})
 	if err != nil {
 		return err
 	}

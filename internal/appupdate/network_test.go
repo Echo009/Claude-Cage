@@ -59,7 +59,7 @@ func TestHostUpdateUsesProxyWithoutCageProfile(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", proxy.URL)
 	t.Setenv("NO_PROXY", "")
 	t.Setenv("no_proxy", "")
-	client := updateClient(filepath.Join(t.TempDir(), "not-configured.json"))
+	client := Updater{}.updateClient(filepath.Join(t.TempDir(), "not-configured.json"))
 	defer client.CloseIdleConnections()
 	tr := client.Transport.(*updateTransport).host.(*http.Transport)
 	tr.TLSClientConfig = origin.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
@@ -170,9 +170,21 @@ func TestLiveAboutWithStoppedCageProxy(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	got := CheckAbout(ctx, filepath.Join(t.TempDir(), "not-configured.json"))
+	got := Updater{}.CheckAbout(ctx, filepath.Join(t.TempDir(), "not-configured.json"))
 	if got.Source.Status == "failed" || !validCommit(got.Source.Commit) || got.Release.Status == "failed" || got.Release.Version == "" {
 		t.Fatalf("host-only check: %+v", got)
 	}
 	t.Logf("Host-only update check succeeded with no Cage profile: source=%s release=%s prerelease=%t", got.Source.Status, got.Release.Version, got.Release.Prerelease)
+}
+
+func TestMetadataWithoutLocalRuntimePreservesHostFailure(t *testing.T) {
+	hostErr := errors.New("host connection closed")
+	transport := &updateTransport{host: roundTrip(func(*http.Request) (*http.Response, error) {
+		return nil, hostErr
+	}), hostTimeout: time.Second}
+	client := updateHTTPClient(transport)
+	defer client.CloseIdleConnections()
+	if _, err := client.Get(releasesURL); !errors.Is(err, hostErr) {
+		t.Fatalf("remote client lost original host error: %v", err)
+	}
 }

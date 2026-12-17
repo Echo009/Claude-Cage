@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 // These tests use the real middleware, handler, and private record writer, but
@@ -48,7 +49,7 @@ func initializationWaitHTTPRequest(s *Server, ctx context.Context, action string
 	r.Header.Set("Origin", s.origin)
 	r.Header.Set("Content-Type", "application/json")
 	r.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
-	r.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: trustedViewProof(s.token)})
+	r.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: desktopclient.TrustedViewProof(s.token)})
 	return r
 }
 

@@ -312,7 +312,7 @@ function AccountNameForm({ profile, busy, perform, change }) {
   </form>;
 }
 
-function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, cancelDraft, removeAccount, openAccountBrowser, onConfirm, redact }) {
+function ProfileCard({ proxySources, accountBrowsers, desktopNetwork, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, cancelDraft, removeAccount, openAccountBrowser, onConfirm, redact }) {
   const tr = useTranslation();
   const [renaming, setRenaming] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
@@ -329,7 +329,7 @@ function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reor
   const isDraft = !fromTerminal && !profile.email && ["pending", "signed_out", "duplicate"].includes(profile.status);
   const savedLabel = label.trim() || profile.email;
   const usage = useUsageCheck(profile, usageEnvironment, perform, change);
-  const canOpenBrowser = desktopNetwork && !profile.desktop_dedicated_network;
+  const canOpenBrowser = accountBrowsers && !profile.desktop_dedicated_network;
   const codeStatusTitle = profile.code_unlinked ? tr("Code 待授权") : "Code · " + (statusLabels[profile.status] ? tr(statusLabels[profile.status]) : tr("状态未知"));
   const desktopStatusTitle = profile.desktop_status === "ready" ? tr("Desktop 已授权")
     : profile.desktop_status === "identity_conflict" ? tr("Desktop 登录身份不匹配")
@@ -509,7 +509,7 @@ function ProfileCard({ proxySources, desktopNetwork, profile, index, total, reor
   </article>;
 }
 
-export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, running, environmentBusy, tabs, login, enrollmentID, returnToLogin, cancelLogin, openAccountBrowser, onConfirm, onLoginTab, onStatus, terminalVisible }) {
+export function ClaudeAccountsPanel({ proxySources, accountBrowsers, desktopNetwork, store, running, environmentBusy, tabs, login, enrollmentID, returnToLogin, cancelLogin, openAccountBrowser, onConfirm, onLoginTab, onStatus, terminalVisible }) {
   const tr = useTranslation();
   const { accounts, detected, detectionStatus, detectionError, loginNotice, usageRunning, usageUnavailable, load, error } = store;
   const [busy, setBusy] = useState(false);
@@ -723,7 +723,7 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
       </InlineSelect></label>}
       <div><button className="primary" disabled={busy || !!environment || !nodeAvailable || browserNameHidden || browserFirst && !browserLabel.trim()}>
         {tr(browserFirst ? "创建并打开浏览器" : "开始授权")}</button>
-        {desktopNetwork && (browserFirst || !store.hideNames) && <button type="button" disabled={busy} onClick={() => setBrowserFirst(!browserFirst)}>
+        {accountBrowsers && (browserFirst || !store.hideNames) && <button type="button" disabled={busy} onClick={() => setBrowserFirst(!browserFirst)}>
           {tr(browserFirst ? "直接授权" : "先在浏览器核验出口")}
         </button>}
         <button type="button" onClick={()=>setAdding(false)}>{tr("取消")}</button></div>
@@ -754,7 +754,7 @@ export function ClaudeAccountsPanel({ proxySources, desktopNetwork, store, runni
         {detected && <DetectedProfile key={detected.identity} profile={detected} usageEnvironment={usageEnvironment} busy={busy || environmentBusy || !!environment}
           perform={perform} change={load}
           join={() => perform(joinDetected)} />}
-        {accounts?.map((profile, index) => <ProfileCard proxySources={proxySources} desktopNetwork={desktopNetwork} key={profile.id} profile={profile} index={index} total={accounts.length} reorderable={reorderable} dragState={dragState} onDragStart={onDragStart} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} onMove={moveAccount} environment={environment} usageEnvironment={usageEnvironment}
+        {accounts?.map((profile, index) => <ProfileCard proxySources={proxySources} accountBrowsers={accountBrowsers} desktopNetwork={desktopNetwork} key={profile.id} profile={profile} index={index} total={accounts.length} reorderable={reorderable} dragState={dragState} onDragStart={onDragStart} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} onMove={moveAccount} environment={environment} usageEnvironment={usageEnvironment}
           busy={busy || environmentBusy || Boolean(enrollmentID)} perform={perform} change={load} login={login} cancelDraft={cancelDraft} removeAccount={removeAccount} openAccountBrowser={openAccountBrowser} onConfirm={onConfirm} redact={redact}
           active={activeCounts.get(profile.id)?.all || 0} defaultActive={activeCounts.get(profile.id)?.fromDefault || 0} />)}
       </QuotaClock>

@@ -12,7 +12,6 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
-	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
@@ -38,7 +37,15 @@ type desktopEntry struct {
 }
 
 func (s *Server) accountDesktopsSupported() bool {
-	return !containerenv.Configured(s.profile)
+	// Both the VM and the cloud container run the same systemd user
+	// sessions. A client-only controller has no guest of its own.
+	return !s.clientOnly
+}
+
+// A dedicated route requires the local VM egress gate. An account window
+// in a cloud container uses the environment route, with its own HOME.
+func (s *Server) accountNetworksSupported() bool {
+	return s.localVMStorage()
 }
 
 func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
@@ -229,6 +236,9 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 	if starting {
 		scope = "shared"
 		if account.DesktopDedicatedNetwork {
+			if !s.accountNetworksSupported() {
+				return errUnsupportedAccountNetwork
+			}
 			scope = "dedicated"
 		}
 		if account.ProxyNodeID != "" {

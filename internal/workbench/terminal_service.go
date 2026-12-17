@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/cliconversation"
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
@@ -33,15 +35,7 @@ var (
 type terminalRequest struct {
 	browserInstanceID string
 	programStatusID   string
-	BackgroundLogin   bool    `json:"background_login,omitempty"`
-	LoginProxyNode    *string `json:"login_proxy_node,omitempty"`
-	Workspace         string  `json:"workspace"`
-	Kind              string  `json:"kind"`
-	ClaudeAccountID   string  `json:"claude_account_id"`
-	AutoHandoff       *bool   `json:"auto_handoff,omitempty"`
-	// Worktree opts a new official Claude Code terminal into its own Git
-	// worktree. Absent means none; "" asks for a generated local name.
-	Worktree       *string `json:"worktree,omitempty"`
+	controlapi.TerminalRequest
 	loginDraft     *claudeSelection
 	afterLogin     *terminalSession
 	sharedID       string
@@ -527,7 +521,7 @@ func (s *Server) createTerminal(input terminalRequest) (*terminalSession, error)
 
 // Caller holds the environment operation lock through PTY publication.
 func (s *Server) createTerminalLocked(input terminalRequest) (*terminalSession, error) {
-	if input.LoginProxyNode != nil && (input.Kind != "claude-login" || input.ClaudeAccountID != "" || *input.LoginProxyNode != "" && !s.accountDesktopsSupported()) {
+	if input.LoginProxyNode != nil && (input.Kind != "claude-login" || input.ClaudeAccountID != "" || *input.LoginProxyNode != "" && !s.accountNetworksSupported()) {
 		return nil, errors.New("仅可为新增的 Linux 账号选择代理节点")
 	}
 	var sharedRecord *mobileRecord

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 )
 
@@ -30,16 +31,16 @@ func (s *Server) browserStateForHost(body []byte) ([]byte, error) {
 		root := s.environmentDir()
 		for _, record := range downloads {
 			encoded, _ := json.Marshal(record)
-			var item browserDownloadInfo
+			var item desktopclient.BrowserDownloadInfo
 			if json.Unmarshal(encoded, &item) != nil {
 				continue
 			}
-			if item.State != "saved" || !browserFileID.MatchString(item.ID) || !browserDownloadName(item.Name) || item.Path != guestPath(filepath.Join(root, "Downloads", item.Name)) {
+			if item.State != "saved" || !desktopclient.BrowserFileID.MatchString(item.ID) || !desktopclient.BrowserDownloadName(item.Name) || item.Path != guestPath(filepath.Join(root, "Downloads", item.Name)) {
 				continue
 			}
 			hostPath := filepath.Join(root, "Downloads", item.Name)
-			if _, err := readSavedDownload(s.profile, item.ID); err != nil {
-				_ = rememberDownload(s.profile, SavedDownload{ID: item.ID, Name: item.Name, Path: hostPath}, true)
+			if _, err := desktopclient.ReadSavedDownload(s.profile, item.ID); err != nil {
+				_ = desktopclient.RememberDownload(s.profile, desktopclient.SavedDownload{ID: item.ID, Name: item.Name, Path: hostPath}, true)
 			}
 			if paths.Windows() && hostPath != item.Path {
 				record["path"], _ = json.Marshal(hostPath)

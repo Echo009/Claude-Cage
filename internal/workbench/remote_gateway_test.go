@@ -9,12 +9,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestRemoteHostManagementKeepsLocalSessionAndOriginBoundary(t *testing.T) {
 	s := testServer(t)
-	s.remote = newRemoteGateway(s.profile)
-	defer s.remote.manager.Close()
+	s.remote = desktopclient.NewGateway(s.profile)
+	defer s.remote.Manager.Close()
 	s.account.lock()
 	if got := request(s, "GET", "/api/client/hosts", "", "", false).Code; got != 401 {
 		t.Fatalf("unauthenticated host list: %d", got)
@@ -25,18 +27,18 @@ func TestRemoteHostManagementKeepsLocalSessionAndOriginBoundary(t *testing.T) {
 	if got := request(s, "POST", "/api/client/disconnect", "https://untrusted.example", "{}", true).Code; got != 403 {
 		t.Fatalf("cross-origin connection mutation: %d", got)
 	}
-	s.remote.setRemote(true)
+	s.remote.SetRemote(true)
 	if got := request(s, "POST", "/api/start", s.origin, "{}", true).Code; got != 409 {
 		t.Fatalf("disconnected remote fell back to local start: %d", got)
 	}
 	if job := s.jobs.snapshot(); job.ID != "" {
 		t.Fatal("disconnected remote created a local job")
 	}
-	s.remote.setRemote(false)
+	s.remote.SetRemote(false)
 	r := httptest.NewRequest("POST", s.origin+"/api/stop", strings.NewReader("{}"))
 	r.Header.Set("Origin", s.origin)
 	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set(connectionHeader, "previous-remote-connection")
+	r.Header.Set(desktopclient.ConnectionHeader, "previous-remote-connection")
 	r.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
 	w := httptest.NewRecorder()
 	s.handler().ServeHTTP(w, r)
@@ -59,10 +61,10 @@ func TestDesktopGatewayForwardsOnlySandboxedPluginSVGIcons(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	s := testServer(t)
-	s.remote = newDesktopGateway(s.profile, &gatewayLocalFixture{endpoint: upstream})
-	t.Cleanup(s.remote.close)
-	d := s.remote.desktop
-	generation := chooseLocal(t, d, d.context().ConnectionID)
+	s.remote = desktopclient.NewDesktopGateway(s.profile, &gatewayLocalFixture{endpoint: upstream})
+	t.Cleanup(s.remote.Close)
+	d := s.remote.Desktop
+	generation := chooseLocal(t, d, d.Context().ConnectionID)
 
 	icon := gatewayRequest(s, "/api/host-tools/icon?name=system-status&connection="+generation, "")
 	if icon.Code != http.StatusOK || icon.Header().Get("Content-Type") != "image/svg+xml" || icon.Body.String() != svg {
@@ -140,22 +142,48 @@ func TestRemoteDownloadsAreScopedToPersistentInstance(t *testing.T) {
 	profile := t.TempDir()
 	first := ClientContext{Mode: "remote", InstanceID: strings.Repeat("a", 64)}
 	second := ClientContext{Mode: "remote", InstanceID: strings.Repeat("b", 64)}
-	one, err := clientDownloadProfile(profile, first)
+	one, err := desktopclient.ClientDownloadProfile(profile, first)
 	if err != nil {
 		t.Fatal(err)
 	}
-	two, err := clientDownloadProfile(profile, second)
+	two, err := desktopclient.ClientDownloadProfile(profile, second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved := SavedDownload{ID: testBrowserFileID, InstanceID: first.InstanceID, Name: "project.zip", Path: filepath.Join(t.TempDir(), "project.zip")}
-	if err := rememberDownload(one, saved, false); err != nil {
+	saved := desktopclient.SavedDownload{ID: testBrowserFileID, InstanceID: first.InstanceID, Name: "project.zip", Path: filepath.Join(t.TempDir(), "project.zip")}
+	if err := desktopclient.RememberDownload(one, saved, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readSavedDownload(two, saved.ID); !os.IsNotExist(err) {
+	if _, err := desktopclient.ReadSavedDownload(two, saved.ID); !os.IsNotExist(err) {
 		t.Fatal("another host inherited the local file", err)
 	}
-	if _, err := clientDownloadProfile(profile, ClientContext{Mode: "remote", InstanceID: "../../private"}); err == nil {
+	if _, err := desktopclient.ClientDownloadProfile(profile, ClientContext{Mode: "remote", InstanceID: "../../private"}); err == nil {
 		t.Fatal("invalid instance path accepted")
+	}
+}
+
+func TestSelectedRoutesFollowPinnedConnection(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/agent/routes" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"routes":["GET /api/selected-only"]}`))
+	}))
+	defer upstream.Close()
+	s := testServer(t)
+	s.remote = desktopclient.NewDesktopGateway(s.profile, &gatewayLocalFixture{endpoint: upstream})
+	t.Cleanup(s.remote.Close)
+	s.desktopEntry = true
+	generation := chooseLocal(t, s.remote.Desktop, s.remote.Desktop.Context().ConnectionID)
+	for _, conn := range []string{"", "local", generation, "stale"} {
+		w := gatewayRequest(s, "/api/agent/routes", conn)
+		want := http.StatusOK
+		if conn == "stale" {
+			want = http.StatusConflict
+		}
+		if w.Code != want || strings.Contains(w.Body.String(), "/api/selected-only") != (conn == generation) {
+			t.Errorf("selected=%t stale=%t: routes %d", conn == generation, conn == "stale", w.Code)
+		}
 	}
 }

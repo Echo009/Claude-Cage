@@ -14,9 +14,10 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
-	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 //go:embed guest_hostname.py
@@ -36,7 +37,7 @@ type hostnameChange struct {
 }
 
 func (s *Server) canManageGuestHostname(r *http.Request) bool {
-	return requestConnection(r) == "local" && s.localVMStorage() && !s.storageRecoveryStatus().Required
+	return desktopclient.RequestConnection(r) == "local" && s.localVMStorage() && !s.storageRecoveryStatus().Required
 }
 
 func (s *Server) hostnameChangePath() string {
@@ -278,21 +279,6 @@ func (s *Server) startHostnameEnvironment() error {
 		return nil
 	}
 	return err
-}
-
-func (s *Server) writeHostnameMetadata(ctx context.Context, instance string, profile *guestprofile.Profile, identityHostname, profileHostname string) error {
-	err := s.withEnvironmentLima(func(l *vm.Lima) error {
-		return l.SetGuestHostname(ctx, instance, identityHostname)
-	})
-	if err != nil {
-		return fmt.Errorf("写入 Lima 启动元数据失败: %w", err)
-	}
-	next := *profile
-	next.Hostname = profileHostname
-	if err := guestprofile.Replace(s.profile, &next); err != nil {
-		return fmt.Errorf("写入设备配置失败: %w", err)
-	}
-	return nil
 }
 
 func (s *Server) finishHostnameChange(ctx context.Context, change hostnameChange) error {

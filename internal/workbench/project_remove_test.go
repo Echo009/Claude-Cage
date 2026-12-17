@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func removeProjectRequest(t *testing.T, s *Server, path string, want int) {
@@ -238,7 +240,7 @@ func TestAgentProjectRemovalUsesSharedOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	input, _ := json.Marshal(map[string]string{"workspace": path})
-	if _, err := AgentCall(t.Context(), s.configPath, "project.remove", input); err != nil {
+	if _, err := desktopclient.AgentCall(t.Context(), s.configPath, "project.remove", input); err != nil {
 		t.Fatal(err)
 	}
 	paths, err := s.projectPaths()

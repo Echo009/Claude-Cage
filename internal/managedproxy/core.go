@@ -152,7 +152,18 @@ func validateCoreConfig(parent context.Context, profile, core, dir, config strin
 	host.HideCommandWindow(cmd)
 	cmd.Env = coreEnvironment(dir)
 	log := diagnostics.New(profile)
-	output := log.Stream("proxy-validation", "error")
+	// Mihomo also prints "test failed" on file I/O errors. Require a proxy
+	// parser diagnostic for this candidate before suggesting a node edit.
+	var proxyError, rejected bool
+	output := diagnostics.NewStreamWithConsumer(log, "proxy-validation", "error", nil, func(line string) bool {
+		if strings.Contains(line, ` level=error msg="proxy `) {
+			proxyError = true
+		}
+		if line == "configuration file "+config+" test failed" {
+			rejected = true
+		}
+		return false
+	})
 	cmd.Stdout, cmd.Stderr = output, output
 	err := cmd.Run()
 	_ = output.Close()
@@ -169,10 +180,10 @@ func validateCoreConfig(parent context.Context, profile, core, dir, config strin
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		_ = log.Record("error", "proxy-validation", fmt.Sprintf("exit_code=%d %s", exit.ExitCode(), exit.ProcessState))
-		if exit.Exited() {
+		if exit.Exited() && rejected && proxyError {
 			return &validationFailure{"随附的 Mihomo 核心未通过配置校验，请核对节点协议和参数；可在设置的“日志与诊断”中导出诊断包查看校验记录；原配置已保留", exit}
 		}
-		return &validationFailure{"代理核心启动失败，请查看私有代理日志", exit}
+		return &validationFailure{"代理核心未能完成配置校验，请重试或查看“日志与诊断”。", exit}
 	}
 	cause := &coreError{stage: "启动配置校验", err: err}
 	_ = log.Record("error", "proxy-validation", cause.Error())

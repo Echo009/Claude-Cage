@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
@@ -24,56 +25,9 @@ var (
 
 type browserInputError struct{ error }
 
-// browserCookieInput is one cookie to add or edit. Value is sensitive: it is
-// forwarded to the guest only and never logged or echoed in errors.
-type browserCookieInput struct {
-	Name        string  `json:"name"`
-	Value       string  `json:"value"`
-	Domain      string  `json:"domain"`
-	Path        string  `json:"path"`
-	Secure      bool    `json:"secure,omitempty"`
-	HTTPOnly    bool    `json:"httpOnly,omitempty"`
-	SameSite    string  `json:"sameSite,omitempty"`
-	Expires     float64 `json:"expires,omitempty"`
-	Partitioned bool    `json:"partitioned,omitempty"`
-}
+type browserCookieInput = controlapi.BrowserCookieInput
 
-type browserInput struct {
-	Incognito      bool                `json:"incognito,omitempty"`
-	Enabled        *bool               `json:"enabled,omitempty"`
-	CookieKey      string              `json:"cookieKey,omitempty"`
-	CookieKeys     []string            `json:"cookieKeys,omitempty"`
-	Cookie         *browserCookieInput `json:"cookie,omitempty"`
-	Scope          string              `json:"scope,omitempty"`
-	Query          string              `json:"query,omitempty"`
-	Page           int                 `json:"page,omitempty"`
-	Limit          int                 `json:"limit,omitempty"`
-	Range          string              `json:"range,omitempty"`
-	StartTime      float64             `json:"startTime,omitempty"`
-	EndTime        float64             `json:"endTime,omitempty"`
-	Left           string              `json:"left,omitempty"`
-	Right          string              `json:"right,omitempty"`
-	ID             string              `json:"id"`
-	URL            string              `json:"url"`
-	X              int                 `json:"x,omitempty"`
-	Y              int                 `json:"y,omitempty"`
-	DeltaX         int                 `json:"deltaX,omitempty"`
-	DeltaY         int                 `json:"deltaY,omitempty"`
-	Width          int                 `json:"width,omitempty"`
-	Height         int                 `json:"height,omitempty"`
-	Scale          float64             `json:"scale,omitempty"`
-	Workspace      string              `json:"workspace,omitempty"`
-	ProjectID      string              `json:"project_id,omitempty"`
-	ProjectGrant   string              `json:"grant,omitempty"`
-	Text           string              `json:"text,omitempty"`
-	Mode           string              `json:"mode,omitempty"`
-	Target         string              `json:"target,omitempty"`
-	Session        string              `json:"session,omitempty"`
-	Context        string              `json:"context,omitempty"`
-	Sequence       int                 `json:"sequence"`
-	SelectionStart int                 `json:"selectionStart,omitempty"`
-	SelectionEnd   int                 `json:"selectionEnd,omitempty"`
-}
+type browserInput = controlapi.BrowserInput
 
 func (s *Server) browserClient() *browserClient {
 	s.mu.Lock()

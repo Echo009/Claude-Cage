@@ -19,16 +19,9 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
-	"github.com/Lee-xeo/Claude-Cage/internal/durable"
-	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/coreos/go-semver/semver"
-	"github.com/mattn/go-isatty"
-	"github.com/sirupsen/logrus"
-
-	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 	"github.com/lima-vm/lima/v2/pkg/driver/external/server"
 	"github.com/lima-vm/lima/v2/pkg/driverutil"
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
 	"github.com/lima-vm/lima/v2/pkg/imgutil/nativeimgutil"
 	"github.com/lima-vm/lima/v2/pkg/instance"
 	"github.com/lima-vm/lima/v2/pkg/limatmpl"
@@ -40,11 +33,18 @@ import (
 	"github.com/lima-vm/lima/v2/pkg/sshutil"
 	"github.com/lima-vm/lima/v2/pkg/store"
 	"github.com/lima-vm/lima/v2/pkg/yqutil"
+	"github.com/mattn/go-isatty"
+	"github.com/sirupsen/logrus"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/durable"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/limaembed"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
+	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 // Lima runs VMs with the Lima built into agent-vm, as limactl's commands
@@ -367,7 +367,7 @@ func (l *Lima) ValidateName(name string) error {
 		return err
 	}
 	if stable := os.Getenv("CAGE_LOGICAL_LIMA_HOME"); stable == "" || filepath.Clean(home) != filepath.Clean(stable) {
-		if physical, physErr := cage.StoragePhysicalPath(home); physErr == nil {
+		if physical, physErr := storagepath.Physical(home); physErr == nil {
 			home = physical
 		}
 	}
@@ -508,13 +508,8 @@ func (l *Lima) Clone(ctx context.Context, from, to string) error {
 	return err
 }
 
-// IdentityInfo describes the current persisted hardware/machine identity of a
-// Lima instance without starting it.
-type IdentityInfo struct {
-	VMType          string
-	Identity        *guestidentity.Identity
-	HasVZIdentifier bool
-}
+// IdentityInfo is the hardware identity read from a Lima instance.
+type IdentityInfo = guestprofile.IdentityInfo
 
 // WithLimaAt runs fn on the VMs of the Lima home home, as cmd/cage passes it
 // to Lima: logical is set when home must stay unresolved

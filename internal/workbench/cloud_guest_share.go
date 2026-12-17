@@ -13,13 +13,11 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
-	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"golang.org/x/net/http/httpguts"
-)
 
-// This namespace exists only in the Linux guest. Never resolve its paths on
-// the server host or persist them as grants across connections.
-const clientMountRoot = "/run/client-projects"
+	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+)
 
 var clientMountID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var errClientMountGone = errors.New("本机项目共享已断开，请在本机重新选择文件夹")
@@ -35,7 +33,7 @@ type guestClientMount struct {
 func (m *guestClientMount) live() bool { return m.ready && m.ctx.Err() == nil }
 
 func isClientMountPath(path string) bool {
-	return path == clientMountRoot || strings.HasPrefix(path, clientMountRoot+"/")
+	return path == desktopclient.ClientMountRoot || strings.HasPrefix(path, desktopclient.ClientMountRoot+"/")
 }
 
 func (s *Server) clientMountWorkspace(path string) (string, error) {
@@ -84,7 +82,7 @@ func (s *Server) recoverClientMounts(ctx context.Context) error {
 		return nil
 	}
 	const recoverScript = `set -eu
-root=` + clientMountRoot + `
+root=` + desktopclient.ClientMountRoot + `
 [ ! -L "$root" ] || exit 1
 [ -d "$root" ] || exit 0
 for p in "$root"/*; do
@@ -119,7 +117,7 @@ func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "本机项目标识无效", http.StatusBadRequest)
 		return
 	}
-	path := clientMountRoot + "/" + id
+	path := desktopclient.ClientMountRoot + "/" + id
 	if r.Method == http.MethodGet {
 		if _, err := s.clientMountWorkspace(path); err != nil {
 			http.Error(w, "本机项目尚未连接", http.StatusConflict)
@@ -166,7 +164,7 @@ func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
 	// teardown removes it. Never let an old cwd accept writes into the cloud.
 	target := shellescape.Quote(path)
 	setup, finishSetup := context.WithTimeout(ctx, 10*time.Second)
-	_, err := s.guest(setup, "sudo -n install -d -m 0755 "+clientMountRoot+" && sudo -n mkdir -m 000 -- "+target)
+	_, err := s.guest(setup, "sudo -n install -d -m 0755 "+desktopclient.ClientMountRoot+" && sudo -n mkdir -m 000 -- "+target)
 	finishSetup()
 	if err != nil {
 		http.Error(w, "无法准备云端容器挂载位置", http.StatusConflict)

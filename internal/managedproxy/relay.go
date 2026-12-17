@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
 const (
@@ -20,22 +22,8 @@ const (
 	relayURLTestTolerance = 50
 )
 
-// RelayGroup defines an automatic relay pool for a non-exit hop.
-// Exactly one of SourceID (dynamic source pool) or NodeIDs (explicit ordered
-// node pool) is set.
-type RelayGroup struct {
-	Strategy string   `json:"strategy"`
-	SourceID string   `json:"source_id,omitempty"`
-	NodeIDs  []string `json:"node_ids,omitempty"`
-}
-
-// RouteHop is one persisted hop in an explicit multi-hop route.
-// Exactly one of NodeID or Relay is set. The final hop is always a fixed node
-// matching Store.Selected.
-type RouteHop struct {
-	NodeID string      `json:"node_id,omitempty"`
-	Relay  *RelayGroup `json:"relay,omitempty"`
-}
+type RelayGroup = controlapi.RelayGroup
+type RouteHop = controlapi.RouteHop
 
 // ResolvedHop describes a validated hop ready for Mihomo config generation and
 // status reporting.

@@ -6,17 +6,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
-// StorageTransition identifies one cold move. Runtime state is captured before
-// the journal is published and survives process termination with that journal.
-type StorageTransition struct {
-	ID          string          `json:"id"`
-	Source      string          `json:"source"`
-	Destination string          `json:"destination"`
-	Backup      string          `json:"backup"`
-	State       json.RawMessage `json:"state,omitempty"`
-}
+type StorageTransition = storagepath.Transition
 
 type StorageRuntimeSnapshot struct {
 	State    json.RawMessage
@@ -42,7 +36,7 @@ var ErrStorageRuntimeRecovery = errors.New("环境迁移需要客机管理助手
 // RecoverStorage resolves the durable journal using its owning runtime. Plain
 // filesystem callers leave a native VM transaction intact until this succeeds.
 func RecoverStorage(ctx context.Context, profile string, runtime StorageRuntime) error {
-	if _, err := os.Stat(filepath.Join(profile, pendingFile)); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(profile, storagepath.PendingFile)); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err

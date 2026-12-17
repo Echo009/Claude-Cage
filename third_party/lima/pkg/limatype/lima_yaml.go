@@ -7,12 +7,12 @@ import (
 	"net"
 	"runtime"
 
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
-
 	"github.com/lima-vm/go-qcow2reader/image"
 	"github.com/opencontainers/go-digest"
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sys/cpu"
+
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 type LimaYAML struct {

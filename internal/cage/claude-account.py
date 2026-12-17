@@ -2731,7 +2731,7 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
                 return 0
             raise ValueError("not the default subscription configuration")
     binary = os.environ.get("CAGE_CLI_BINARY") if os.name == "nt" else shutil.which("claude", path=env["PATH"])
-    if not binary:
+    if not binary or _runtime["incomplete_claude_launcher"](binary):
         if _runtime["claude_installing"]():
             raise ClaudeCLIInstalling("Claude is being installed")
         raise ClaudeCLINotInstalled("Claude is not installed")

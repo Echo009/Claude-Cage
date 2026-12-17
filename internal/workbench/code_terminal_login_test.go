@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 )
 
 // Two independent sign-ins may resolve to the same (manual-only) account.
@@ -289,5 +291,65 @@ func TestObservedLoginDoesNotActOnAReassignedTerminal(t *testing.T) {
 				t.Fatalf("the new session cannot accept input: %v", err)
 			}
 		})
+	}
+}
+
+func TestCloudBackgroundLoginUsesDedicatedBrowser(t *testing.T) {
+	s := testServer(t)
+	s.ready = true
+	home := t.TempDir()
+	project, _ := filepath.EvalSymlinks(t.TempDir())
+	s.preferences.Workspace = project
+	if err := writePrivate(filepath.Join(s.profile, "environment.json"), map[string]string{"directory": project}); err != nil {
+		t.Fatal(err)
+	}
+	engine := filepath.Join(home, "podman")
+	r, err := containerenv.Configure(s.profile, containerenv.Config{Engine: "podman", Executable: engine, Image: "sha256:" + strings.Repeat("a", 64), CPUs: 1, MemoryBytes: 1 << 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	installContainerFixture(t, engine, r, true)
+	var opened string
+	s.desktopAction = func(_ context.Context, instance string, a claudeAccount, action string) error {
+		if action != "browser" || instance != a.BrowserInstanceID || a.ProxyNodeID != "" {
+			t.Errorf("unexpected browser %s", instance)
+		}
+		opened = instance
+		return nil
+	}
+	s.claudeAccounts.probe = func(_ context.Context, id string) (claudeGuestSnapshot, error) {
+		if id == "default" {
+			return claudeGuestSnapshot{}, nil
+		}
+		return claudeGuestSnapshot{LoggedIn: true, Email: "cloud@example.org"}, nil
+	}
+	mobileTestSSHRewrite(t, s, home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}, func(command string) string {
+		if strings.Contains(command, "claude-account login") && strings.Contains(command, "ACCOUNT_BROWSER=") {
+			return "read confirmation"
+		}
+		return "exit 1"
+	})
+	t.Cleanup(func() { s.beginClose(); s.terminals.close(); s.activities.Wait() })
+	w := request(s, "POST", "/api/terminals", s.origin, `{"kind":"claude-login","background_login":true,"login_proxy_node":""}`, true)
+	var session struct {
+		ID      string
+		Browser string `json:"browser_instance_id"`
+		Account string `json:"claude_account_id"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &session) != nil || !validClaudeID(opened) || session.Browser != opened {
+		t.Fatalf("missing login target: %d %s", w.Code, w.Body)
+	}
+	terminal := s.terminals.get(session.ID)
+	if terminal == nil {
+		t.Fatal("authorization did not wait for its own browser")
+	}
+	if err := terminal.enqueueInput(t.Context(), "confirmed\r"); err != nil {
+		t.Fatal(err)
+	}
+	s.terminals.workers.Wait()
+	list, err := s.loadClaudeAccounts()
+	a := list.find(session.Account)
+	if err != nil || a == nil || a.Status != "ready" || a.BrowserInstanceID != opened || list.PendingLogin != "" || s.terminals.get(session.ID) != nil {
+		t.Fatal("login did not return a bound account", list, err)
 	}
 }

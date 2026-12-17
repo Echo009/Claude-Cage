@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
@@ -103,6 +104,10 @@ func parseAPTFailure(log string) *aptEvidence {
 		}
 	}
 	for i := start; i >= 0 && len(ev.tail) < aptTailLines; i-- {
+		// A short final attempt can otherwise inherit an earlier download error.
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "APT_RETRY ") {
+			break
+		}
 		if line := strings.TrimSpace(aptEndpointNote.ReplaceAllString(lines[i], "")); line != "" {
 			ev.tail = append([]string{clip(line, aptTailLineBytes)}, ev.tail...)
 		}
@@ -205,7 +210,7 @@ func packageInstallFailure(action string, cause error, log string) error {
 // loop) before reporting these, so the other process is long-running.
 const (
 	// PackageManagerBusyRecovery is Job.Recovery for that failure.
-	PackageManagerBusyRecovery = "package-manager-busy"
+	PackageManagerBusyRecovery = controlapi.PackageManagerBusyRecovery
 	aptLockBusyCode            = "package.lock.busy"
 	aptLockBusyReason          = "环境中另一个软件包管理进程（例如首次开机的系统自动更新）在限定等待时间内仍未释放 APT 或 dpkg 锁"
 	aptLockBusyNext            = "该进程结束后锁会自动释放，请稍等几分钟后重新启动环境；Cage 不会删除锁文件或结束该进程，请不要手动删除。"

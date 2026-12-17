@@ -10,13 +10,14 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/transfermeta"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
@@ -45,15 +46,6 @@ func (b *fileControlStderr) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-var terminalFileID = regexp.MustCompile(`^[a-f0-9]{16}$`)
-
-func validFileTargetID(target, id string) bool {
-	if target == "terminal" {
-		return terminalFileID.MatchString(id)
-	}
-	return browserFileID.MatchString(id)
-}
-
 func desktopFileSocket(desktopID string) (string, error) {
 	switch desktopID {
 	case "", "default":
@@ -67,7 +59,7 @@ func desktopFileSocket(desktopID string) (string, error) {
 }
 
 func (s *Server) rememberDesktopFileOwner(id, desktopID string) {
-	if !browserFileID.MatchString(id) {
+	if !desktopclient.BrowserFileID.MatchString(id) {
 		return
 	}
 	if desktopID == "default" {
@@ -486,7 +478,7 @@ func (s *Server) fileInputAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "桌面实例标识无效", 400)
 		return
 	}
-	if !(action == "start" && (input.Target == "browser" && input.ID != "" && len(input.ID) <= 256 || input.Target == "desktop")) && !validFileTargetID(input.Target, input.ID) {
+	if !(action == "start" && (input.Target == "browser" && input.ID != "" && len(input.ID) <= 256 || input.Target == "desktop")) && !desktopclient.ValidFileTargetID(input.Target, input.ID) {
 		http.Error(w, "文件目标无效", 400)
 		return
 	}
@@ -598,7 +590,7 @@ func (s *Server) rememberDesktopDownloads(result map[string]any) {
 		item, _ := value.(map[string]any)
 		id, _ := item["id"].(string)
 		name, _ := item["name"].(string)
-		if !browserFileID.MatchString(id) || !browserFileName(name) {
+		if !desktopclient.BrowserFileID.MatchString(id) || !desktopclient.BrowserFileName(name) {
 			continue
 		}
 		item["target"] = "desktop"
@@ -615,7 +607,7 @@ func (s *Server) resolveSharedDesktopDownload(item map[string]any, id, name stri
 		return
 	}
 	// A host receipt survives a change of download directory or a Save As.
-	if saved, err := readSavedDownload(s.profile, id); err == nil {
+	if saved, err := desktopclient.ReadSavedDownload(s.profile, id); err == nil {
 		item["name"], item["path"] = saved.Name, saved.Path
 		return
 	}
@@ -625,7 +617,7 @@ func (s *Server) resolveSharedDesktopDownload(item map[string]any, id, name stri
 		return
 	}
 	hostPath := filepath.Join(root, "Downloads", name)
-	if err := rememberDownload(s.profile, SavedDownload{ID: id, Name: name, Path: hostPath}, true); err != nil {
+	if err := desktopclient.RememberDownload(s.profile, desktopclient.SavedDownload{ID: id, Name: name, Path: hostPath}, true); err != nil {
 		item["state"], item["retryable"], item["error"] = "failed", false, "无法记录这次下载的本机保存位置。"
 		return
 	}
@@ -634,7 +626,7 @@ func (s *Server) resolveSharedDesktopDownload(item map[string]any, id, name stri
 
 func (s *Server) fileInputUpload(w http.ResponseWriter, r *http.Request) {
 	target, id, name := r.PathValue("target"), r.PathValue("id"), r.URL.Query().Get("name")
-	if !validFileTargetID(target, id) || !browserFileName(name) {
+	if !desktopclient.ValidFileTargetID(target, id) || !desktopclient.BrowserFileName(name) {
 		http.Error(w, "文件名或上传目标无效", 400)
 		return
 	}
@@ -646,13 +638,13 @@ func (s *Server) fileInputUpload(w http.ResponseWriter, r *http.Request) {
 		s.browserUpload(w, r)
 		return
 	}
-	if r.ContentLength > browserFileLimit {
+	if r.ContentLength > desktopclient.BrowserFileLimit {
 		http.Error(w, "每个文件不能超过 2 GB", 413)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
-	r.Body = http.MaxBytesReader(w, r.Body, browserFileLimit)
+	r.Body = http.MaxBytesReader(w, r.Body, desktopclient.BrowserFileLimit)
 	prepared, err := transfermeta.Prepare(name, r.Body, r.ContentLength, s.transferOptions())
 	if err != nil {
 		transferMetadataError(w, err)

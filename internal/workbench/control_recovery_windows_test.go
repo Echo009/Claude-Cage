@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"golang.org/x/sys/windows"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 // A launcher can still be reading the previous control.json via os.ReadFile
@@ -18,7 +20,7 @@ import (
 func TestControllerRetiresStaleRecordAfterReaderCloses(t *testing.T) {
 	profile := t.TempDir()
 	path := filepath.Join(profile, "control.json")
-	if err := writePrivate(path, controlFile{PID: os.Getpid(), Port: controllerFirstPort}); err != nil {
+	if err := writePrivate(path, desktopclient.ControlFile{PID: os.Getpid(), Port: desktopclient.ControllerFirstPort}); err != nil {
 		t.Fatal(err)
 	}
 	reader, err := os.Open(path)
@@ -31,7 +33,7 @@ func TestControllerRetiresStaleRecordAfterReaderCloses(t *testing.T) {
 	}
 	closeReader := time.AfterFunc(100*time.Millisecond, func() { reader.Close() })
 	defer closeReader.Stop()
-	if err := removeStaleControlRecord(profile); err != nil {
+	if err := desktopclient.RemoveStaleControlRecord(profile); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -70,10 +72,10 @@ func TestDesktopLocalAdministratorOwnedLock(t *testing.T) {
 				t.Fatal("fixture is not an old group-owned lock")
 			}
 			if held {
-				if err := lockController(lock); err != nil {
+				if err := desktopclient.LockController(lock); err != nil {
 					t.Fatal(err)
 				}
-				defer unlockController(lock)
+				defer desktopclient.UnlockController(lock)
 			}
 			exe, _ := os.Executable()
 			st, err := NewDesktopLocalController(filepath.Join(profile, "config.json"), exe).Status(context.Background())

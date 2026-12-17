@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func groupFixture(t *testing.T) (*Server, string, string) {
@@ -152,7 +154,7 @@ func TestProjectGroupRenameOnlyWhenStopped(t *testing.T) {
 func TestRenamingClientShareIsRejectedAndNotPersisted(t *testing.T) {
 	s := testServer(t)
 	s.ready = true
-	path := clientMountRoot + "/" + strings.Repeat("c", 32)
+	path := desktopclient.ClientMountRoot + "/" + strings.Repeat("c", 32)
 	s.clientMounts = map[string]*guestClientMount{path: {ctx: t.Context(), ready: true}}
 	saveGroupRequest(t, s, projectGroup{Workspace: path, Name: "renamed", Folders: []string{path}}, http.StatusBadRequest)
 	if _, err := os.Stat(filepath.Join(s.profile, "projects.json")); !os.IsNotExist(err) {

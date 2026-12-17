@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
@@ -28,27 +29,9 @@ func (e *accountProbeError) Unwrap() error { return e.cause }
 
 var errClaudeAccessLost = errors.New("Cage 已锁定，请先解锁")
 
-// Each control submits only the field it changed. In particular, an older
-// client omitting manual_usage_only must not re-enable automatic queries.
-type claudeSchedulingUpdate struct {
-	Mode            *string `json:"mode,omitempty"`
-	SwitchPolicy    *string `json:"switch_policy,omitempty"`
-	ManualUsageOnly *bool   `json:"manual_usage_only,omitempty"`
-}
+type claudeSchedulingUpdate = controlapi.ClaudeSchedulingUpdate
 
-type claudeAccountInput struct {
-	ProxyNodeID             *string                `json:"proxy_node_id,omitempty"`
-	DesktopDedicatedNetwork *bool                  `json:"desktop_dedicated_network,omitempty"`
-	Action                  string                 `json:"action"`
-	Identity                string                 `json:"identity"`
-	ID                      string                 `json:"id"`
-	Name                    *string                `json:"name,omitempty"`
-	Label                   string                 `json:"label"`
-	Enabled                 *bool                  `json:"enabled"`
-	HandoffGroup            *string                `json:"handoff_group"`
-	Scheduling              claudeSchedulingUpdate `json:"scheduling"`
-	Order                   []string               `json:"order"`
-}
+type claudeAccountInput = controlapi.ClaudeAccountInput
 
 func (s *Server) listClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("panel") == "visible" {
@@ -78,7 +61,11 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	case "join":
 		err = s.joinClaudeDefault(r.Context(), input.Identity)
 	case "cancel":
-		_, err = s.cancelClaudeDraft(input.ID)
+		var list claudeAccountList
+		list, err = s.cancelClaudeDraft(input.ID)
+		if err == nil && list.PendingLogin == input.ID {
+			err = s.cancelPendingLogin(r.Context(), input.ID)
+		}
 	case "delete":
 		_, err = s.deleteClaudeAccount(r.Context(), input.ID)
 	case "usage_panel":
@@ -166,6 +153,34 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.listClaudeAccounts(w, r)
+}
+
+// A legacy pending login has no draft card. The CLI may have completed while
+// the controller was offline. Reconcile that directory before reporting success.
+func (s *Server) cancelPendingLogin(ctx context.Context, id string) error {
+	s.mu.Lock()
+	ready := s.ready && !s.guestUpdateRequired
+	s.mu.Unlock()
+	if !ready {
+		return errTerminalNotReady
+	}
+	if s.claudeLoginActive(id) {
+		return errors.New("请先结束该账号的登录或工作终端，再撤销添加")
+	}
+	if err := s.confirmClaudeLogin(ctx, id); err != nil {
+		return err
+	}
+	list, err := s.loadClaudeAccounts()
+	if err != nil {
+		return err
+	}
+	if list.PendingLogin == id {
+		return errors.New("环境正在处理其他操作，请稍后重试")
+	}
+	if a := list.find(id); a != nil && a.Email != "" {
+		return errors.New("已绑定的账号可以暂停参与分配，不能撤销添加")
+	}
+	return nil
 }
 
 // Terminal admission holds op through publication. Cancellation must not
@@ -408,7 +423,12 @@ func (s *Server) recoverClaudePending(ctx context.Context, id string, force bool
 	if !force && recent {
 		return nil
 	}
-	return s.refreshClaudeAccount(ctx, id)
+	// A new login is about to reuse the directory. A background recovery,
+	// however, must also settle a confirmed signed-out attempt.
+	if force {
+		return s.refreshClaudeAccount(ctx, id)
+	}
+	return s.refreshClaude(ctx, id, true)
 }
 
 func (s *Server) pollClaudeAccounts(list claudeAccountList) {
@@ -475,7 +495,7 @@ func (s *Server) pollClaudeAccounts(list claudeAccountList) {
 	}
 	go func() {
 		defer finish()
-		s.runClaudeRefresh(ctx, id, guestID, call, false)
+		s.runClaudeRefresh(ctx, id, guestID, call, id == list.PendingLogin)
 	}()
 }
 
@@ -704,16 +724,26 @@ func (s *Server) runClaudeRefresh(parent context.Context, id, guestID string, ca
 					notice = "已保存 Claude 账号，可在创建实例时选择"
 				}
 				list.PendingLogin, list.PendingProxyNode = "", ""
+			case reading.LoggedIn:
+				// The CLI has credentials but could not verify the identity.
+				// Do not discard or reuse that profile for a different login.
+				err = errors.New("尚未确认 Claude 账号身份，已保留登录记录，请稍后重新检查")
 			case finished:
-				notice = "本次登录未完成，没有添加账号"
 				// A new attempt may already be entering this guest profile.
 				// Keep its ID unless terminal admission is certainly idle.
 				if s.op.TryLock() {
 					if !s.claudeLoginActive(id) {
 						list.PendingLogin, list.PendingProxyNode = "", ""
+						notice = "本次登录未完成，没有添加账号"
 						discard = true
 					}
 					s.op.Unlock()
+				}
+				if !discard {
+					// Admission or shutdown overlapped this check. Let the next
+					// idle panel read recheck the identity without the poll delay.
+					delete(m.attempted, id)
+					return
 				}
 			}
 		} else if a := list.find(id); a != nil && a.BrowserProfile {

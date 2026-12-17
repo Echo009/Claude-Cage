@@ -8,8 +8,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 // A process holds additional mounts until it exits, including a detached PTY.
@@ -130,12 +131,12 @@ func (s *Server) cliExtraDir(value, cwd string, use *hostCLIUse) (string, error)
 	} else if err != nil {
 		return "", err
 	}
-	resolved, err = validateWorkspace(resolved, s.profile)
+	resolved, err = desktopclient.ValidateWorkspace(resolved, s.profile)
 	if err != nil {
 		return "", err
 	}
 	for _, root := range append(slices.Clone(use.folders), use.extra...) {
-		if cage.StorageContains(root, resolved) {
+		if storagepath.Contains(root, resolved) {
 			return guestPath(resolved), nil
 		}
 	}
@@ -310,7 +311,7 @@ func (s *Server) cliArguments(args []string, dir string, use *hostCLIUse) ([]str
 			continue
 		}
 		for _, root := range roots {
-			if cage.StorageContains(root, resolved) {
+			if storagepath.Contains(root, resolved) {
 				out[option.valueAt] = guestPath(resolved)
 				if option.inline {
 					out[option.valueAt] = option.key + "=" + out[option.valueAt]
@@ -331,7 +332,7 @@ func (s *Server) cliArguments(args []string, dir string, use *hostCLIUse) ([]str
 		return nil, err
 	}
 	for _, folder := range folders {
-		if !cage.StorageContains(folder, dir) {
+		if !storagepath.Contains(folder, dir) {
 			additional = append(additional, "--add-dir="+guestPath(folder))
 		}
 	}

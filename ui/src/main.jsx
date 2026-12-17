@@ -64,6 +64,7 @@ import { DesktopPanes, useAccountDesktops } from "./account-desktops";
 import {
   CLAUDE_DESKTOP_UPDATE_CONFIRM,
   activeDesktopPaneID,
+  loginDestination,
   claudeDesktopUpdateEventAction,
   desktopTitle,
   fallbackDesktopInstance,
@@ -901,7 +902,7 @@ function App() {
     accountBrowserLogin.current = result.browser_instance_id || browserProfile ? result.id : "";
     setEnrollmentID(result.id);
     setEnrollmentAccountID(result.claude_account_id || "");
-    if (result.browser_instance_id) await showAccountLogin(result, browserProfile ? "browser" : "accounts");
+    if (result.browser_instance_id) await showAccountLogin(result, "accounts");
     if (result.browser_instance_id || browserProfile) return result.id;
     const tab = browserSnapshot.current?.tabs?.find(t => t.id === browserSnapshot.current.active && t.login);
     if (tab) showBrowserResult(tab);
@@ -1234,16 +1235,24 @@ function App() {
           }
           browserSnapshot.current = b;
           setBrowser((previous) => (sameState(previous, b) ? previous : b));
-          const returning = loginReturn.current;
-          if (returning && !t.some(item => item.id === returning.session && item.kind === "claude-login" && !item.closed)) {
-            loginReturn.current = null;
-            const view = notificationViewRef.current;
-            if (view.desktopOpen && !view.managementPage && !view.settingsOpen && view.activeDesktopID === returning.id) {
-              if (returning.origin === "terminal") void view.select("terminal:" + returning.session);
-              if (returning.origin === "accounts") {
-                setDesktopOpen(false);
-                setManagementPage("claude-accounts");
-              }
+          const view = notificationViewRef.current;
+          // Reconnect to an already open authorization after a UI reload.
+          if (!loginReturn.current && view.desktopOpen && view.activeDesktopID) {
+            const current = t.find(item => item.kind === "claude-login" && !item.closed &&
+              item.browser_instance_id === view.activeDesktopID);
+            if (current) loginReturn.current = {
+              id: current.browser_instance_id, session: current.id,
+              origin: current.background_login ? "accounts" : "terminal",
+            };
+          }
+          if (loginReturn.current) {
+            const destination = loginDestination(loginReturn.current, t, view);
+            if (destination !== null) loginReturn.current = null;
+            if (destination === "claude-accounts") {
+              setDesktopOpen(false);
+              setManagementPage(destination);
+            } else if (destination) {
+              void view.select(destination);
             }
           }
           const logins = t.filter(item => item.background_login);
@@ -2410,7 +2419,7 @@ function App() {
                   }}
                   onConfirm={confirm} onInstall={async () => {
                     await action("/tailscale/install", {});
-                  }} /> : <ClaudeAccountsPanel proxySources={proxy?.sources || []} desktopNetwork={status.account_desktops_supported} store={claudeProfiles} tabs={tabs} onConfirm={confirm}
+                  }} /> : <ClaudeAccountsPanel proxySources={proxy?.sources || []} accountBrowsers={status.account_desktops_supported} desktopNetwork={status.account_networks_supported ?? status.account_desktops_supported} store={claudeProfiles} tabs={tabs} onConfirm={confirm}
                   running={status.vm_running} environmentBusy={busy || storageRecovery}
                   returnToLogin={enrollmentWindow && (() => accountDesktops.act(enrollmentWindow, "focus"))}
                   login={authorizeAccount} enrollmentID={enrollmentID} cancelLogin={cancelAccountLogin} openAccountBrowser={openAccountBrowser}

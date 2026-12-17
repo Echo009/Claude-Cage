@@ -9,15 +9,12 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
-// Workspace is the stable default directory and preserves transcript identity.
-// Paths remain the individual host grants; groups only associate those grants.
-type projectGroup struct {
-	Workspace string   `json:"workspace"`
-	Name      string   `json:"name"`
-	Folders   []string `json:"folders"`
-}
+type projectGroup = controlapi.ProjectGroup
 
 func (s *Server) readSharedProjects() (sharedProjects, error) {
 	var saved sharedProjects
@@ -186,7 +183,7 @@ func (s *Server) saveProject(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "临时客户端共享请单独管理", http.StatusBadRequest)
 				return
 			}
-			path, err := validateWorkspace(folder, s.profile)
+			path, err := desktopclient.ValidateWorkspace(folder, s.profile)
 			if err != nil {
 				requestError(w, err)
 				return

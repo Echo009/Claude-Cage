@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
 func TestTerminalWorktreeNameAcceptsOnlyPlainLocalNames(t *testing.T) {
@@ -29,22 +31,22 @@ func TestTerminalWorktreeNameAcceptsOnlyPlainLocalNames(t *testing.T) {
 
 func TestNormalizeTerminalWorktreeRequest(t *testing.T) {
 	text := func(value string) *string { return &value }
-	none := terminalRequest{Kind: "claude"}
+	none := terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude"}}
 	if err := normalizeTerminalWorktree(&none, "claude"); err != nil || none.Worktree != nil {
 		t.Fatalf("a request without the option changed: %v %v", none.Worktree, err)
 	}
 	// A blank name is generated before any login so a completed login replays it.
-	blank := terminalRequest{Kind: "claude", ClaudeAccountID: "login", Worktree: text("")}
+	blank := terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude", ClaudeAccountID: "login", Worktree: text("")}}
 	if err := normalizeTerminalWorktree(&blank, "claude"); err != nil || blank.Worktree == nil ||
 		strings.Contains(strings.ToLower(*blank.Worktree), "cage") || !validTerminalWorktree(*blank.Worktree) {
 		t.Fatalf("blank name not generated safely: %v %v", blank.Worktree, err)
 	}
-	again := terminalRequest{Kind: "claude", Worktree: text("")}
+	again := terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude", Worktree: text("")}}
 	_ = normalizeTerminalWorktree(&again, "claude")
 	if *again.Worktree == *blank.Worktree {
 		t.Fatal("generated names repeat")
 	}
-	named := terminalRequest{Kind: "claude", Worktree: text("feature-a")}
+	named := terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude", Worktree: text("feature-a")}}
 	if err := normalizeTerminalWorktree(&named, "claude"); err != nil || *named.Worktree != "feature-a" {
 		t.Fatalf("valid name changed: %v %v", *named.Worktree, err)
 	}
@@ -53,16 +55,16 @@ func TestNormalizeTerminalWorktreeRequest(t *testing.T) {
 		launcher string
 		want     error
 	}{
-		{terminalRequest{Kind: "shell", Worktree: text("a")}, "claude", errTerminalWorktreeKind},
-		{terminalRequest{Kind: "claude-login", Worktree: text("a")}, "claude", errTerminalWorktreeKind},
-		{terminalRequest{Kind: "claude", BackgroundLogin: true, Worktree: text("a")}, "claude", errTerminalWorktreeKind},
-		{terminalRequest{Kind: "claude", sharedID: "existing", Worktree: text("a")}, "claude", errTerminalWorktreeKind},
-		{terminalRequest{Kind: "claude", Worktree: text("a")}, "ccs work", errTerminalWorktreeLauncher},
-		{terminalRequest{Kind: "claude", Worktree: text("a")}, "claude --model sonnet", errTerminalWorktreeLauncher},
-		{terminalRequest{Kind: "claude", Worktree: text("#12")}, "claude", errTerminalWorktreeName},
-		{terminalRequest{Kind: "claude", Worktree: text("../a")}, "claude", errTerminalWorktreeName},
-		{terminalRequest{Kind: "claude", Worktree: text("-a")}, "claude", errTerminalWorktreeName},
-		{terminalRequest{Kind: "claude", Worktree: text(" ")}, "claude", errTerminalWorktreeName},
+		{terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "shell", Worktree: text("a")}}, "claude", errTerminalWorktreeKind},
+		{terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude-login", Worktree: text("a")}}, "claude", errTerminalWorktreeKind},
+		{terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude", BackgroundLogin: true, Worktree: text("a")}}, "claude", errTerminalWorktreeKind},
+		{terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude", Worktree: text("a")}, sharedID: "existing"}, "claude", errTerminalWorktreeKind},
+		{terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude", Worktree: text("a")}}, "ccs work", errTerminalWorktreeLauncher},
+		{terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude", Worktree: text("a")}}, "claude --model sonnet", errTerminalWorktreeLauncher},
+		{terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude", Worktree: text("#12")}}, "claude", errTerminalWorktreeName},
+		{terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude", Worktree: text("../a")}}, "claude", errTerminalWorktreeName},
+		{terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude", Worktree: text("-a")}}, "claude", errTerminalWorktreeName},
+		{terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude", Worktree: text(" ")}}, "claude", errTerminalWorktreeName},
 	} {
 		input := tc.input
 		if err := normalizeTerminalWorktree(&input, tc.launcher); !errors.Is(err, tc.want) {
@@ -74,15 +76,15 @@ func TestNormalizeTerminalWorktreeRequest(t *testing.T) {
 func TestCreateTerminalRejectsWorktreeOutsideNewOfficialClaude(t *testing.T) {
 	s := testServer(t)
 	name := "feature-a"
-	if _, err := s.createTerminal(terminalRequest{Kind: "shell", Worktree: &name}); !errors.Is(err, errTerminalWorktreeKind) {
+	if _, err := s.createTerminal(terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "shell", Worktree: &name}}); !errors.Is(err, errTerminalWorktreeKind) {
 		t.Fatalf("shell accepted a worktree: %v", err)
 	}
 	bad := "https://github.com/o/r/pull/1"
-	if _, err := s.createTerminal(terminalRequest{Kind: "claude", Worktree: &bad}); !errors.Is(err, errTerminalWorktreeName) {
+	if _, err := s.createTerminal(terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude", Worktree: &bad}}); !errors.Is(err, errTerminalWorktreeName) {
 		t.Fatalf("PR URL accepted: %v", err)
 	}
 	s.preferences.ClaudeTerminalCommand = "claude --dangerously-skip-permissions"
-	if _, err := s.createTerminal(terminalRequest{Kind: "claude", Worktree: &name}); !errors.Is(err, errTerminalWorktreeLauncher) {
+	if _, err := s.createTerminal(terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude", Worktree: &name}}); !errors.Is(err, errTerminalWorktreeLauncher) {
 		t.Fatalf("custom launcher accepted a worktree: %v", err)
 	}
 }

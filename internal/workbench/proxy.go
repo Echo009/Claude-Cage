@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
@@ -35,26 +37,7 @@ var (
 	}
 )
 
-type proxyInput struct {
-	ID           string                  `json:"id"`
-	Name         string                  `json:"name"`
-	URL          string                  `json:"url"`
-	Content      string                  `json:"content"`
-	Interval     int                     `json:"interval_hours"`
-	HostDownload bool                    `json:"host_download"`
-	NodeID       string                  `json:"node_id"`
-	NodeIDs      []string                `json:"node_ids"`
-	Hops         []managedproxy.RouteHop `json:"hops"`
-	Port         int                     `json:"port"`
-	Server       string                  `json:"server"`
-	ServerPort   int                     `json:"server_port"`
-	RealityMLKEM string                  `json:"reality_mlkem"`
-	// Action may repeat the operation named by the request path, which
-	// scripted callers tend to send (#763); a different value is rejected.
-	Action string `json:"action"`
-	// ConfirmRefresh identifies the failed job whose subscription was reviewed.
-	ConfirmRefresh string `json:"confirm_refresh"`
-}
+type proxyInput = controlapi.ProxyInput
 
 // Keep only the last manually requested conflicting refresh in memory. Its
 // subscription can contain node credentials and must not be sent to the UI.
@@ -185,7 +168,7 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if state == "stopped" {
 		last := s.jobs.snapshot()
-		if last.Kind == "proxy" && last.stoppedProxyRevision == p.Revision && p.Revision != "" {
+		if last.Kind == "proxy" && last.StoppedProxyRevision == p.Revision && p.Revision != "" {
 			routeError = last.Error
 		}
 	}
@@ -214,7 +197,7 @@ func (s *Server) proxyMutation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := checkProxyInput(action, input); err != nil {
-		w.Header().Set("X-Cage-Recovery", agentCapabilitiesRecovery)
+		w.Header().Set("X-Cage-Recovery", desktopclient.AgentCapabilitiesRecovery)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -457,7 +440,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			p.Port = in.Port
 			p.AutoPort = false
 		}
-		return s.applyProxy(p, cfg, resumeVersion, action != "restart")
+		return s.applyProxy(p, cfg, proxyApplyOptions{resumeVersion: resumeVersion, selectExit: action != "restart"})
 	}
 	_, oldRouteErr := p.Route()
 	migrating := errors.Is(oldRouteErr, managedproxy.ErrLocalProxyNode)
@@ -653,7 +636,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			}
 			return p.Save(s.profile)
 		}
-		if err = s.applyProxy(p, cfg, resumeVersion, false); err != nil {
+		if err = s.applyProxy(p, cfg, proxyApplyOptions{resumeVersion: resumeVersion}); err != nil {
 			return err
 		}
 		if prunedRelayNodes > 0 {
@@ -694,13 +677,17 @@ func (s *Server) closeProxyGate(reason string) error {
 	return s.revokeNetworkNow(reason, false)
 }
 
-func (s *Server) activateProxy(p managedproxy.Store, old cage.Config) (returned error) {
-	// The explicit start operation already requested networking. A pause made
-	// after that request must survive any core recovery within the start.
-	return s.applyProxy(p, old, nil, false)
+type proxyApplyOptions struct {
+	// Only an explicit request may resume networking. An intervening pause
+	// must survive a proxy restart within environment startup.
+	resumeVersion *uint64
+	selectExit    bool
+	// Startup checks the network after guest services are ready. Keep the
+	// gate closed until then, including while repairing an interrupted update.
+	checkAfterAttach bool
 }
 
-func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion *uint64, selectExit bool) (returned error) {
+func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, opt proxyApplyOptions) (returned error) {
 	ctx := s.operationContext()
 	previous, err := managedproxy.Load(s.profile)
 	if err != nil {
@@ -754,7 +741,7 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 	}()
 	p.Revision = managedproxy.Token()
 	cfg := old
-	cfg.ExitPolicy = selectProxyExitPolicy(&p, previous, old.ExitPolicy, selectExit)
+	cfg.ExitPolicy = selectProxyExitPolicy(&p, previous, old.ExitPolicy, opt.selectExit)
 	if err := p.Save(s.profile); err != nil {
 		return err
 	}
@@ -772,8 +759,8 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 	}
 	committed = true
 	s.jobs.execution().settingsSaved()
-	if resumeVersion != nil {
-		if err := s.resumeNetworkIntentAt(*resumeVersion); err != nil {
+	if opt.resumeVersion != nil {
+		if err := s.resumeNetworkIntentAt(*opt.resumeVersion); err != nil {
 			return err
 		}
 	}
@@ -797,7 +784,7 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 			return err
 		}
 		s.publishGate(state)
-		if paused {
+		if paused || opt.checkAfterAttach {
 			return nil
 		}
 		s.setMessage("节点已应用，正在重新检查环境出口…")
@@ -806,7 +793,7 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 	if restartVM {
 		return s.startEnvironment(false)
 	}
-	if resumeVersion != nil {
+	if opt.resumeVersion != nil {
 		s.jobs.execution().proxyCheckPending = true
 	}
 	return nil

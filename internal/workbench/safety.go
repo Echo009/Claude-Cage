@@ -19,14 +19,16 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"go.yaml.in/yaml/v3"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
-	"go.yaml.in/yaml/v3"
 )
 
 //go:embed safety_probe.py
@@ -898,7 +900,7 @@ func (s *Server) inspectVMLayout() (bool, bool) {
 		}
 		return inspection.FilesystemConfined, inspection.NetworkConfined
 	}
-	workspace, err := validateWorkspace(s.environmentDir(), s.profile)
+	workspace, err := desktopclient.ValidateWorkspace(s.environmentDir(), s.profile)
 	if err != nil {
 		return false, false
 	}
@@ -949,7 +951,7 @@ func (s *Server) locationForIP(ctx context.Context, cfg cage.Config, ip string) 
 	if !ok && s.location != nil && s.location.IP == ip {
 		loc, ok = *s.location, true
 	}
-	options := s.preferences.locationOptions()
+	options := locationOptions(s.preferences)
 	s.mu.Unlock()
 	if ok && time.Since(loc.CheckedAt) < time.Hour && loc.CountryCode != "" {
 		return loc, nil
@@ -1131,7 +1133,7 @@ func (s *Server) runSafetyCheck() (returned error) {
 	if cfg.ExitPolicy.NeedsBinding() {
 		s.setMessage("正在首次绑定此出口节点的 IP 或地区…")
 		s.mu.Lock()
-		options := s.preferences.locationOptions()
+		options := locationOptions(s.preferences)
 		s.mu.Unlock()
 		loc, err := probeLocation(ctx, cfg, options)
 		if err != nil {

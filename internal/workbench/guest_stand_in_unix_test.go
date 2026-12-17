@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 // localGuest stands in for the environment in tests of code that takes a
@@ -108,7 +110,7 @@ func TestTokenUsageAndToolsEntryNeedOnlyAGuest(t *testing.T) {
 func TestHostModeSwitchPublishesClientPermissions(t *testing.T) {
 	s := testServer(t)
 	guest := newLocalGuest(t)
-	s.preferences.HostPluginsOff = hostCommandsPlugin
+	s.preferences.HostPluginsOff = desktopclient.HostCommandsPlugin
 	change := func(body string) map[string][]string {
 		t.Helper()
 		w := httptest.NewRecorder()

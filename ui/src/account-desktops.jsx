@@ -106,7 +106,7 @@ function AccountBrowserTools({ account, route, blocked, run, authorizing, enroll
       <RouteIcon size={14} /><span aria-hidden="true">{blocked ? lookup : route}</span>
     </button>
     <div className="heading-actions">
-      {authorizing ? <LoginReturn compact /> :
+      {authorizing ? <LoginReturn compact onCancelLogin={run ? undefined : onCancel} /> :
         <button className="icon-button" aria-label="claude.ai" disabled={run || blocked}
           onClick={() => act("browser-claude")}>{claude}</button>}
       {(authorizing || !account.account_bound) && <button type="button" className="primary account-browser-code"

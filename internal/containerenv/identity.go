@@ -6,7 +6,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 const guestIdentityLabel = "cn.cage.guest-identity"

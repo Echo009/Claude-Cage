@@ -413,7 +413,7 @@ func TestLocationIPInfoFallbackFollowsPreference(t *testing.T) {
 			defer proxy.Close()
 			cfg := cage.DefaultConfig()
 			cfg.ProxyURL = proxy.URL
-			if _, err := probeLocationForIP(context.Background(), cfg, "8.8.8.8", tc.prefs.locationOptions()); err == nil {
+			if _, err := probeLocationForIP(context.Background(), cfg, "8.8.8.8", locationOptions(tc.prefs)); err == nil {
 				t.Fatal("rejected proxy requests produced a location")
 			}
 			close(targets)

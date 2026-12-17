@@ -381,7 +381,7 @@ func (list claudeAccountList) observe(id string, observed claudeGuestSnapshot, n
 			return nil
 		}
 	}
-	if a.browserDraft() && a.Label == "待登录账号" {
+	if a.browserDraft() && a.Label == pendingBrowserLabel {
 		a.Label = email
 	}
 	a.Status, a.Email, a.Organization, a.Plan = "ready", email, organization, observed.Plan

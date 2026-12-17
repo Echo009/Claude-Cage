@@ -21,10 +21,12 @@ import (
 	"unicode/utf16"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/google/uuid"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 	"github.com/Lee-xeo/Claude-Cage/internal/relay"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotelink"
-	"github.com/google/uuid"
 )
 
 func TestCLIChannelProtocol(t *testing.T) {
@@ -338,7 +340,7 @@ func TestInstallInProgressReachesHistoryListAndOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if err := lockController(lock); err != nil {
+	if err := desktopclient.LockController(lock); err != nil {
 		t.Fatal(err)
 	}
 	list := request(s, "GET", "/api/cli/sessions", s.origin, "", true)
@@ -373,6 +375,11 @@ func TestMissingCLIKeepsHistoryAndExplainsRecovery(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("the guest helper reports a missing CLI on its Linux guest")
 	}
+	t.Run("dangling link", func(t *testing.T) { testMissingCLIHistory(t, false) })
+	t.Run("broken launcher", func(t *testing.T) { testMissingCLIHistory(t, true) })
+}
+
+func testMissingCLIHistory(t *testing.T, managed bool) {
 	s, id, project := metadataFixture(t)
 	home, _ := filepath.EvalSymlinks(t.TempDir())
 	config := filepath.Join(home, ".claude")
@@ -380,7 +387,9 @@ func TestMissingCLIKeepsHistoryAndExplainsRecovery(t *testing.T) {
 	if err := os.MkdirAll(bin, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(home, ".local", "share", "claude", "versions", "removed"), filepath.Join(bin, "claude")); err != nil {
+	if managed {
+		brokenManagedCLI(t, home)
+	} else if err := os.Symlink(filepath.Join(home, ".local", "share", "claude", "versions", "removed"), filepath.Join(bin, "claude")); err != nil {
 		t.Fatal(err)
 	}
 	path := shellescape.Quote(bin) + ":/usr/bin:/bin"

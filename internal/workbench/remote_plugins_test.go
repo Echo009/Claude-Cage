@@ -17,10 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/desktop"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type originCookieTransport struct {
@@ -65,7 +67,7 @@ func startTestRemoteSession(t *testing.T, remote *Server, remoteDesktop bool) (*
 	if err != nil || res.StatusCode != http.StatusOK {
 		t.Fatalf("launch failed: err=%v status=%v", err, res)
 	}
-	var launched launchResponse
+	var launched desktopclient.LaunchResponse
 	if err := json.NewDecoder(res.Body).Decode(&launched); err != nil {
 		t.Fatal(err)
 	}
@@ -227,17 +229,17 @@ func TestRemoteApprovalChannelRoundTripAndSecurity(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	approvals := newHostApprovals()
-	approvals.ask = func(context.Context, string, string) (desktop.Scope, bool) {
+	approvals := desktopclient.NewHostApprovals()
+	approvals.Ask = func(context.Context, string, string) (desktop.Scope, bool) {
 		t.Error("local fallback dialog should not run while remote approval client is connected")
 		return desktop.Deny, false
 	}
-	approvals.remoteAsk = remote.remoteApprovals.ask
-	approvals.grants = remote.hostGrantStore()
-	approvals.permissions = map[string][]string{"ops-cli": {"commands"}}
+	approvals.RemoteAsk = remote.remoteApprovals.ask
+	approvals.Grants = remote.hostGrantStore()
+	approvals.Permissions = map[string][]string{"ops-cli": {"commands"}}
 
 	// 1. Command approval: Once allows once and includes remote host name in client dialog.
-	if err := approvals.approve(context.Background(), hostbridge.CommandRequest{Command: "wc -c", Stdin: "sample input", Env: map[string]string{"LANG": "fr_FR.UTF-8"}, TimeoutSeconds: 45, Background: true, Dir: "/srv/app", Project: "/srv/app"}); err != nil {
+	if err := approvals.Approve(context.Background(), hostbridge.CommandRequest{Command: "wc -c", Stdin: "sample input", Env: map[string]string{"LANG": "fr_FR.UTF-8"}, TimeoutSeconds: 45, Background: true, Dir: "/srv/app", Project: "/srv/app"}); err != nil {
 		t.Fatalf("expected command once approval to succeed: %v", err)
 	}
 	mu.Lock()
@@ -248,10 +250,10 @@ func TestRemoteApprovalChannelRoundTripAndSecurity(t *testing.T) {
 	mu.Unlock()
 
 	// 2. Tool approval: Always persists grant so second call does not prompt again.
-	if err := approvals.approveTool(context.Background(), hostbridge.ToolRequest{Plugin: "ops-cli", Tool: "deploy", Arguments: `{"env":"staging"}`}); err != nil {
+	if err := approvals.ApproveTool(context.Background(), hostbridge.ToolRequest{Plugin: "ops-cli", Tool: "deploy", Arguments: `{"env":"staging"}`}); err != nil {
 		t.Fatalf("expected tool always approval to succeed: %v", err)
 	}
-	if err := approvals.approveTool(context.Background(), hostbridge.ToolRequest{Plugin: "ops-cli", Tool: "deploy", Arguments: `{"env":"staging"}`}); err != nil {
+	if err := approvals.ApproveTool(context.Background(), hostbridge.ToolRequest{Plugin: "ops-cli", Tool: "deploy", Arguments: `{"env":"staging"}`}); err != nil {
 		t.Fatalf("expected second tool call to use persisted grant: %v", err)
 	}
 	mu.Lock()
@@ -262,12 +264,12 @@ func TestRemoteApprovalChannelRoundTripAndSecurity(t *testing.T) {
 	mu.Unlock()
 
 	// 3. Deny refuses execution.
-	if err := approvals.approve(context.Background(), hostbridge.CommandRequest{Command: "rm -rf /tmp/x", Dir: "/srv/app", Project: "/srv/app"}); err == nil {
+	if err := approvals.Approve(context.Background(), hostbridge.CommandRequest{Command: "rm -rf /tmp/x", Dir: "/srv/app", Project: "/srv/app"}); err == nil {
 		t.Fatal("expected denied command to fail")
 	}
 
 	// 4. Client-side validation rejects invisible/control characters even if forged.
-	if err := validateRemoteApprovalPrompt(remoteApprovalPrompt{Kind: "command", Command: "echo \u202eok", Dir: "/srv/app"}); err == nil {
+	if err := desktopclient.ValidateRemoteApprovalPrompt(desktopclient.RemoteApprovalPrompt{Kind: "command", Command: "echo \u202eok", Dir: "/srv/app"}); err == nil {
 		t.Fatal("expected bidi control character to be rejected on client side")
 	}
 }
@@ -281,7 +283,7 @@ func TestRemotePluginAutoSyncIncrementalAndDataPreservation(t *testing.T) {
 	// Pre-populate a remote-only plugin plus existing grants and settings that must survive sync.
 	writeRemoteTestPlugin(t, remote.hostPluginDir(), "remote-only", "1.0.0", hostbridge.KindGuest, []string{}, nil, "")
 	writeRemoteTestPlugin(t, remote.hostPluginDir(), "guest-ok", "1.0.0", hostbridge.KindGuest, []string{}, nil, "print('v1')\n")
-	if err := remote.hostGrantStore().grant(hostGrantPlugin+"guest-ok", []string{}); err != nil {
+	if err := remote.hostGrantStore().Grant(desktopclient.HostGrantPlugin+"guest-ok", []string{}); err != nil {
 		t.Fatal(err)
 	}
 	settingsPath := filepath.Join(remote.profile, "plugin-settings.json")
@@ -297,13 +299,13 @@ func TestRemotePluginAutoSyncIncrementalAndDataPreservation(t *testing.T) {
 	writeRemoteTestPlugin(t, localPlugins, "host-cli", "0.5.0", hostbridge.KindHost, []string{"commands"}, []string{runtime.GOOS}, "print('cli')\n")
 	writeRemoteTestPlugin(t, localPlugins, "host-gui", "0.5.0", hostbridge.KindHost, []string{"screen"}, []string{runtime.GOOS}, "print('gui')\n")
 
-	runner := newClientPluginSyncRunner(session, localPlugins)
-	defer runner.close()
+	runner := desktopclient.NewClientPluginSyncRunner(session, localPlugins)
+	defer runner.Close()
 
 	deadline := time.Now().Add(8 * time.Second)
-	var st clientPluginSyncStatus
+	var st desktopclient.ClientPluginSyncStatus
 	for {
-		st = runner.snapshot()
+		st = runner.Snapshot()
 		if st.State == "done" {
 			break
 		}
@@ -336,7 +338,7 @@ func TestRemotePluginAutoSyncIncrementalAndDataPreservation(t *testing.T) {
 		t.Fatalf("expected old plugin version preserved in plugins-removed: %v %v", removedEntries, err)
 	}
 	// Verify grants and settings were untouched.
-	if !remote.hostGrantStore().allowed(hostGrantPlugin+"guest-ok", []string{}) {
+	if !remote.hostGrantStore().Allowed(desktopclient.HostGrantPlugin+"guest-ok", []string{}) {
 		t.Fatal("existing remote plugin grant was lost during sync")
 	}
 	rawSettings, _ := os.ReadFile(settingsPath)
@@ -392,13 +394,13 @@ for line in sys.stdin:
 	writeRemoteTestPlugin(t, localPlugins, "local-echo", "1.0.0", hostbridge.KindHost, []string{}, []string{runtime.GOOS}, echoServer)
 
 	var seenDialog string
-	mgr := newClientPluginBridgeManager(session, "dev-vps", localProfile, func(ctx context.Context, title, msg string) (desktop.Scope, bool) {
+	mgr := desktopclient.NewClientPluginBridgeManager(session, "dev-vps", localProfile, func(ctx context.Context, title, msg string) (desktop.Scope, bool) {
 		seenDialog = title + "\n" + msg
 		return desktop.Once, true
 	})
-	defer mgr.close()
+	defer mgr.Close()
 
-	st, err := mgr.setShared(context.Background(), "local-echo", true)
+	st, err := mgr.SetShared(context.Background(), "local-echo", true)
 	if err != nil {
 		t.Fatalf("setShared(true) failed: %v", err)
 	}
@@ -461,7 +463,7 @@ for line in sys.stdin:
 	}
 
 	// Unshare -> remote bridge immediately withdraws local_echo.
-	if _, err := mgr.setShared(context.Background(), "local-echo", false); err != nil {
+	if _, err := mgr.SetShared(context.Background(), "local-echo", false); err != nil {
 		t.Fatal(err)
 	}
 	deadline = time.Now().Add(5 * time.Second)
@@ -503,8 +505,8 @@ func TestRemotePluginViewGatewayProxyEnforcesStrictCSPAndBlocksInternalRoutes(t 
 	defer upstream.Close()
 
 	s := testServer(t)
-	s.remote = newRemoteGateway(s.profile)
-	t.Cleanup(s.remote.close)
+	s.remote = desktopclient.NewGateway(s.profile)
+	t.Cleanup(s.remote.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	session := &remotehost.Session{
@@ -515,15 +517,15 @@ func TestRemotePluginViewGatewayProxyEnforcesStrictCSPAndBlocksInternalRoutes(t 
 		Manifest:  remotehost.PublicManifest{Platform: "linux", InstanceID: strings.Repeat("c", 64)},
 	}
 	// Bind active remote session on a desktop gateway for testing routeRemotePluginView.
-	s.remote = newDesktopGateway(s.profile, &gatewayLocalFixture{endpoint: upstream})
-	t.Cleanup(s.remote.close)
-	d := s.remote.desktop
-	d.mu.Lock()
-	d.active = &desktopTarget{id: "conn-remote-1", mode: "remote", ctx: ctx, cancel: cancel, session: session}
-	d.generation = "conn-remote-1"
-	d.mu.Unlock()
+	s.remote = desktopclient.NewDesktopGateway(s.profile, &gatewayLocalFixture{endpoint: upstream})
+	t.Cleanup(s.remote.Close)
+	d := s.remote.Desktop
+	d.Mu.Lock()
+	d.Active = &desktopclient.DesktopTarget{Id: "conn-remote-1", Mode: "remote", Ctx: ctx, Cancel: cancel, Session: session}
+	d.Generation = "conn-remote-1"
+	d.Mu.Unlock()
 	// Also attach via test helper on manager-less target: acquire uses local session when remote==nil.
-	d.active.remote = nil
+	d.Active.Remote = nil
 
 	viewPath := "/plugin-views/demo/" + strings.Repeat("a", 32) + "/main/"
 	r := httptest.NewRequest(http.MethodGet, s.origin+viewPath, nil)
@@ -544,7 +546,7 @@ func TestRemotePluginViewGatewayProxyEnforcesStrictCSPAndBlocksInternalRoutes(t 
 	for _, internalPath := range []string{"/api/host-tools/approvals/channel", "/api/host-tools/client-bridge"} {
 		req := httptest.NewRequest(http.MethodPost, s.origin+internalPath, strings.NewReader("{}"))
 		req.Header.Set("Origin", s.origin)
-		req.Header.Set(connectionHeader, "conn-remote-1")
+		req.Header.Set(desktopclient.ConnectionHeader, "conn-remote-1")
 		req.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
 		rec := httptest.NewRecorder()
 		s.handler().ServeHTTP(rec, req)
@@ -557,7 +559,7 @@ func TestRemotePluginViewGatewayProxyEnforcesStrictCSPAndBlocksInternalRoutes(t 
 	req := httptest.NewRequest(http.MethodPost, s.origin+"/api/host-tools", strings.NewReader(`{"enabled":true}`))
 	req.Header.Set("Origin", s.origin)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(connectionHeader, "conn-remote-1")
+	req.Header.Set(desktopclient.ConnectionHeader, "conn-remote-1")
 	req.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
 	rec := httptest.NewRecorder()
 	s.handler().ServeHTTP(rec, req)

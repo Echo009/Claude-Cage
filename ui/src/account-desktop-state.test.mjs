@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   CLAUDE_DESKTOP_UPDATE_CONFIRM,
   activeDesktopPaneID,
+  loginDestination,
   addDesktopBeside,
   canDeleteDesktop,
   claudeDesktopUpdateEventAction,
@@ -380,4 +381,18 @@ test("mixed split uses close icon for exit-split on both panes and lets the defa
     /\{showDefaultHeader && !defaultCollapsed && \([\s\S]*?<\/header>\s*\)\}[\s\S]*?\{renderDefault\?\.\(activePaneID === a\.id\)\}\s*\{showDefaultHeader && defaultCollapsed && \(\s*<div className="desktop-toolbar-rail">/,
   );
   assert.match(css, /\.split-default-pane\.desktop-toolbar-collapsed > \.claude-desktop-view/);
+});
+
+test("Code authorization returns only after account confirmation or terminal replacement", () => {
+  const view = { desktopOpen: true, activeDesktopID: "a" };
+  const pending = { session: "login", id: "a", origin: "accounts" };
+  const session = { id: "login", kind: "claude-login", closed: true, background_login: true };
+  assert.equal(loginDestination(pending, [session], view), null);
+  assert.equal(loginDestination(pending, [], view), "claude-accounts");
+  assert.equal(loginDestination(pending, [], { ...view, activeDesktopID: "b" }), "");
+  assert.equal(loginDestination(pending, [], { ...view, managementPage: "ssh" }), "");
+  const terminal = { ...pending, origin: "terminal" };
+  assert.equal(loginDestination(terminal, [{ ...session, background_login: false, login_pending: true }], view), null);
+  assert.equal(loginDestination(terminal, [{ id: "login", kind: "claude" }], view), "terminal:login");
+  assert.equal(loginDestination(terminal, [], view), "");
 });

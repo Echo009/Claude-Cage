@@ -103,7 +103,22 @@ jobs:
           bash scripts/build-linux.sh
           bash scripts/package-linux.sh --skip-build
           version=$(cat VERSION)
-          node scripts/package-size-report.mjs _output/linux-amd64/app --title "Linux amd64 application" --package "_output/releases/$version/linux/Cage-$version-linux-amd64.deb"
+          package="_output/releases/$version/linux/Cage-$version-linux-amd64.deb"
+          node scripts/package-size-report.mjs _output/linux-amd64/app --title "Linux amd64 application" --package "$package"
+          # Check the online deployment kit as delivered, including both gzip trailers.
+          (
+            kit=cloud-linux-amd64.tar
+            check=$(mktemp -d)
+            trap 'rm -rf "$check"' EXIT
+            dpkg-deb -x "$package" "$check"
+            cd "$check/usr/lib/claude-cage"
+            digest=$(<"$kit.sha256")
+            [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+            printf '%s  %s\n' "$digest" "$kit" | sha256sum -c -
+            for file in cage.gz mihomo.gz; do
+              tar -xOf "$kit" "./$file" | gzip -t
+            done
+          )
           npm test --prefix ui
           npm run --prefix ui lint
           node --test internal/cage/browser-clipboard.test.mjs internal/cage/browser-visibility.test.mjs internal/cage/native-input.test.mjs internal/cage/display-density.test.mjs internal/cage/browser-wheel.test.mjs internal/cage/browser-extensions.test.mjs
@@ -121,7 +136,7 @@ jobs:
           # uv's setup step runs as root; its cache and managed Python must not
           # leak into ordinary-user tests, including tests that isolate HOME.
           runuser -u cage -- uv python install 3.11
-          runuser -u cage -- go test ./internal/... ./cmd/... ./packaging/windows
+          runuser -u cage -- go test ./internal/... ./cmd/... ./packaging/windows github.com/Lee-xeo/Claude-Cage/shared/...
           runuser -u cage -- node scripts/test-proxy-core.mjs _output/linux-deps/mihomo
           runuser -u cage -- go vet ./internal/managedproxy ./internal/workbench ./cmd/cage
           runuser -u cage -- uv run --no-project --python 3.11 internal/cage/desktop-downloads.test.py

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 )
 
@@ -53,7 +54,7 @@ func TestProjectAuthorizationProtectsCageStateAndAllowsCredentialDirectories(t *
 
 	// Folders containing credentials or application data are allowed to be shared.
 	for _, directory := range []string{sshDir, awsDir, configDir, appDataDir} {
-		if _, err := validateWorkspace(directory, s.profile); err != nil {
+		if _, err := desktopclient.ValidateWorkspace(directory, s.profile); err != nil {
 			t.Fatalf("credential directory %s rejected: %v", directory, err)
 		}
 		response = desktopRequestForTest(s, http.MethodGet, "/api/projects/directories?path="+url.QueryEscape(directory), nil)
@@ -67,13 +68,13 @@ func TestProjectAuthorizationProtectsCageStateAndAllowsCredentialDirectories(t *
 	}
 
 	// Cloud project sharing also allows folders containing configured SSH keys.
-	s.remote = newRemoteGateway(s.profile)
-	t.Cleanup(func() { s.remote.manager.Close() })
+	s.remote = desktopclient.NewGateway(s.profile)
+	t.Cleanup(func() { s.remote.Manager.Close() })
 	keyPath := filepath.Join(sshDir, "id_ed25519")
 	if err := os.WriteFile(keyPath, []byte("test-key"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.remote.store.Upsert(remotehost.HostProfile{
+	if _, err := s.remote.Store.Upsert(remotehost.HostProfile{
 		Name: "cloud",
 		Host: "127.0.0.1",
 		Port: 22,
@@ -82,7 +83,7 @@ func TestProjectAuthorizationProtectsCageStateAndAllowsCredentialDirectories(t *
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.clientProjectRoot(sshDir); err != nil {
+	if _, err := s.endpoint().ClientProjectRoot(sshDir); err != nil {
 		t.Fatalf("cloud share rejected folder containing SSH key: %v", err)
 	}
 }

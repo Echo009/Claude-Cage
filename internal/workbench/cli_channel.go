@@ -194,6 +194,26 @@ os.execv(sys.executable,[sys.executable,"-I",str(p),*sys.argv[1:]])
 	return shellescape.QuoteCommand([]string{"python3", "-I", "-c", bootstrap, mode, argument})
 }
 
+// The traceback can include account paths, prompts and arbitrary exception
+// text. Only recognize a fixed set of exception types on the final line.
+func discoveryException(stderr []byte) string {
+	stderr = bytes.TrimSpace(stderr)
+	last := stderr[bytes.LastIndexByte(stderr, '\n')+1:]
+	name, _, ok := strings.Cut(string(last), ":")
+	if ok {
+		switch name {
+		case "json.decoder.JSONDecodeError", "JSONDecodeError":
+			return " exception=JSONDecodeError"
+		case "subprocess.TimeoutExpired", "TimeoutExpired":
+			return " exception=TimeoutExpired"
+		case "PermissionError", "FileNotFoundError", "OSError", "UnicodeDecodeError", "UnicodeEncodeError",
+			"ValueError", "TypeError", "KeyError", "AttributeError", "OverflowError":
+			return " exception=" + name
+		}
+	}
+	return ""
+}
+
 func (s *Server) runCLIChannel(parent context.Context, mode string, input any, output any) error {
 	started := time.Now()
 	epoch, ok := s.account.access()
@@ -280,7 +300,11 @@ func (s *Server) runCLIChannel(parent context.Context, mode string, input any, o
 		}
 		// Record transport and protocol evidence without terminal output,
 		// prompts, account paths or raw SSH/Python error messages.
-		_ = diagnostics.New(s.profile).Record("warn", "cli-channel", fmt.Sprintf("operation=%s failure=%s exit=%d elapsed_ms=%d context=%v output_bytes=%d stderr_bytes=%d shared=%t", mode, failure, exit, time.Since(started).Milliseconds(), lastCtxErr, result.Len(), len(stderr.data), sent))
+		detail := ""
+		if mode == "discover" && failure == "guest_command" && exit == 1 {
+			detail = discoveryException(stderr.data)
+		}
+		_ = diagnostics.New(s.profile).Record("warn", "cli-channel", fmt.Sprintf("operation=%s failure=%s exit=%d elapsed_ms=%d context=%v output_bytes=%d stderr_bytes=%d shared=%t%s", mode, failure, exit, time.Since(started).Milliseconds(), lastCtxErr, result.Len(), len(stderr.data), sent, detail))
 		return errors.New(message)
 	}
 	return nil

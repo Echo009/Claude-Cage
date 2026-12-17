@@ -177,3 +177,16 @@ export function desktopMergeNoticeTarget(previousRedirect, catalog) {
   if (!nextRedirect || nextRedirect === previousRedirect) return null;
   return mergedDefaultInstance(catalog);
 }
+
+// A background login remains in the terminal list until the account probe
+// finishes. A foreground login keeps the same tab ID when Code replaces it.
+// null means still waiting, "" means leave the user's current view alone.
+export function loginDestination(pending, sessions, view) {
+  const current = sessions.find(item => item.id === pending.session);
+  if (current?.kind === "claude-login" &&
+      (!current.closed || current.background_login || current.login_pending)) return null;
+  if (!view.desktopOpen || view.settingsOpen || view.managementPage ||
+      view.activeDesktopID !== pending.id) return "";
+  if (pending.origin === "terminal") return current ? "terminal:" + pending.session : "";
+  return "claude-accounts";
+}

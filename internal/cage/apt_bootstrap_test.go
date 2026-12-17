@@ -10,8 +10,25 @@ import (
 
 func TestAPTBootstrapUpgradeFailureAndRetry(t *testing.T) {
 	skipGuestScriptOnWindows(t)
-	for _, mode := range []string{"current", "upgrade", "download-failure", "stale-candidate", "unconfigured", "no-utils"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		mode     string
+		installs int
+		fail     bool
+	}{
+		{"current", 0, false},
+		{"upgrade", 1, false},
+		{"unconfigured", 1, false},
+		{"no-utils", 1, false},
+		{"stale-candidate", 1, true},
+		{"download-failure", 1, true},
+		{"interrupted", 3, false},
+		{"offline", 3, true},
+		{"mixed", 1, true},
+		{"http-error", 1, true},
+		{"dpkg-failure", 1, true},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			mode := tc.mode
 			dir := t.TempDir()
 			version := "3.0.3"
 			if mode == "current" {
@@ -40,6 +57,24 @@ esac
 case "$*" in
  *'install '*)
   [ "$MODE" != download-failure ] || exit 100
+  case "$MODE" in
+   interrupted|offline|mixed|http-error)
+    reason='OpenSSL error: error:0A000126:SSL routines::unexpected eof while reading'
+    case "$MODE:$(grep -c 'install ' "$FIXTURE/requests")" in
+     interrupted:2) reason='Connection timed out';;
+     interrupted:3) echo 3.0.4 > "$FIXTURE/version"; exit 0;;
+     http-error:*) reason='403  Connection timed out';;
+    esac
+    echo "E: Failed to fetch https://deb.debian.org/apt.deb  $reason" >&2
+    if [ "$MODE" = mixed ]; then
+      echo 'E: Failed to fetch https://deb.debian.org/apt-utils.deb  Hash Sum mismatch' >&2
+    fi
+    echo 'E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?' >&2
+    exit 100;;
+   dpkg-failure)
+    echo 'E: Sub-process /usr/bin/dpkg returned an error code (1)' >&2
+    exit 100;;
+  esac
   [ "$MODE" = stale-candidate ] || echo 3.0.4 > "$FIXTURE/version";;
 esac
 `,
@@ -57,12 +92,17 @@ esac
 			}
 			out, err := run()
 			requests, _ := os.ReadFile(filepath.Join(dir, "requests"))
-			fail := mode == "download-failure" || mode == "stale-candidate"
-			if fail {
+			if got := strings.Count(string(requests), "install "); got != tc.installs {
+				t.Fatalf("got %d install attempts, want %d: %s", got, tc.installs, out)
+			}
+			if !tc.fail && strings.Contains(string(out), "APT_FAILED") {
+				t.Fatalf("reported a stale error after recovery: %s", out)
+			}
+			if tc.fail {
 				if err == nil {
 					t.Fatalf("failure continued: %s", out)
 				}
-				if mode == "download-failure" && !strings.Contains(string(out), "APT_FAILED exit=100 command=apt-get ") {
+				if mode != "stale-candidate" && strings.Count(string(out), "APT_FAILED exit=100 command=apt-get install ") != 1 {
 					t.Fatalf("failed bootstrap did not report its APT command: %s", out)
 				}
 				if _, err := os.Stat(filepath.Join(dir, "continued")); !os.IsNotExist(err) {

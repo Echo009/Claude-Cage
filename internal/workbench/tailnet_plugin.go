@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 )
 
 // Tailscale runs as a plugin inside the environment: its node is the
@@ -65,7 +67,7 @@ func (s *Server) ensureTailnetPlugin() (bool, error) {
 		return false, err
 	}
 	if fresh {
-		if err := s.hostGrantStore().grant(hostGrantPlugin+tailnetPlugin, []string{"network"}); err != nil {
+		if err := s.hostGrantStore().Grant(desktopclient.HostGrantPlugin+tailnetPlugin, []string{"network"}); err != nil {
 			return true, err
 		}
 	}

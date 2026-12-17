@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 type legacyProcessIdentity struct {
@@ -21,7 +23,7 @@ type legacyProcessIdentity struct {
 // Legacy controllers have no atomic handoff endpoint. This compatibility path
 // runs only after an explicit stop-and-update request, never during startup.
 // The private PID record alone is not authority to signal a process.
-func identifyLegacyController(profile string, record controlFile) (legacyProcessIdentity, error) {
+func identifyLegacyController(profile string, record desktopclient.ControlFile) (legacyProcessIdentity, error) {
 	refused := errors.New("无法确认旧后台进程身份，未停止任何进程。请保留现有环境并重试更新。")
 	if runtime.GOOS != "darwin" || record.PID <= 1 || record.PID == os.Getpid() {
 		return legacyProcessIdentity{}, refused

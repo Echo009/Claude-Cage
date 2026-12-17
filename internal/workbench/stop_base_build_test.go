@@ -8,8 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lima-vm/lima/v2/pkg/osutil"
 	"github.com/lima-vm/lima/v2/pkg/store"
+
+	"github.com/Lee-xeo/Claude-Cage/shared/processid"
 )
 
 // Use the test executable on every platform so even a Windows run exercises
@@ -90,7 +91,7 @@ func writeBaseBuildRecord(t *testing.T, s *Server, record map[string]any) {
 
 func liveUntrackedRecord() map[string]any {
 	pid := os.Getpid()
-	return map[string]any{"pid": pid, "started": osutil.ProcessStartToken(pid), "fingerprint": "setup-outside-workbench"}
+	return map[string]any{"pid": pid, "started": processid.StartToken(pid), "fingerprint": "setup-outside-workbench"}
 }
 
 // #1702: setup launched outside a Workbench job leaves the reserved
@@ -194,7 +195,7 @@ func TestBaseBuildStopKeepsOtherPaths(t *testing.T) {
 		// A stale job ID cannot make a dead instance live.
 		{"stale job", "stop", map[string]any{"pid": 2147483647, "job_id": "0123456789ab"}, []string{"stop --keep-proxy"}},
 	}
-	if osutil.ProcessStartToken(os.Getpid()) != "" {
+	if processid.StartToken(os.Getpid()) != "" {
 		// A recorded PID now owned by another process is not the hostagent.
 		cases = append(cases, struct {
 			name   string

@@ -99,17 +99,7 @@ try {
     $resources = Join-Path $app 'resources'
     New-Item -ItemType Directory -Path $resources -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $resources 'runtime') -Force | Out-Null
-    $tailnetAssets = Join-Path $repository 'internal/tailnetassets/assets'
-    New-Item -ItemType Directory -Path $tailnetAssets -Force | Out-Null
-    foreach ($tailnetArch in @('amd64','arm64')) {
-        $env:GOOS = 'linux'; $env:GOARCH = $tailnetArch; $env:CGO_ENABLED = '0'
-        $tailnetOutput = Join-Path $stage ('cage-tailnet-linux-'+$tailnetArch)
-        Push-Location (Join-Path $repository 'tools/tailnet')
-        try { Invoke-BuildTool $go @('build','-trimpath','-ldflags','-s -w','-o',$tailnetOutput,'.') } finally { Pop-Location }
-        $source = [IO.File]::OpenRead($tailnetOutput)
-        $target = [IO.File]::Create((Join-Path $tailnetAssets ('cage-tailnet-linux-'+$tailnetArch+'.gz')))
-        try { $compressed = [IO.Compression.GZipStream]::new($target,[IO.Compression.CompressionMode]::Compress); try { $source.CopyTo($compressed) } finally { $compressed.Dispose() } } finally { $source.Dispose(); $target.Dispose() }
-    }
+    New-CageTailnetAssets $go $stage
     $env:GOARCH = 'amd64'
     $env:GOOS = 'windows'
     $tags = 'external_hcs,external_wsl2,yq_noxml,yq_nolua,yq_noini,yq_nohcl,yq_notoml,yq_noprops,yq_nocsv,yq_nouri,yq_nobase64,yq_nosh,yq_noshell'

@@ -2,15 +2,14 @@ package agentcli
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/agentcli/command"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 )
 
@@ -71,11 +70,11 @@ func TestAgentDoctorReportsLimaSocketPathWithServiceStopped(t *testing.T) {
 
 func TestAgentCLIProtocolAndInit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "profile", "config.json")
-	run := func(args ...string) (int, agentReply) {
+	run := func(args ...string) (int, command.Reply) {
 		t.Helper()
 		var output bytes.Buffer
 		code := Main(append(args, "--config", path), strings.NewReader(""), &output)
-		var reply agentReply
+		var reply command.Reply
 		if json.Unmarshal(output.Bytes(), &reply) != nil || reply.Protocol != 1 {
 			t.Fatalf("not one protocol reply: %s", output.String())
 		}
@@ -201,13 +200,6 @@ func TestAgentCLIAcceptsUTF8BOMJSONInput(t *testing.T) {
 	}
 }
 
-func TestAgentWaitTimeoutKeepsOriginalJobID(t *testing.T) {
-	data, err := agentWait(context.Background(), filepath.Join(t.TempDir(), "config.json"), "012345abcdef", time.Millisecond)
-	if err == nil || data != nil || !strings.Contains(err.Error(), "job may still be running") {
-		t.Fatal(string(data), err)
-	}
-}
-
 func TestAgentDoctorAndCallPointAtRunnableCommands(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "profile", "config.json")
 	run := func(args ...string) (int, map[string]any) {
@@ -298,7 +290,7 @@ func TestLocalFileErrorsBeforeAgentRequest(t *testing.T) {
 	} {
 		var buf bytes.Buffer
 		code := Main(append(tc.args, "--config", filepath.Join(dir, "config.json")), strings.NewReader(""), &buf)
-		var reply agentReply
+		var reply command.Reply
 		if err := json.Unmarshal(buf.Bytes(), &reply); err != nil || code != 2 || reply.Error == nil ||
 			reply.Profile != filepath.Join(dir, "config.json") || reply.Error.Code != "invalid_input" || !strings.Contains(reply.Error.Message, tc.want) ||
 			strings.Contains(reply.Error.Message, dir) || strings.Contains(buf.String(), "private-value") {

@@ -11,14 +11,27 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/hostproxy"
 )
 
+// Updater uses the host transport. A full installation can also supply a
+// verified local route. The zero value is usable by a standalone client.
+type Updater struct {
+	OpenManaged func(context.Context, string) (*http.Transport, error)
+}
+
 // Application maintenance follows host proxy settings first. The managed route
 // is opened only after a host connection failure; HTTP errors retain their
 // original meaning, including release absence and update-source rate limits.
-func updateClient(configPath string) *http.Client {
-	return updateHTTPClient(&updateTransport{
-		host: hostproxy.NewTransport(), hostTimeout: 12 * time.Second,
-		openManaged: func(ctx context.Context) (*http.Client, error) { return managedClient(ctx, configPath) },
-	})
+func (u Updater) updateClient(configPath string) *http.Client {
+	tr := &updateTransport{host: hostproxy.NewTransport(), hostTimeout: 12 * time.Second}
+	if u.OpenManaged != nil {
+		tr.openManaged = func(ctx context.Context) (*http.Client, error) {
+			transport, err := u.OpenManaged(ctx, configPath)
+			if err != nil {
+				return nil, err
+			}
+			return updateHTTPClient(transport), nil
+		}
+	}
+	return updateHTTPClient(tr)
 }
 
 func updateHTTPClient(transport http.RoundTripper) *http.Client {
@@ -60,6 +73,12 @@ func (t *updateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		resp.Body.Close()
 	}
 	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
+	if t.openManaged == nil {
+		if err == nil {
+			err = context.DeadlineExceeded
+		}
 		return nil, err
 	}
 	t.once.Do(func() { t.managed, t.managedErr = t.openManaged(req.Context()) })

@@ -65,22 +65,44 @@ apt_bootstrap_run() {
   if [ "$remaining" -lt 0 ]; then remaining=0; fi
   # This temporary index only selects packages by name. Missing translated
   # descriptions must not block the upgrade or the next installation step.
-  env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none \
+  env LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Languages=none \
     -o Acquire::Retries=0 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 \
     -o DPkg::Lock::Timeout="$remaining" -o APT::Update::Error-Mode=any \
     -o Dir::Etc::sourcelist="$stage/security.list" -o Dir::Etc::sourceparts=- \
     -o Dir::State::lists="$stage/lists" "$@" </dev/null
 }
 apt_bootstrap_get() {
-  if apt_bootstrap_run "$@"; then
-    return 0
-  else
-    status=$?
-  fi
+  # Keep APT's delayed retries disabled until it has upgraded itself. A fresh
+  # process can resume the same archives if every failure was a dropped transfer.
+  for attempt in 1 2 3; do
+    if errors=$(apt_bootstrap_run "$@" 2>&1 >&3); then
+      status=0
+    else
+      status=$?
+    fi
+    if [ -n "$errors" ]; then printf '%s\n' "$errors" >&2; fi
+    if [ "$status" = 0 ]; then return 0; fi
+    [ "$status" = 100 ] && [ "$attempt" -lt 3 ] || break
+    printf '%s\n' "$errors" | awk '
+      /^E: Failed to fetch / {
+        sub(/^E: Failed to fetch [^ ]+ +/, "")
+        if (/^(Connection timed out|unexpected eof while reading)( |$)/ ||
+            /^(OpenSSL error|SSL connection failed): .*unexpected eof while reading/) {
+          dropped=1
+          next
+        }
+        other=1
+      }
+      /^E: Unable to fetch some archives/ { incomplete=1; next }
+      /^E:/ { other=1 }
+      END { exit !(dropped && incomplete && !other) }
+    ' || break
+    printf 'APT_RETRY interrupted download\n' >&2
+  done
   # The same marker as agent-vm.setup.sh, so the host can name the failure.
   printf 'APT_FAILED exit=%s command=apt-get %s\n' "$status" "$*" >&2
   return "$status"
-}
+} 3>&1
 status=1
 for scheme in $schemes; do
   printf 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] %s://deb.debian.org/debian-security trixie-security main\n' "$scheme" > "$stage/security.list"

@@ -558,13 +558,35 @@ function Get-VerifiedDependency {
     return $path
 }
 
+function New-CageTailnetAssets {
+    param([Parameter(Mandatory)][string]$Go, [Parameter(Mandatory)][string]$Stage)
+    $repository = Split-Path $PSScriptRoot -Parent
+    $osBefore, $archBefore, $cgoBefore = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
+    try {
+        $tailnetAssets = Join-Path $repository 'internal/tailnetassets/assets'
+        New-Item -ItemType Directory -Path $tailnetAssets -Force | Out-Null
+        foreach ($tailnetArch in @('amd64','arm64')) {
+            $env:GOOS = 'linux'; $env:GOARCH = $tailnetArch; $env:CGO_ENABLED = '0'
+            $tailnetOutput = Join-Path $stage ('cage-tailnet-linux-'+$tailnetArch)
+            Push-Location (Join-Path $repository 'tools/tailnet')
+            try { Invoke-BuildTool $go @('build','-trimpath','-ldflags','-s -w','-o',$tailnetOutput,'.') } finally { Pop-Location }
+            $source = [IO.File]::OpenRead($tailnetOutput)
+            $target = [IO.File]::Create((Join-Path $tailnetAssets ('cage-tailnet-linux-'+$tailnetArch+'.gz')))
+            try { $compressed = [IO.Compression.GZipStream]::new($target,[IO.Compression.CompressionMode]::Compress); try { $source.CopyTo($compressed) } finally { $compressed.Dispose() } } finally { $source.Dispose(); $target.Dispose() }
+        }
+    } finally {
+        $env:GOOS = $osBefore; $env:GOARCH = $archBefore; $env:CGO_ENABLED = $cgoBefore
+    }
+}
+
 function Get-WindowsCloudKitDependencies {
-    param([Parameter(Mandatory)][string]$Node)
+    param([Parameter(Mandatory)][string]$Node, [string]$ClientStage)
     # Let the bundler select online architectures. Use the same HTTPS fallback
     # and digest checks as the other Windows build artifacts.
     $kit = Join-Path $PSScriptRoot 'bundle-cloud-kit.mjs'
     $cache = Join-Path (Split-Path $PSScriptRoot -Parent) '_output/linux-deps'
     $assets = Invoke-BuildTool $Node @($kit, '--list-dependencies') | ConvertFrom-Json
+    if ($ClientStage -and $assets) { New-CageTailnetAssets (Get-BuildCommand @('go')) $ClientStage }
     foreach ($asset in $assets) {
         $dependency = @{ file = $asset.file; url = $asset.url; hash = $asset.sha256; algorithm = 'SHA256' }
         $path = Get-VerifiedDependency $dependency $cache

@@ -107,25 +107,45 @@ def resolve_language(env=None, runtime_dir="", env_file="/etc/workbench/browser.
     return "en-US"
 
 
+def native_language(lang):
+    locale = os.getenv("LC_ALL") or os.getenv("LANG")
+    return lang == "en-US" and language_from_locale(locale) == lang
+
+
 def save_language_prefs(profile_dir, lang):
     default_dir = Path(profile_dir) / "Default"
-    default_dir.mkdir(parents=True, exist_ok=True)
     prefs_path = default_dir / "Preferences"
-    data = {}
+    # Debian Chromium already starts with en-US,en in this locale. Let it
+    # initialise a new profile itself, but still repair old single-tag profiles.
     try:
-        parsed = json.loads(prefs_path.read_text(encoding="utf-8"))
-        if isinstance(parsed, dict):
-            data = parsed
+        data = json.loads(prefs_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        data = {}
     except (OSError, ValueError):
-        pass
+        # Leave recovery of unreadable preferences to Chromium.
+        return
+    if not isinstance(data, dict):
+        return
     intl = data.get("intl")
     if not isinstance(intl, dict):
         intl = {}
         data["intl"] = intl
     # A stock Chromium lists the base language after a regional tag (en-US, en).
-    languages = ",".join(dict.fromkeys([lang, lang.split("-")[0]]))
-    intl["accept_languages"] = languages
-    intl["selected_languages"] = languages
+    required = list(dict.fromkeys([lang, lang.split("-")[0]]))
+    default = native_language(lang)
+    changed = False
+    for key in ("accept_languages", "selected_languages"):
+        current = intl.get(key)
+        # Chromium can omit a preference when it matches the default.
+        if current is None and default:
+            continue
+        if isinstance(current, str) and current.split(",")[:len(required)] == required:
+            continue
+        intl[key] = ",".join(required)
+        changed = True
+    if not changed:
+        return
+    default_dir.mkdir(parents=True, exist_ok=True)
     tmp_path = prefs_path.with_name("Preferences.tmp")
     tmp_path.write_text(json.dumps(data), encoding="utf-8")
     os.chmod(tmp_path, 0o600)
@@ -138,15 +158,16 @@ def clean_environment(env=None):
 
 
 def browser_flags(profile_dir, lang):
-    return [
+    # This is an interactive browser without a debugging transport. Keep
+    # Chromium's own Blink defaults and isolate the account and network.
+    flags = [
         "--user-data-dir=" + str(profile_dir),
-        "--no-first-run",
-        "--no-default-browser-check",
         "--disable-quic",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-        "--disable-blink-features=AutomationControlled",
-        "--lang=" + lang,
     ]
+    if not native_language(lang):
+        flags.append("--lang=" + lang)
+    return flags
 
 
 def sign_in(url):

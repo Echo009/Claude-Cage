@@ -9,8 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/version"
 	"golang.org/x/mod/semver"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
 const repositoryAPI = "https://api.github.com/repos/" + repository
@@ -36,11 +37,11 @@ type AboutCheck struct {
 
 // CheckAbout only reads metadata. It never downloads, installs, or changes the
 // native updater's stable/prerelease channel.
-func CheckAbout(ctx context.Context, configPath string) AboutCheck {
+func (u Updater) CheckAbout(ctx context.Context, configPath string) AboutCheck {
 	ctx, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
 	b := version.CurrentBuild()
-	client := updateClient(configPath)
+	client := u.updateClient(configPath)
 	defer client.CloseIdleConnections()
 	return checkAbout(ctx, client, b)
 }

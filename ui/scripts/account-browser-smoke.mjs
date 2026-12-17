@@ -11,6 +11,7 @@ const desktop = { ...browserInstance, number: 3, id: "e".repeat(24), account_id:
   label: "并排打开的工作账号", browser_only: false, browser_standalone: false, account_bound: true };
 const actions = [];
 let created = false;
+let verificationStatus = 400;
 const { page, browser, errors, state } = await createWorkbench({
   beforeNavigate: async (page, state) => {
     state.status.account_desktops_supported = true;
@@ -18,7 +19,7 @@ const { page, browser, errors, state } = await createWorkbench({
     state.active = "mail";
     await page.route("**/api/browser/login-status", route => {
       assert.deepEqual(route.request().postDataJSON(), { id: "mail" });
-      return route.fulfill({ json: { status: 400 } });
+      return route.fulfill({ json: { status: verificationStatus } });
     });
     state.status.vm_running = state.status.ready = true;
     await page.route("**/api/claude-accounts*", route => route.fulfill({ json: {
@@ -148,7 +149,9 @@ try {
   await other.waitFor({ state: "hidden" });
   await page.setViewportSize({ width: 1280, height: 850 });
   await pane.getByRole("button", { name: "邮箱验证" }).click();
-  await page.getByRole("dialog", { name: "邮箱验证" }).getByText(/邮箱验证码/).waitFor();
+  const accountHelp = page.getByRole("dialog", { name: "邮箱验证" });
+  await accountHelp.getByText(/邮箱验证码/).waitFor();
+  assert.match(await accountHelp.innerText(), /无法完成登录.*停止重试/);
   await page.keyboard.press("Escape");
   await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "Claude 账号管理", exact: true }).click();
   await accountPage.getByRole("button", { name: "返回登录窗口" }).click();
@@ -165,9 +168,18 @@ try {
   await page.keyboard.press("Escape");
   await help.waitFor({ state: "hidden" });
   assert(await back.evaluate(element => document.activeElement === element));
+  verificationStatus = 403;
   await back.press("Enter");
+  await help.getByText(/HTTP 403/).waitFor({ timeout: 5000 });
+  assert.match(await help.innerText(), /无法完成登录.*停止重试/);
+  assert.equal(await help.getByRole("button", { name: "取消授权" }).count(), 0);
   await help.getByRole("button", { name: "#02 个人浏览器" }).click({ timeout: 8000 });
-  await page.getByRole("region", { name: "#02 个人浏览器" }).waitFor();
+  const otherPane = page.getByRole("region", { name: "#02 个人浏览器" });
+  await otherPane.getByRole("button", { name: "邮箱验证" }).click({ timeout: 5000 });
+  await accountHelp.waitFor();
+  assert.equal(await accountHelp.getByRole("button", { name: "取消授权" }).count(), 0,
+    "another browser must not cancel the active enrollment");
+  await page.keyboard.press("Escape");
   assert.equal(actions.at(-1), "code-login");
   state.terminals = state.terminals.filter(t => t.id !== "parallel");
   await openMail.click();
@@ -187,7 +199,10 @@ try {
   await navigation.getByRole("button", { name: "Claude 账号管理", exact: true }).click();
   await accountPage.getByRole("button", { name: "授权 Code", exact: true }).click();
   await resume.waitFor();
-  state.terminals = [];
+  await pane.getByRole("button", { name: "邮箱验证" }).click();
+  await accountHelp.getByRole("button", { name: "取消授权" }).click({ timeout: 4000 });
+  await accountHelp.waitFor({ state: "hidden" });
+  assert.equal(state.terminals.length, 0);
   await accountPage.getByRole("button", { name: "添加账号", exact: true }).waitFor();
   assert.equal(actions.at(-1), "code-login");
   // A project login is a visible terminal, separate from account enrollment.

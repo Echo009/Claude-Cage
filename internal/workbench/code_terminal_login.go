@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
 // Each new login gets a separate directory. Reauthorizing a selected
@@ -42,7 +44,7 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 			existingProfile = true
 		}
 	}
-	login, err := s.createTerminalLocked(terminalRequest{Kind: "claude-login", Workspace: input.Workspace, loginDraft: &draft, requestContext: input.requestContext})
+	login, err := s.createTerminalLocked(terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude-login", Workspace: input.Workspace}, loginDraft: &draft, requestContext: input.requestContext})
 	if err != nil {
 		done()
 		return nil, err

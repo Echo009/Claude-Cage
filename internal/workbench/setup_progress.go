@@ -4,17 +4,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
-type SetupProgress struct {
-	Phase          string  `json:"phase"`
-	Label          string  `json:"label"`
-	Received       *int64  `json:"received,omitempty"`
-	Total          int64   `json:"total,omitempty"`
-	System         string  `json:"system,omitempty"`
-	Operation      string  `json:"operation,omitempty"`
-	BytesPerSecond float64 `json:"bytes_per_second,omitempty"`
-}
+type SetupProgress = controlapi.SetupProgress
 
 // Only fixed component names from the installer are displayed. Other output
 // continues through the existing redacted operation log.

@@ -154,6 +154,9 @@ func TestCodeLoginReservesIndependentBrowsersAndRecoversAfterRestart(t *testing.
 	if err != nil || list.find(ids[0]).Status != "ready" || !list.find(ids[1]).browserDraft() {
 		t.Fatal("restart failed to recover the verified identity in its own browser", err)
 	}
+	if name := list.find(ids[0]).Name; name == "" || name == "待登录账号" {
+		t.Fatalf("verified account still presented as awaiting login in its CLI command: %q", name)
+	}
 	list.find(ids[1]).BrowserInstanceID = ids[0]
 	if list.validateDesktopBindings() == nil {
 		t.Fatal("two accounts could claim the same browser")

@@ -8,8 +8,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 // Directory browsing lists names without granting a share. The existing
@@ -28,13 +29,13 @@ func (s *Server) projectDirectories(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "服务器目录不存在或无法访问", 400)
 		return
 	}
-	reserved, err := privateProjectDirectories(s.profile)
+	reserved, err := desktopclient.PrivateProjectDirectories(s.profile)
 	if err == nil {
 		var home string
 		home, err = os.UserHomeDir()
 		if err == nil {
 			var other []string
-			other, err = privateProjectDirectories(filepath.Join(home, ".claude-cage"))
+			other, err = desktopclient.PrivateProjectDirectories(filepath.Join(home, ".claude-cage"))
 			reserved = append(reserved, other...)
 		}
 	}
@@ -44,7 +45,7 @@ func (s *Server) projectDirectories(w http.ResponseWriter, r *http.Request) {
 	}
 	private := func(path string) bool {
 		for _, dir := range reserved {
-			if cage.StorageContains(dir, path) {
+			if storagepath.Contains(dir, path) {
 				return true
 			}
 		}
@@ -84,6 +85,6 @@ func (s *Server) projectDirectories(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sort.Slice(children, func(i, j int) bool { return children[i].Name < children[j].Name })
-	_, selectableError := validateWorkspace(real, s.profile)
+	_, selectableError := desktopclient.ValidateWorkspace(real, s.profile)
 	jsonReply(w, map[string]any{"path": real, "parent": filepath.Dir(real), "directories": children, "selectable": selectableError == nil})
 }
