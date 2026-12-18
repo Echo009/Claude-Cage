@@ -184,7 +184,7 @@ type agentAwakeSample struct {
 }
 
 func (s *Server) sampleAgentAwake(ctx context.Context) agentAwakeSample {
-	if !s.supportsAgentAwake() || (s.remote != nil && s.remote.isRemote()) || !s.vmRunning() {
+	if !s.supportsAgentAwake() || (s.remote != nil && s.remote.IsRemote()) || !s.vmRunning() {
 		return agentAwakeSample{resetReason: "idle"}
 	}
 	s.mu.Lock()

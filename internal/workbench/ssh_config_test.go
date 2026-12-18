@@ -12,13 +12,14 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 )
 
 func TestSSHConfigImportKeepsLocalSessionAndOriginBoundary(t *testing.T) {
 	s := testServer(t)
-	s.remote = newRemoteGateway(s.profile)
-	t.Cleanup(s.remote.close)
+	s.remote = desktopclient.NewGateway(s.profile)
+	t.Cleanup(s.remote.Close)
 	for _, method := range []string{"GET", "POST"} {
 		if w := request(s, method, "/api/client/ssh-config", s.origin, "{}", false); w.Code != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated %s: %d", method, w.Code)
@@ -46,8 +47,8 @@ func TestSSHConfigPreviewAndImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := testServer(t)
-	s.remote = newDesktopGateway(s.profile, nil)
-	t.Cleanup(s.remote.close)
+	s.remote = desktopclient.NewDesktopGateway(s.profile, nil)
+	t.Cleanup(s.remote.Close)
 	s.account.lock()
 	var forwarded atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -56,15 +57,15 @@ func TestSSHConfigPreviewAndImport(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	ctx, cancel := context.WithCancel(t.Context())
-	desktop := s.remote.desktop
-	desktop.active = &desktopTarget{
-		id: desktop.generation, mode: "remote", ctx: ctx, cancel: cancel,
-		session: &remotehost.Session{
+	desktop := s.remote.Desktop
+	desktop.Active = &desktopclient.DesktopTarget{
+		Id: desktop.Generation, Mode: "remote", Ctx: ctx, Cancel: cancel,
+		Session: &remotehost.Session{
 			Origin: upstream.URL, Client: upstream.Client(), Transport: upstream.Client().Transport,
 			Context: ctx, Manifest: remotehost.PublicManifest{Platform: "linux", InstanceID: strings.Repeat("a", 64)},
 		},
 	}
-	before := s.remote.context()
+	before := s.remote.Context()
 	if before.Mode != "remote" || before.State.State != "connected" {
 		t.Fatalf("fixture did not select a remote workbench: %+v", before)
 	}
@@ -121,7 +122,7 @@ func TestSSHConfigPreviewAndImport(t *testing.T) {
 	if err != nil || strings.Contains(string(stored), "SECRET") || strings.Contains(string(stored), "identity_file") {
 		t.Fatalf("stored private material: %s %v", stored, err)
 	}
-	if state := s.remote.context(); state.Mode != before.Mode || state.ConnectionID != before.ConnectionID || state.State.State != before.State.State || state.Candidate != nil {
+	if state := s.remote.Context(); state.Mode != before.Mode || state.ConnectionID != before.ConnectionID || state.State.State != before.State.State || state.Candidate != nil {
 		t.Fatalf("import changed the active connection: %+v", state)
 	}
 	if forwarded.Load() != 0 {

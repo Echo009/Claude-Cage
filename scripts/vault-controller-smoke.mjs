@@ -37,7 +37,7 @@ async function evaluate(id, expression) {
 }
 try {
   const sourceDir=new URL("../internal/cage/",import.meta.url);
-  for(const name of await readdir(sourceDir)) if ((name.startsWith("browser-")&&name.endsWith(".mjs"))||name==="native-input.mjs") await cp(new URL(name,sourceDir),join(dir,name));
+  for(const name of await readdir(sourceDir)) if ((name.startsWith("browser-")&&name.endsWith(".mjs"))||["native-input.mjs","device-observation.mjs","display-density.mjs"].includes(name)) await cp(new URL(name,sourceDir),join(dir,name));
   await cp(new URL("split-extension",sourceDir),join(dir,"extension"),{recursive:true});
   const original=await readFile(new URL("browser-agent.mjs",sourceDir),"utf8");
   const marker='const input = JSON.parse(text || "{}");';

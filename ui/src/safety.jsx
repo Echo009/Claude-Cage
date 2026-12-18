@@ -14,7 +14,7 @@ import {
 import { api, writeClipboard } from "./api";
 import { Modal } from "./views";
 import { DeviceChecks } from "./device-checks";
-import { networkState, reportForSharing } from "./safety-state.mjs";
+import { networkLabel, networkState, reportForSharing } from "./safety-state.mjs";
 import { activeInterfaceLanguage, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 
@@ -79,7 +79,9 @@ export function SafetyPanel({
     report = safety.report;
   const busy = Boolean(status.job?.running),
     online = network.mode === "open";
-  const summary = busy ? status.job.message : status.network_error || (online
+  const summary = busy ? status.job.message : status.network_error || (network.dnsUnavailable
+    ? [tr("设置"), tr("网络与代理"), tr("测试加密 DNS")].join(" → ")
+    : online
     ? tr("关键检查已通过，后台继续核对出口规则与环境配置。")
     : safety.error || safety.gate?.reason || tr("完成关键检查后，才允许连接外部网站。"));
   const passed =
@@ -159,8 +161,8 @@ export function SafetyPanel({
       }
     >
       <div className="modal-body safety-body">
-        <div className={`safety-summary ${network.mode}`}>
-          {online ? (
+        <div className={`safety-summary ${network.dnsUnavailable ? "warning" : network.mode}`}>
+          {network.healthy ? (
             <ShieldCheck size={27} />
           ) : network.mode === "checking" ? (
             <LoaderCircle size={27} className="spin" />
@@ -168,14 +170,14 @@ export function SafetyPanel({
             <ShieldAlert size={27} />
           )}
           <div>
-            <h3>{tr(network.label)}</h3>
+            <h3>{networkLabel(network, tr)}</h3>
             {status.network_interruption && (network.mode === "closed" || network.mode === "checking") && !status.network_paused
               ? <InterruptionDetails interruption={status.network_interruption} status={status} tr={tr} />
               : <p>{localizeBackendMessage(summary, tr)}</p>}
           </div>
           <button className="text-button" onClick={() => onSettings("network")}>
             <Settings size={15} />
-            {tr("出口规则")}
+            {network.dnsUnavailable ? tr("网络与代理") : tr("出口规则")}
           </button>
         </div>
         {(error || notice) && (

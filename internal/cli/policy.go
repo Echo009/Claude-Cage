@@ -1,3 +1,5 @@
+//go:build !cage_cloud
+
 package cli
 
 import (

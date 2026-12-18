@@ -23,7 +23,7 @@ page.on("console", (message) => {
 try {
   await page.getByRole("button", { name: "启动 Cage 环境", exact: true }).click();
   await page.getByRole("heading", { name: "Cage 环境已就绪", exact: true }).waitFor();
-  await page.getByRole("button", { name: "打开浏览器", exact: true }).click();
+  await page.getByRole("button", { name: /^打开浏览器/ }).click();
   await page.waitForFunction(() => Boolean(document.querySelector(".remote-canvas canvas")));
   await page.getByText("正在连接画面", { exact: true }).waitFor({ state: "hidden" });
   assert.ok(report.connections > 0);
@@ -75,7 +75,7 @@ try {
     assert.ok(report.closed > 0, "display connection was not closed");
   }
   assert.deepEqual(state.tabs, originalTabs, "hiding the display changed guest tabs");
-  await page.getByRole("button", { name: "打开浏览器", exact: true }).click();
+  await page.getByRole("button", { name: /^打开浏览器/ }).click();
   await page.getByText("正在连接画面", { exact: true }).waitFor({ state: "hidden" });
   await page.waitForFunction(() => document.querySelector(".remote-canvas canvas")?.width > 0);
   const resumed = report.frames;

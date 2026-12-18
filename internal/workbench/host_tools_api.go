@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostproxy"
@@ -220,15 +221,15 @@ func (s *Server) hostToolsView() hostToolsView {
 	}
 	grants := s.hostGrantStore()
 	view.Plugins = []hostPluginView{{
-		Name:           hostCommandsPlugin,
+		Name:           desktopclient.HostCommandsPlugin,
 		BuiltIn:        true,
 		Kind:           hostbridge.KindHost,
 		Supported:      true,
-		Enabled:        !slices.Contains(off, hostCommandsPlugin),
-		Always:         grants.allowed(hostGrantPlugin+hostCommandsPlugin, hostCommandsPermissions),
-		AlwaysProjects: grants.projects(),
-		Loaded:         tools != nil && tools.serving && !slices.Contains(off, hostCommandsPlugin),
-		Permissions:    hostCommandsPermissions,
+		Enabled:        !slices.Contains(off, desktopclient.HostCommandsPlugin),
+		Always:         grants.Allowed(desktopclient.HostGrantPlugin+desktopclient.HostCommandsPlugin, desktopclient.HostCommandsPermissions),
+		AlwaysProjects: grants.Projects(),
+		Loaded:         tools != nil && tools.serving && !slices.Contains(off, desktopclient.HostCommandsPlugin),
+		Permissions:    desktopclient.HostCommandsPermissions,
 		Tools:          hostbridge.CommandToolInfos(true, true),
 		Prompts:        (hostbridge.Command{AllowAnyDir: true}).PromptList(),
 	}}
@@ -271,7 +272,7 @@ func (s *Server) hostToolsView() hostToolsView {
 		// A plugin inside the environment that declares nothing is never
 		// asked about.
 		plugin.Always = manifest.Kind == hostbridge.KindGuest && len(manifest.Permissions) == 0 ||
-			s.hostGrantStore().allowed(hostGrantPlugin+manifest.Name, manifest.Permissions)
+			s.hostGrantStore().Allowed(desktopclient.HostGrantPlugin+manifest.Name, manifest.Permissions)
 		if manifest.Name != entry.Name() {
 			plugin.Problem = "文件夹名称须与插件名称 " + manifest.Name + " 一致"
 			plugin.Name = entry.Name()
@@ -319,7 +320,7 @@ func (s *Server) setAsideHostPlugin(name string) (string, error) {
 // setHostPluginOn records whether the plugin is started with the others. It
 // takes effect when the tools are next started.
 func (s *Server) setHostPluginOn(name string, on bool) error {
-	if name != hostCommandsPlugin {
+	if name != desktopclient.HostCommandsPlugin {
 		if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
 			return errors.New("插件名称无效")
 		}
@@ -350,10 +351,10 @@ func (s *Server) hostToolProject(dir string) (string, bool) {
 // this start too, so the tools are started again.
 func (s *Server) setHostPluginAlways(name, project string, always bool) error {
 	grants := s.hostGrantStore()
-	if name == hostCommandsPlugin {
+	if name == desktopclient.HostCommandsPlugin {
 		if always {
 			if project == "" {
-				return grants.grant(hostGrantPlugin+hostCommandsPlugin, hostCommandsPermissions)
+				return grants.Grant(desktopclient.HostGrantPlugin+desktopclient.HostCommandsPlugin, desktopclient.HostCommandsPermissions)
 			}
 			// Legacy per-project grant path remains supported when a specific
 			// open project folder is passed.
@@ -361,14 +362,14 @@ func (s *Server) setHostPluginAlways(name, project string, always bool) error {
 			if !ok {
 				return errors.New("请选择一个已打开的项目")
 			}
-			return grants.grant(hostGrantProject+real, []string{"commands"})
+			return grants.Grant(desktopclient.HostGrantProject+real, []string{"commands"})
 		}
 		s.closeHostTools()
 		var err error
 		if project == "" {
-			err = errors.Join(grants.revokePlugin(hostCommandsPlugin), grants.revokeProjects())
+			err = errors.Join(grants.RevokePlugin(desktopclient.HostCommandsPlugin), grants.RevokeProjects())
 		} else {
-			err = grants.revoke(hostGrantProject + project)
+			err = grants.Revoke(desktopclient.HostGrantProject + project)
 		}
 		if err != nil {
 			return err
@@ -379,7 +380,7 @@ func (s *Server) setHostPluginAlways(name, project string, always bool) error {
 		return errors.New("插件名称无效")
 	}
 	if !always {
-		if err := grants.revokePlugin(name); err != nil {
+		if err := grants.RevokePlugin(name); err != nil {
 			return err
 		}
 		s.closeHostTools()
@@ -389,7 +390,7 @@ func (s *Server) setHostPluginAlways(name, project string, always bool) error {
 	if err != nil || manifest.Name != name {
 		return errors.New("没有找到这个插件")
 	}
-	return grants.grant(hostGrantPlugin+name, manifest.Permissions)
+	return grants.Grant(desktopclient.HostGrantPlugin+name, manifest.Permissions)
 }
 
 func (s *Server) recordHostPluginOn(name string, on bool) error {
@@ -474,8 +475,8 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "服务正在关闭", http.StatusServiceUnavailable)
 		return
 	}
-	commandsSwitch := body.Plugin == hostCommandsPlugin && body.On != nil
-	if body.Plugin == hostCommandsPlugin && body.Always != nil && *body.Always &&
+	commandsSwitch := body.Plugin == desktopclient.HostCommandsPlugin && body.On != nil
+	if body.Plugin == desktopclient.HostCommandsPlugin && body.Always != nil && *body.Always &&
 		(commandsSwitch && !*body.On || body.Enabled != nil && !*body.Enabled) {
 		http.Error(w, "无法在停用主机模式的同时授予权限", http.StatusBadRequest)
 		return
@@ -484,14 +485,14 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 	if body.Enabled != nil {
 		next.HostTools = *body.Enabled
 		if !next.HostTools {
-			next.HostPluginsOff = pluginOffList(next, hostCommandsPlugin, false)
+			next.HostPluginsOff = pluginOffList(next, desktopclient.HostCommandsPlugin, false)
 		}
 	}
 	if commandsSwitch {
-		next.HostPluginsOff = pluginOffList(next, hostCommandsPlugin, *body.On)
+		next.HostPluginsOff = pluginOffList(next, desktopclient.HostCommandsPlugin, *body.On)
 	}
 	if commandsSwitch && !*body.On || body.Enabled != nil && !*body.Enabled {
-		if err := s.setHostPluginAlways(hostCommandsPlugin, "", false); err != nil {
+		if err := s.setHostPluginAlways(desktopclient.HostCommandsPlugin, "", false); err != nil {
 			requestError(w, err)
 			return
 		}
@@ -511,7 +512,7 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	grantAfterStart := body.Plugin == hostCommandsPlugin && body.Always != nil && *body.Always
+	grantAfterStart := body.Plugin == desktopclient.HostCommandsPlugin && body.Always != nil && *body.Always
 	if body.Plugin != "" && body.Always != nil && !grantAfterStart {
 		if err := s.setHostPluginAlways(body.Plugin, body.Project, *body.Always); err != nil {
 			requestError(w, err)
@@ -554,7 +555,7 @@ func (s *Server) setHostTools(w http.ResponseWriter, r *http.Request) {
 		}
 		// A plugin installed again later starts turned on, and asks again.
 		_ = s.recordHostPluginOn(body.Remove, true)
-		_ = s.hostGrantStore().revokePlugin(body.Remove)
+		_ = s.hostGrantStore().RevokePlugin(body.Remove)
 		s.forgetPluginSettings(body.Remove)
 		s.bundledPlugins().markDismissed(body.Remove, true)
 	}
@@ -720,11 +721,6 @@ type hostMarketEntryView struct {
 	Downloads int64 `json:"downloads,omitempty"`
 }
 
-const (
-	hostPluginIconPath = "/api/host-tools/icon"
-	hostPluginIconCSP  = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
-)
-
 // hostPluginIcon serves a plugin's picture: of the installed plugin, or with
 // market=1 the one the community list names. Pictures come from plugin
 // authors, so they are served as pictures only, with nothing able to run.
@@ -756,7 +752,7 @@ func (s *Server) hostPluginIcon(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", kind)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", hostPluginIconCSP)
+	w.Header().Set("Content-Security-Policy", desktopclient.HostPluginIconCSP)
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	_, _ = w.Write(data)
 }

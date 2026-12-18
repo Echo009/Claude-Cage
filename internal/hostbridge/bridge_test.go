@@ -466,9 +466,18 @@ func TestCommandReportsSurvivingHostProcess(t *testing.T) {
 		t.Error("missing process warning or exposed command text")
 	}
 	// An unrelated completed command must not report the first command's child.
-	normal, completed := call(t, bridge, commandInput{Shell: in.Shell, Command: "exit 0"})
-	if completed.IsError || normal.Warning != "" {
-		t.Error("completed command reported another command's process")
+	shells := []string{in.Shell}
+	if runtime.GOOS == "windows" {
+		// cmd can exit before Windows finishes closing its console host.
+		shells = append(shells, "cmd")
+	}
+	for _, shell := range shells {
+		normal, completed := call(t, bridge, commandInput{Shell: shell, Command: "exit 0"})
+		if completed.IsError || normal.ExitCode != 0 {
+			t.Errorf("%s failed to exit normally: %+v", shell, normal)
+		} else if normal.Warning != "" {
+			t.Errorf("%s reported a background process after exit 0: %s", shell, normal.Warning)
+		}
 	}
 	until := time.Now().Add(8 * time.Second)
 	for {

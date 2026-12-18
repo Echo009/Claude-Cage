@@ -213,10 +213,23 @@ func TestWindowsPathsOnOneLine(t *testing.T) {
 		`open C:\Users\First Name\one,logfile=D:\Users\Second Name\two: access is denied`,
 		`open C:\\Users\\First\\one -drive file=D:\\Users\\Second\\two E:/Private/Third/report: access is denied`,
 		`open [home path]:\Users\Second Name\two: access is denied`,
+		`open \Users\Second Name\two: access is denied`,
+		`open \\Users\\Second Name\\two: access is denied`,
+		`open C:\Users\O'Connor Name\disk: access is denied`,
+		`open [home path]'Connor Name\disk: access is denied`,
 		`open C:\Users\First Name\one: access is denied`,
 	} {
 		got := Redact(input)
 		if got != "open [home path]: access is denied" || Redact(got) != got {
+			t.Errorf("unexpected redaction: %q", got)
+		}
+	}
+}
+
+func TestQuotedHomePathsRetainErrors(t *testing.T) {
+	for _, path := range []string{`C:\Users\D'Angelo\disk`, `/Users/D'Angelo/disk`, `/home/a'b'c/disk`} {
+		got := Redact("open '" + path + "' failed: permission denied")
+		if got != "open '[home path]' failed: permission denied" || Redact(got) != got {
 			t.Errorf("unexpected redaction: %q", got)
 		}
 	}
@@ -239,6 +252,7 @@ func TestExportRedactsLegacyProxyMessages(t *testing.T) {
 	var legacy bytes.Buffer
 	for _, source := range []string{"proxy", "proxy-validation"} {
 		message := strings.Replace(proxyFailure, "192.0.2.8", "[ip]", 1) + ` [home path]:\Users\PreviousUser\tmp`
+		message += "\n" + `old [home path]'PreviousUser\tmp`
 		if err := json.NewEncoder(&legacy).Encode(Event{Time: legacyTime, Level: "warn", Source: source, Message: message}); err != nil {
 			t.Fatal(err)
 		}
@@ -246,7 +260,7 @@ func TestExportRedactsLegacyProxyMessages(t *testing.T) {
 	// Simulate a log retained from a version with incomplete redaction.
 	writeRecord(t, filepath.Join(store.dir, "events.jsonl"), legacy.Bytes())
 	var bundle bytes.Buffer
-	if err := store.Export(&bundle, "test", []byte(proxyFailure), "collected"); err != nil {
+	if err := store.Export(&bundle, "test", []byte(proxyFailure+"\n"+`file=\\Users\\PreviousUser\\disk`), "collected"); err != nil {
 		t.Fatal(err)
 	}
 	archive, err := zip.NewReader(bytes.NewReader(bundle.Bytes()), int64(bundle.Len()))
@@ -293,6 +307,7 @@ func TestGuestRunnerRedactsProxyAddresses(t *testing.T) {
 	input := `file=C:\Users\First\disk,logfile=D:\Users\Second\log` + "\n" + setupHint + "\nLANG=C.UTF-8 LC_ALL=C.UTF-8.example\n" + proxyFailure + "\n[::ffff:192.0.2.8]:443 fe80::1%en0 0123456789abcdef01234567 token=private-token" +
 		"\nError: socket path `/Users/alice/deep folder/state/ssh.sock.1234` is too long: >= UNIX_PATH_MAX=104" +
 		"\n外网保持关闭。（代码 node.handshake.timeout） api.example.com\n（代码 node.example.com）"
+	input += "\n" + `file=\Users\O'Connor\disk` + "\n" + `old [home path]'Connor\disk`
 	cmd := exec.Command("uv", "run", "--no-project", "python", script, "/bin/sh", "-c", `printf '%s\n' "$1"`, "sh", input)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -301,6 +316,9 @@ func TestGuestRunnerRedactsProxyAddresses(t *testing.T) {
 		t.Fatalf("guest runner failed: %s: %v", stderr.String(), err)
 	}
 	assertProxyFailureRedacted(t, string(out))
+	if bytes.Contains(out, []byte("Connor")) {
+		t.Fatal("guest runner leaked a home path")
+	}
 	if want := Redact(input) + "\n"; string(out) != want {
 		t.Fatalf("host and guest redaction differ: got %q, want %q", out, want)
 	}

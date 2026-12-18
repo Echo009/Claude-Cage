@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestAlreadyAdmittedHandoffsShutDownOnlyOnce(t *testing.T) {
@@ -112,22 +114,22 @@ func TestHandoffRequiresLauncherSecretAndIdleEnvironment(t *testing.T) {
 }
 
 func TestDesktopRejectsUnknownAndDifferentBuildsWithoutStoppingThem(t *testing.T) {
-	current, err := currentController()
+	current, err := desktopclient.CurrentController()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"same", "same-version-other-build", "legacy"} {
+	for _, kind := range []string{"same", "same-version-other-build", "legacy", "other-service"} {
 		t.Run(kind, func(t *testing.T) {
 			profile := t.TempDir()
-			lock, err := openControllerLock(profile, os.O_CREATE|os.O_RDWR)
+			lock, err := desktopclient.OpenControllerLock(profile, os.O_CREATE|os.O_RDWR)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer lock.Close()
-			if err := lockController(lock); err != nil {
+			if err := desktopclient.LockController(lock); err != nil {
 				t.Fatal(err)
 			}
-			defer unlockController(lock)
+			defer desktopclient.UnlockController(lock)
 			identity := current
 			if kind == "same-version-other-build" {
 				identity.Build = "different-build"
@@ -140,8 +142,11 @@ func TestDesktopRejectsUnknownAndDifferentBuildsWithoutStoppingThem(t *testing.T
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/launch":
-					jsonReply(w, launchResponse{URL: origin + "/#ticket", Controller: identity})
+					jsonReply(w, desktopclient.LaunchResponse{URL: origin + "/#ticket", Controller: identity, ClientOnly: kind == "other-service"})
 				case "/api/handoff":
+					if kind == "other-service" {
+						t.Error("attempted to shut down another service")
+					}
 					http.Error(w, "busy", 409)
 				case "/api/stop":
 					stopCalled = true
@@ -154,10 +159,20 @@ func TestDesktopRejectsUnknownAndDifferentBuildsWithoutStoppingThem(t *testing.T
 			_, portString, _ := net.SplitHostPort(server.Listener.Addr().String())
 			port, _ := strconv.Atoi(portString)
 			origin = "http://localhost:" + portString
-			if err := writePrivate(filepath.Join(profile, "control.json"), controlFile{Port: port, Token: string(make([]byte, 64)), PID: os.Getpid()}); err != nil {
+			if err := writePrivate(filepath.Join(profile, "control.json"), desktopclient.ControlFile{Port: port, Token: string(make([]byte, 64)), PID: os.Getpid()}); err != nil {
 				t.Fatal(err)
 			}
-			entry, err := Desktop(filepath.Join(profile, "config.json"), DesktopOptions{})
+			config := filepath.Join(profile, "config.json")
+			entry, err := workloadLauncher.Desktop(config, DesktopOptions{})
+			if kind == "other-service" {
+				if err == nil || entry.URL != "" {
+					t.Errorf("opened the remote client instead of the configured workload")
+				}
+				if _, err = workloadLauncher.PrepareUpdate(config, false); err == nil {
+					t.Error("accepted an update for a different service")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -172,7 +187,7 @@ func TestDesktopRejectsUnknownAndDifferentBuildsWithoutStoppingThem(t *testing.T
 				t.Fatal("startup stopped existing work")
 			}
 			if kind == "legacy" {
-				if _, err := Desktop(filepath.Join(profile, "config.json"), DesktopOptions{CompleteUpdate: true}); err == nil {
+				if _, err := workloadLauncher.Desktop(filepath.Join(profile, "config.json"), DesktopOptions{CompleteUpdate: true}); err == nil {
 					t.Fatal("unverified legacy PID accepted")
 				}
 				if stopCalled {
@@ -190,11 +205,11 @@ func TestPrepareUpdateDoesNotAcceptUnresponsiveLockedController(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if err = lockController(f); err != nil {
+	if err = desktopclient.LockController(f); err != nil {
 		t.Fatal(err)
 	}
-	defer unlockController(f)
-	if _, err := PrepareUpdate(filepath.Join(profile, "config.json"), false); err == nil {
+	defer desktopclient.UnlockController(f)
+	if _, err := workloadLauncher.PrepareUpdate(filepath.Join(profile, "config.json"), false); err == nil {
 		t.Fatal("locked offline service accepted as safe to replace")
 	}
 }
@@ -204,24 +219,24 @@ func TestPrepareUpdateWaitsForRoutineProbeAndPreservesActiveWork(t *testing.T) {
 		t.Run(strconv.FormatBool(activeJob), func(t *testing.T) {
 			s := testServer(t)
 			var err error
-			s.identity, err = currentController()
+			s.identity, err = desktopclient.CurrentController()
 			if err != nil {
 				t.Fatal(err)
 			}
-			lock, err := openControllerLock(s.profile, os.O_CREATE|os.O_RDWR)
+			lock, err := desktopclient.OpenControllerLock(s.profile, os.O_CREATE|os.O_RDWR)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer lock.Close()
-			if err := lockController(lock); err != nil {
+			if err := desktopclient.LockController(lock); err != nil {
 				t.Fatal(err)
 			}
-			defer unlockController(lock)
+			defer desktopclient.UnlockController(lock)
 			var stopped atomic.Bool
 			shutdownDone := make(chan struct{})
 			s.shutdown = func() {
 				stopped.Store(true)
-				_ = unlockController(lock)
+				_ = desktopclient.UnlockController(lock)
 				close(shutdownDone)
 			}
 			server := httptest.NewServer(s.handler())
@@ -229,7 +244,7 @@ func TestPrepareUpdateWaitsForRoutineProbeAndPreservesActiveWork(t *testing.T) {
 			_, portString, _ := net.SplitHostPort(server.Listener.Addr().String())
 			port, _ := strconv.Atoi(portString)
 			s.origin = "http://localhost:" + portString
-			if err := writePrivate(filepath.Join(s.profile, "control.json"), controlFile{Port: port, Token: s.token, PID: os.Getpid(), Controller: s.identity}); err != nil {
+			if err := writePrivate(filepath.Join(s.profile, "control.json"), desktopclient.ControlFile{Port: port, Token: s.token, PID: os.Getpid(), Controller: s.identity}); err != nil {
 				t.Fatal(err)
 			}
 			if activeJob {
@@ -244,7 +259,7 @@ func TestPrepareUpdateWaitsForRoutineProbeAndPreservesActiveWork(t *testing.T) {
 				s.op.Unlock()
 				close(released)
 			}()
-			result, err := PrepareUpdate(s.configPath, false)
+			result, err := workloadLauncher.PrepareUpdate(s.configPath, false)
 			<-released
 			if result.Status == "prepared" {
 				select {
@@ -265,45 +280,6 @@ func TestPrepareUpdateWaitsForRoutineProbeAndPreservesActiveWork(t *testing.T) {
 				}
 			} else if result.Status != "prepared" || !stopped.Load() {
 				t.Fatalf("routine probe prevented idle update: %+v stopped=%v", result, stopped.Load())
-			}
-		})
-	}
-}
-
-// A launcher that starts a replacement while a handed-off service exits keeps
-// the profile lock. The timeout must name that, not report a stuck service.
-func TestHandedOffControllerExitTimeoutNamesReplacement(t *testing.T) {
-	previous := controllerExitPolls
-	controllerExitPolls = 2
-	defer func() { controllerExitPolls = previous }()
-	for _, kind := range []string{"replacement", "same"} {
-		t.Run(kind, func(t *testing.T) {
-			profile := t.TempDir()
-			lock, err := openControllerLock(profile, os.O_CREATE|os.O_RDWR)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer lock.Close()
-			if err := lockController(lock); err != nil {
-				t.Fatal(err)
-			}
-			defer unlockController(lock)
-			old := controlFile{Port: 40000, Token: randomToken(), PID: 4242}
-			current := old
-			if kind == "replacement" {
-				current = controlFile{Port: 40001, Token: randomToken(), PID: 4343}
-			}
-			if err := writePrivate(filepath.Join(profile, "control.json"), current); err != nil {
-				t.Fatal(err)
-			}
-			c := &controllerClient{profile: profile, record: old, launch: launchResponse{DesktopGateway: true}}
-			err = c.waitForExit()
-			if err == nil {
-				t.Fatal("held lock reported as released")
-			}
-			replaced := strings.Contains(err.Error(), "又启动了新的桌面连接服务（进程 4343，原进程 4242）")
-			if (kind == "replacement") != replaced || !strings.Contains(err.Error(), "桌面连接服务") {
-				t.Fatalf("exit timeout does not identify the service state: %v", err)
 			}
 		})
 	}

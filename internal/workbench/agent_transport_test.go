@@ -12,11 +12,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestAgentRoutesComeFromTheActualListener(t *testing.T) {
 	s := agentTestController(t)
-	response, err := AgentRequest(context.Background(), s.configPath, AgentTarget{}, "GET", "/api/agent/routes", nil, "", "")
+	response, err := desktopclient.AgentRequest(context.Background(), s.configPath, desktopclient.AgentTarget{}, "GET", "/api/agent/routes", nil, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +46,7 @@ func TestAgentRawInputAndBinaryOutputUseProductionHandler(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"upload":"accepted"}`))}, nil
 	}))
 	// Existing UI upload boundary validates and forwards the binary archive.
-	upload, err := AgentRequest(context.Background(), s.configPath, AgentTarget{}, "POST", "/api/browser/extensions/upload", strings.NewReader("ZIP!"), "application/octet-stream", "")
+	upload, err := desktopclient.AgentRequest(context.Background(), s.configPath, desktopclient.AgentTarget{}, "POST", "/api/browser/extensions/upload", strings.NewReader("ZIP!"), "application/octet-stream", "")
 	if err != nil || !strings.Contains(string(upload.Data), "accepted") {
 		t.Fatal(upload, err)
 	}
@@ -52,7 +54,7 @@ func TestAgentRawInputAndBinaryOutputUseProductionHandler(t *testing.T) {
 		t.Fatal("raw upload never reached production receiver", err, received)
 	}
 	path := filepath.Join(t.TempDir(), "bundle.zip")
-	result, err := AgentRequest(context.Background(), s.configPath, AgentTarget{}, "GET", "/api/diagnostics/export", nil, "", path)
+	result, err := desktopclient.AgentRequest(context.Background(), s.configPath, desktopclient.AgentTarget{}, "GET", "/api/diagnostics/export", nil, "", path)
 	if err != nil || result.Path != path {
 		t.Fatal(result, err)
 	}
@@ -60,7 +62,7 @@ func TestAgentRawInputAndBinaryOutputUseProductionHandler(t *testing.T) {
 	if err != nil || len(before) < 2 || string(before[:2]) != "PK" {
 		t.Fatal("not a real diagnostic ZIP", err)
 	}
-	_, err = AgentRequest(context.Background(), s.configPath, AgentTarget{}, "GET", "/api/diagnostics/export", nil, "", path)
+	_, err = desktopclient.AgentRequest(context.Background(), s.configPath, desktopclient.AgentTarget{}, "GET", "/api/diagnostics/export", nil, "", path)
 	if err == nil {
 		t.Fatal("existing output replaced")
 	}
@@ -76,11 +78,11 @@ func TestAgentNativeQueueClaimsOnceAndKeepsReceipts(t *testing.T) {
 	if w := request(s, "POST", "/api/agent/native", s.origin, `{"connection_id":"local","request":{"action":"accountDevice"}}`, true); w.Code != 403 {
 		t.Fatal("submission lacked launcher proof", w.Code)
 	}
-	data, err := AgentCall(context.Background(), s.configPath, "native.submit", json.RawMessage(`{"connection_id":"local","request":{"action":"accountDevice","operation":"status"}}`))
+	data, err := desktopclient.AgentCall(context.Background(), s.configPath, "native.submit", json.RawMessage(`{"connection_id":"local","request":{"action":"accountDevice","operation":"status"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var item agentNativeItem
+	var item desktopclient.AgentNativeItem
 	_ = json.Unmarshal(data, &item)
 	if item.Status != "pending" {
 		t.Fatal(string(data))
@@ -102,7 +104,7 @@ func TestAgentNativeQueueClaimsOnceAndKeepsReceipts(t *testing.T) {
 	}
 	claim := func(connection string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", s.origin+"/api/agent/native?consumer=window", nil)
-		r.Header.Set(connectionHeader, connection)
+		r.Header.Set(desktopclient.ConnectionHeader, connection)
 		r.Header.Set("X-Cage-Agent-Window", grant.Proof)
 		r.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
 		w := httptest.NewRecorder()
@@ -134,7 +136,7 @@ func TestAgentNativeQueueClaimsOnceAndKeepsReceipts(t *testing.T) {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
-	result, err := AgentRequest(context.Background(), s.configPath, AgentTarget{}, "GET", "/api/agent/native/"+item.ID, nil, "", "")
+	result, err := desktopclient.AgentRequest(context.Background(), s.configPath, desktopclient.AgentTarget{}, "GET", "/api/agent/native/"+item.ID, nil, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,9 +155,9 @@ func TestAgentDesktopConfigurationUsesExplicitSelection(t *testing.T) {
 	s.desktopEntry = true
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { jsonReply(w, map[string]bool{"ok": true}) }))
 	t.Cleanup(endpoint.Close)
-	s.remote = newDesktopGateway(s.profile, &gatewayLocalFixture{endpoint: endpoint, status: DesktopLocalStatus{Known: true}})
-	t.Cleanup(s.remote.close)
-	path := desktopConfigPath(full)
+	s.remote = desktopclient.NewDesktopGateway(s.profile, &gatewayLocalFixture{endpoint: endpoint, status: DesktopLocalStatus{Known: true}})
+	t.Cleanup(s.remote.Close)
+	path := desktopclient.DesktopConfigPath(full)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -166,17 +168,17 @@ func TestAgentDesktopConfigurationUsesExplicitSelection(t *testing.T) {
 	if err := writePrivate(filepath.Join(filepath.Dir(path), "control.json"), json.RawMessage(record)); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := openControllerLock(filepath.Dir(path), os.O_CREATE|os.O_RDWR)
+	lock, err := desktopclient.OpenControllerLock(filepath.Dir(path), os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lockController(lock); err != nil {
+	if err := desktopclient.LockController(lock); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { unlockController(lock); lock.Close() }()
+	defer func() { desktopclient.UnlockController(lock); lock.Close() }()
 	s.configPath = path
-	target := AgentTarget{Scope: "desktop"}
-	result, err := AgentRequest(context.Background(), full, target, "GET", "/api/client/context", nil, "", "")
+	target := desktopclient.AgentTarget{Scope: "desktop"}
+	result, err := desktopclient.AgentRequest(context.Background(), full, target, "GET", "/api/client/context", nil, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,24 +188,24 @@ func TestAgentDesktopConfigurationUsesExplicitSelection(t *testing.T) {
 		t.Fatal(string(result.Data))
 	}
 	body := `{"name":"test host","host":"127.0.0.1","port":22,"user":"qa","auth":{"kind":"agent"}}`
-	result, err = AgentRequest(context.Background(), full, target, "POST", "/api/client/hosts", strings.NewReader(body), "application/json", "")
+	result, err = desktopclient.AgentRequest(context.Background(), full, target, "POST", "/api/client/hosts", strings.NewReader(body), "application/json", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.HTTPStatus != 200 || !strings.Contains(string(result.Data), "test host") {
 		t.Fatal(string(result.Data))
 	}
-	_, err = AgentRequest(context.Background(), full, target, "POST", "/api/stop", strings.NewReader(`{}`), "application/json", "")
+	_, err = desktopclient.AgentRequest(context.Background(), full, target, "POST", "/api/stop", strings.NewReader(`{}`), "application/json", "")
 	var ae *AgentError
 	if !errors.As(err, &ae) || ae.Code != "invalid_input" {
 		t.Fatal("implicit target accepted", err)
 	}
-	_, err = AgentRequest(context.Background(), full, AgentTarget{Scope: "selected", Connection: "old"}, "POST", "/api/stop", strings.NewReader(`{}`), "application/json", "")
+	_, err = desktopclient.AgentRequest(context.Background(), full, desktopclient.AgentTarget{Scope: "selected", Connection: "old"}, "POST", "/api/stop", strings.NewReader(`{}`), "application/json", "")
 	if !errors.As(err, &ae) || ae.Code != "state_conflict" {
 		t.Fatal("stale target accepted", err)
 	}
 	// A real candidate creation returns 202. The HTTP adapter must preserve it.
-	result, err = AgentRequest(context.Background(), full, target, "POST", "/api/client/candidate", strings.NewReader(`{"mode":"local","connection_id":"`+current.ConnectionID+`"}`), "application/json", "")
+	result, err = desktopclient.AgentRequest(context.Background(), full, target, "POST", "/api/client/candidate", strings.NewReader(`{"mode":"local","connection_id":"`+current.ConnectionID+`"}`), "application/json", "")
 	if err != nil || result.HTTPStatus != 202 {
 		t.Fatalf("candidate 202 rejected: %+v %v", result, err)
 	}
@@ -222,7 +224,7 @@ func TestAgentSocketUsesTheSameTerminalAndAccountLock(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		err := AgentSocket(ctx, s.configPath, AgentTarget{}, "/api/terminals/"+session.id+"/stream", input, reader)
+		err := desktopclient.AgentSocket(ctx, s.configPath, desktopclient.AgentTarget{}, "/api/terminals/"+session.id+"/stream", input, reader)
 		reader.Close()
 		done <- err
 	}()
@@ -260,14 +262,14 @@ func TestAgentSocketUsesTheSameTerminalAndAccountLock(t *testing.T) {
 	}
 	output.Close()
 	s.account.lock()
-	if err := AgentSocket(context.Background(), s.configPath, AgentTarget{}, "/api/terminals/"+session.id+"/stream", io.NopCloser(strings.NewReader("")), io.Discard); err == nil {
+	if err := desktopclient.AgentSocket(context.Background(), s.configPath, desktopclient.AgentTarget{}, "/api/terminals/"+session.id+"/stream", io.NopCloser(strings.NewReader("")), io.Discard); err == nil {
 		t.Fatal("locked account retained terminal access")
 	}
 }
 
 func TestAgentDoesNotExportNativeDeviceWrappingCredentials(t *testing.T) {
 	for _, path := range []string{"/api/agent/native/window", "/api/account/device-enroll", "/api/account/device-unlock", "/api/account/device-revoke", "/api/launch", "/api/session", "/api/desktop-local/trusted-login"} {
-		_, err := AgentRequest(context.Background(), filepath.Join(t.TempDir(), "config.json"), AgentTarget{}, "POST", path, strings.NewReader(`{}`), "application/json", "")
+		_, err := desktopclient.AgentRequest(context.Background(), filepath.Join(t.TempDir(), "config.json"), desktopclient.AgentTarget{}, "POST", path, strings.NewReader(`{}`), "application/json", "")
 		var ae *AgentError
 		if !errors.As(err, &ae) || ae.Code != "native_transport_required" {
 			t.Fatal(path, err)
@@ -285,7 +287,7 @@ func TestAgentSocketRejectsMalformedInputWithoutWaitingForRemote(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	started := time.Now()
-	err = AgentSocket(ctx, s.configPath, AgentTarget{}, "/api/terminals/"+session.id+"/stream", io.NopCloser(strings.NewReader("malformed JSON")), io.Discard)
+	err = desktopclient.AgentSocket(ctx, s.configPath, desktopclient.AgentTarget{}, "/api/terminals/"+session.id+"/stream", io.NopCloser(strings.NewReader("malformed JSON")), io.Discard)
 	var ae *AgentError
 	if !errors.As(err, &ae) || ae.Code != "invalid_input" || time.Since(started) > time.Second {
 		t.Fatal("malformed input hung or was reported as success", err)
@@ -305,7 +307,7 @@ func TestAgentNativeLongPollWakesOnSubmissionAndClose(t *testing.T) {
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		r := httptest.NewRequest("GET", s.origin+"/api/agent/native?consumer=window&wait=5", nil)
-		r.Header.Set(connectionHeader, "local")
+		r.Header.Set(desktopclient.ConnectionHeader, "local")
 		r.Header.Set("X-Cage-Agent-Window", grant.Proof)
 		r.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
 		w := httptest.NewRecorder()
@@ -318,11 +320,11 @@ func TestAgentNativeLongPollWakesOnSubmissionAndClose(t *testing.T) {
 		t.Fatalf("long poll returned early without work: %d %s", w.Code, w.Body.String())
 	default:
 	}
-	data, err := AgentCall(context.Background(), s.configPath, "native.submit", json.RawMessage(`{"connection_id":"local","request":{"action":"clipboardRead"}}`))
+	data, err := desktopclient.AgentCall(context.Background(), s.configPath, "native.submit", json.RawMessage(`{"connection_id":"local","request":{"action":"clipboardRead"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var item agentNativeItem
+	var item desktopclient.AgentNativeItem
 	_ = json.Unmarshal(data, &item)
 	select {
 	case w := <-done:
@@ -336,7 +338,7 @@ func TestAgentNativeLongPollWakesOnSubmissionAndClose(t *testing.T) {
 	closing := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		r := httptest.NewRequest("GET", s.origin+"/api/agent/native?consumer=window&wait=10", nil)
-		r.Header.Set(connectionHeader, "local")
+		r.Header.Set(desktopclient.ConnectionHeader, "local")
 		r.Header.Set("X-Cage-Agent-Window", grant.Proof)
 		r.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
 		w := httptest.NewRecorder()

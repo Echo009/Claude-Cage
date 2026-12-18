@@ -114,7 +114,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
   </section>;
   return <section className="environment-versions resource-settings" aria-label={tr("计算资源")}>
     <h4>{tr("计算资源")}</h4>
-    <p className="field-help resource-intro">{tr("环境启动时确定自动内存上限，Windows 会为主机预留可用内存。日常保持完整可用上限以应对突发负载，仅在主机内存紧张时保守回收。CPU 按实际任务使用。")}</p>
+    <p className="field-help resource-intro">{tr("环境启动时确定自动内存上限，Windows 会为主机预留可用内存。CPU 按实际任务使用。")}</p>
     {draft ? <form className="resource-allocation" onSubmit={save}>
       <fieldset disabled={busy} className="resource-fields">
         <legend className="sr-only">{tr("资源配置")}</legend>
@@ -158,7 +158,7 @@ export function ResourceSettings({ status, onConfirm, onDirtyChange }) {
       {data.configured_disk_bytes > 0 && <div className="setting-summary-row"><span>{tr("环境硬盘用量")}</span><strong>{fresh && guest?.disk_total_bytes ? `${gib(guest.disk_used_bytes)} / ${gib(guest.disk_total_bytes)}` : tr("等待采样")}</strong></div>}
       {data.host_disk_allocated_bytes > 0 && <div className="setting-summary-row"><span>{tr("主机硬盘实际占用")}</span><strong>{gib(data.host_disk_allocated_bytes)}</strong></div>}
       {fresh && guest?.oom_kills > 0 && <p className="field-help" role="status">{tr("本次环境启动后，系统因内存不足终止过") + " "}{guest.oom_kills}{" " + tr("个进程。请降低重任务的并行数量，或使用内存更多的主机。")}</p>}
-      {(observation?.pressure || observation?.host_pressure) && <p className="field-help" role="status">{observation.host_pressure ? tr("主机内存紧张，暂缓扩大分配。") : tr("环境内存紧张，正在上限内增加可用内存。达到上限后请减少同时运行的任务。")}</p>}
+      {(observation?.pressure || observation?.host_pressure) && <p className="field-help" role="status">{observation.host_pressure ? tr("主机内存紧张，请关闭不需要的应用。") : tr("环境内存紧张，请减少同时运行的任务。")}</p>}
     </div>}
     {(resourceError || observation?.error) && <p role="alert" className="error-message"><SafetyMessage message={resourceError || observation.error} /></p>}
     {data?.running && <details className="resource-observation-note"><summary>{tr("资源统计说明")}</summary><p className="field-help">{tr("内存用量不含可回收缓存；这些数值反映环境内部状态，主机系统监视器还会统计虚拟化开销。")}</p></details>}

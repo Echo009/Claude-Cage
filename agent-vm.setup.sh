@@ -95,7 +95,7 @@ INSTALL_RUBY="${AGENT_VM_INSTALL_RUBY:-0}"
 INSTALL_RUST="${AGENT_VM_INSTALL_RUST:-0}"
 INSTALL_GOLANG="${AGENT_VM_INSTALL_GOLANG:-0}"
 INSTALL_DOCKER="${AGENT_VM_INSTALL_DOCKER:-1}"
-INSTALL_CHROMIUM="${AGENT_VM_INSTALL_CHROMIUM:-1}"
+INSTALL_FIREFOX="${AGENT_VM_INSTALL_FIREFOX:-1}"
 INSTALL_GH="${AGENT_VM_INSTALL_GH:-1}"
 INSTALL_CLAUDE="${AGENT_VM_INSTALL_CLAUDE:-1}"
 INSTALL_OPENCODE="${AGENT_VM_INSTALL_OPENCODE:-1}"
@@ -114,7 +114,6 @@ if [[ "$INSTALL_CODE_CLAUDE$INSTALL_CODE_OPENCODE$INSTALL_CODE_CODEX$INSTALL_COD
   INSTALL_CODE_SERVER=1
 fi
 # MCP servers wired into every installed agent's config (see `agent-vm setup --help`).
-INSTALL_MCP_CHROME="${AGENT_VM_INSTALL_MCP_CHROME:-1}"
 INSTALL_MCP_PLAYWRIGHT="${AGENT_VM_INSTALL_MCP_PLAYWRIGHT:-0}"
 
 # An agent there in either form: its command line and its extension read the
@@ -153,7 +152,7 @@ setup_done() {
     shell) [[ -s "$HOME/.zshenv" && -s "$HOME/.zshrc" ]] ;;
     mise) MISE_DISABLE_UPDATE_WARNING=1 "$HOME/.local/bin/mise" --version </dev/null >/dev/null ;;
     node) node --version </dev/null | grep -q '^v24\.' && command -v npm >/dev/null ;;
-    chromium) [[ -x /usr/bin/chromium ]] && dpkg-query -W -f='${Status}' chromium-l10n | grep -qx 'install ok installed' ;;
+    firefox) [[ -x /usr/bin/firefox-esr ]] ;;
     gh) gh --version </dev/null >/dev/null ;;
     claude) DISABLE_AUTOUPDATER=1 "$HOME/.local/bin/claude" --version </dev/null >/dev/null ;;
     editor) code-server --version --config /dev/null </dev/null >/dev/null && [[ -s "$HOME/.local/share/code-server/Machine/settings.json" ]] ;;
@@ -192,7 +191,7 @@ if ! setup_done base; then
   # read-only. Lima would install it on each clone's first boot otherwise.
   #
   # Every install passes --no-install-recommends. Recommends pulled in hundreds
-  # of MB nobody uses here (Chromium alone brought printer config, Samba,
+  # of MB nobody uses here (Firefox alone brought printer config, Samba,
   # avahi-daemon, upower, Vulkan drivers), some of them running daemons. The
   # recommended packages that are used are listed by name instead.
   echo "Installing base packages..."
@@ -344,26 +343,18 @@ if [[ "$INSTALL_NODE" == "1" ]] && ! setup_done node; then
   setup_finished node
 fi
 
-if [[ "$INSTALL_CHROMIUM" == "1" ]] && ! setup_done chromium; then
-  # Install Chromium and dependencies for headless browsing
-  echo "Installing Chromium..."
+if [[ "$INSTALL_FIREFOX" == "1" ]] && ! setup_done firefox; then
+  # Install Firefox and dependencies for headless browsing
+  echo "Installing Firefox..."
   # xauth: xvfb-run needs it, and it is only a Recommends of xvfb.
   # fonts-dejavu-core: with Liberation alone, fontconfig resolves the generic
   # sans-serif and serif to Liberation Mono.
-  # Disposable browser contexts use the application locale's language defaults.
-  # Debian ships the non-English locale resources in this separate package.
-  chromium_packages=(chromium chromium-l10n fonts-liberation fonts-dejavu-core xvfb xauth)
+  firefox_packages=(firefox-esr fonts-liberation fonts-dejavu-core xvfb xauth)
   if [[ "${CLAUDE_CAGE:-}" == 1 ]]; then
-    cage_cache_chromium --no-install-recommends "${chromium_packages[@]}"
+    cage_cache_firefox --no-install-recommends "${firefox_packages[@]}"
   fi
-  apt_get install -y --no-install-recommends "${chromium_packages[@]}"
-  sudo mkdir -p /opt/google/chrome
-  for alias in /usr/bin/google-chrome /usr/bin/google-chrome-stable /opt/google/chrome/chrome; do
-    if [[ ! -e $alias && ! -L $alias ]]; then
-      sudo ln -s /usr/bin/chromium "$alias"
-    fi
-  done
-  setup_finished chromium
+  apt_get install -y --no-install-recommends "${firefox_packages[@]}"
+  setup_finished firefox
 fi
 
 if [[ "$INSTALL_GH" == "1" ]] && ! setup_done gh; then
@@ -673,7 +664,7 @@ fi
 # instead of being copy-pasted per server.
 #
 # Usage: configure_mcp <server-name> <command> [arg...]
-#   configure_mcp chrome-devtools npx -y chrome-devtools-mcp@latest --headless=true
+#   configure_mcp playwright npx -y @playwright/mcp@latest --headless --browser firefox
 #
 # Passing a command (rather than assuming npx) is what lets a server be
 # launched through `env VAR=value npx ...`: every one of the four formats below
@@ -762,29 +753,14 @@ any_agent_installed() {
      || "$HAS_CODEX" == "1" || "$HAS_VIBE" == "1" ]]
 }
 
-# Chrome DevTools MCP runs via `npx` and drives the Chromium installed above,
-# so it needs both dependencies plus at least one target agent.
-if [[ "$INSTALL_MCP_CHROME" == "1" ]] && any_agent_installed; then
-  if [[ "$INSTALL_NODE" == "1" && "$INSTALL_CHROMIUM" == "1" ]]; then
-    configure_mcp chrome-devtools npx -y chrome-devtools-mcp@latest --headless=true --isolated=true
-  else
-    echo "Skipping Chrome MCP config: requires Node.js and Chromium." >&2
-  fi
-fi
-
-# Playwright MCP drives the Chromium installed above (--executable-path), not
-# a browser of its own: PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD, on this command only,
-# skips the several hundred MB of browsers the `playwright` package downloads
-# on install, while a project's own `npx playwright test` still gets them. A
-# distro Chromium can drift from what playwright-core expects:
-# `npx playwright install chromium` here if that ever bites.
 if [[ "$INSTALL_MCP_PLAYWRIGHT" == "1" ]] && any_agent_installed; then
-  if [[ "$INSTALL_NODE" == "1" && "$INSTALL_CHROMIUM" == "1" ]]; then
-    configure_mcp playwright env PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
+  if [[ "$INSTALL_NODE" == "1" && "$INSTALL_FIREFOX" == "1" ]]; then
+    npx -y playwright@latest install firefox
+    configure_mcp playwright env PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" \
       npx -y @playwright/mcp@latest --headless --isolated \
-      --executable-path /usr/bin/chromium
+      --browser firefox
   else
-    echo "Skipping Playwright MCP config: requires Node.js and Chromium." >&2
+    echo "Skipping Playwright MCP config: requires Node.js and Firefox." >&2
   fi
 fi
 

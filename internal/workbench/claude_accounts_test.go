@@ -332,8 +332,8 @@ func TestClaudeAccountDeletionGuardsCleanupAndNoResurrection(t *testing.T) {
 	emailB, orgB := "bob@example.org", "org-b"
 	list := claudeAccountList{
 		Accounts: []claudeAccount{
-			{ID: bound, Source: "managed", Label: "工作", Status: "ready", Enabled: true, Email: emailA, Organization: orgA, DesktopInstanceID: desktop, DesktopStatus: "ready"},
-			{ID: defaultID, Source: "default", Label: emailB, Status: "ready", Enabled: true, Email: emailB, Organization: orgB},
+			{ID: bound, Source: "managed", Label: "工作", Status: "ready", Enabled: true, Email: emailA, Organization: orgA, DesktopInstanceID: desktop, DesktopStatus: "ready", BrowserProfile: true, BrowserInstanceID: desktop},
+			{ID: defaultID, Source: "default", Label: emailB, Status: "ready", Enabled: true, Email: emailB, Organization: orgB, BrowserProfile: true, BrowserInstanceID: defaultID},
 		},
 		DesktopLabels:    map[string]string{desktop: "工作桌面", "default": "主桌面"},
 		DesktopRedirects: map[string]string{redirectOld: desktop},
@@ -378,9 +378,32 @@ func TestClaudeAccountDeletionGuardsCleanupAndNoResurrection(t *testing.T) {
 	delete(s.mobileCLI.active, "turn-1")
 	s.mobileCLI.mu.Unlock()
 
+	// A paired browser/Desktop disappears with its account. The other account
+	// keeps its own browser even when its desktop has not been created yet.
+	browserOwners := func() map[string]string {
+		t.Helper()
+		var view struct{ Instances []desktopEntry }
+		resp := request(s, "GET", "/api/desktop-instances", s.origin, "", true)
+		if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &view) != nil {
+			t.Fatalf("catalog: %d %s", resp.Code, resp.Body.String())
+		}
+		owners := make(map[string]string)
+		for _, instance := range view.Instances {
+			if instance.BrowserProfile {
+				owners[instance.ID] = instance.AccountID
+			}
+		}
+		return owners
+	}
+	if owners := browserOwners(); owners[desktop] != bound || owners[defaultID] != defaultID {
+		t.Fatalf("initial browser bindings: %v", owners)
+	}
 	// Deleting bound account cleans desktop label/redirect, preserves default label & LastNumber, and bumps catalog revision.
 	beforeRev := s.desktopCatalogRevision.Load()
 	deleteReq(bound, http.StatusOK)
+	if owners := browserOwners(); len(owners) != 1 || owners[defaultID] != defaultID {
+		t.Fatalf("remaining browser bindings: %v", owners)
+	}
 	// Idempotent second delete succeeds.
 	deleteReq(bound, http.StatusOK)
 	if s.desktopCatalogRevision.Load() <= beforeRev {

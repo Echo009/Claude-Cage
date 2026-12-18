@@ -109,10 +109,10 @@ export function derivePluginDesktopAppState({
   };
 }
 
-// Desktop plugins and account desktops require the same guest services.
-// Other views from the same plugin still work in a cloud container.
+// Older servers advertised one flag for both kinds of desktop. Cloud
+// environments can host account windows without plugin desktop apps.
 export function pluginNavigation(pages, selected, status) {
-  const supported = status?.account_desktops_supported !== false;
+  const supported = (status?.plugin_desktops_supported ?? status?.account_desktops_supported) !== false;
   const isApp = page => page.kind === "desktop-app";
   const items = supported ? pages : pages.map(page => isApp(page) ? { ...page, unsupported: true } : page);
   return {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SESSION_PREVIEW_LIMIT, TERMINAL_LIMIT, liveTerminalCount, previewSessionRows, projectSessionRows, sessionKey, unassignedTerminalTabs } from "./session-order.mjs";
+import { SESSION_PREVIEW_LIMIT, TERMINAL_LIMIT, endedTerminalTargets, liveTerminalCount, previewSessionRows, projectSessionRows, runningTerminalTargets, sessionKey, terminalCounts, terminalResultMatches, unassignedTerminalTabs } from "./session-order.mjs";
 
 const sessions = [
   { id: "one", title: "第一段", pinned: true },
@@ -111,6 +111,41 @@ test("only running terminals count toward the host limit", () => {
   assert.equal(liveTerminalCount(tabs), 1);
   assert.equal(liveTerminalCount(Array.from({ length: TERMINAL_LIMIT }, (_, i) => ({ id: `t${i}`, kind: "terminal" }))), TERMINAL_LIMIT);
 });
+test("terminal counts and bulk targets keep ended and running terminals apart", () => {
+  const terminal = (id, fields) => ({ id: `terminal:${id}`, sessionId: id, kind: "terminal", generation: 1, ...fields });
+  const tabs = [
+    terminal("shell", { terminalKind: "shell" }),
+    terminal("host", { terminalKind: "claude", host_input: true, host_started: true, generation: 2 }),
+    terminal("ended", { terminalKind: "claude", closed: true, cli_session_id: "kept", generation: 3 }),
+    terminal("login", { terminalKind: "claude-login", closed: true, login_pending: true, generation: 4 }),
+    // A tab from a host that predates host_input and generation.
+    { id: "terminal:old", sessionId: "old", kind: "terminal", terminalKind: "claude" },
+    { id: "session:history", kind: "terminal", cli_session_id: "history", historySession: {} },
+    { id: "page", kind: "web" },
+  ];
+  assert.deepEqual(terminalCounts(tabs), { running: 3, claude: 2, hostControlled: 1, ended: 2 });
+  assert.deepEqual(terminalCounts([]), { running: 0, claude: 0, hostControlled: 0, ended: 0 });
+  // An ended login may still be replaced in place, so it is closed on its own.
+  assert.deepEqual(endedTerminalTargets(tabs), [{ id: "ended", generation: 3 }]);
+  // Stopping names the exact generation; a tab without one is not stopped.
+  assert.deepEqual(runningTerminalTargets(tabs), [{ id: "shell", generation: 1 }, { id: "host", generation: 2 }]);
+});
+
+test("a finished login can be removed and a shell left after /exit is not a running Claude session", () => {
+  const ended = { kind: "terminal", sessionId: "login", generation: 9, terminalKind: "claude-login", closed: true, login_pending: false };
+  const shell = { kind: "terminal", sessionId: "cli", generation: 10, terminalKind: "claude", claude_running: false };
+  const tabs = [ended, shell];
+  assert.deepEqual(endedTerminalTargets(tabs), [{ id: "login", generation: 9 }]);
+  assert.deepEqual(runningTerminalTargets(tabs), [{ id: "cli", generation: 10 }]);
+  assert.deepEqual(terminalCounts(tabs), { running: 1, claude: 0, hostControlled: 0, ended: 1 });
+});
+
+test("a bulk response only updates the original terminal generation", () => {
+  const matches = terminalResultMatches([{ id: "session", generation: 2 }, { id: "failed", generation: 1 }], ["session"]);
+  assert.equal(matches({ kind: "terminal", sessionId: "session", generation: 2 }), true);
+  assert.equal(matches({ kind: "terminal", sessionId: "session", generation: 3 }), false);
+  assert.equal(matches({ kind: "terminal", sessionId: "failed", generation: 1 }), false);
+});
 test("terminals outside every project folder stay reachable", () => {
   const tabs = [
     { id: "terminal:in", kind: "terminal", workspace: "/p/one" },
@@ -123,6 +158,18 @@ test("terminals outside every project folder stay reachable", () => {
   assert.deepEqual(unassignedTerminalTabs(tabs, []).map(tab => tab.id), ["terminal:in", "terminal:grouped", "terminal:removed"]);
   const rows = projectSessionRows(unassignedTerminalTabs(tabs, ["/p/one"], groups), [], {}, undefined, new Map());
   assert.deepEqual(rows.map(row => row.id), ["terminal:removed"], "an ended conversation terminal is listed as itself, not as history");
+});
+test("history and live terminal rows both show the session worktree", () => {
+  const session = { id: "isolated", worktree: "feature-a" };
+  for (const tabs of [[], [{ id: "terminal:live", cli_session_id: "isolated", claudeLabel: "Work" }]]) {
+    const [row] = projectSessionRows(tabs, [session], {}, undefined, new Map());
+    assert.equal(row.sessionWorktree, "feature-a");
+  }
+  const [live] = projectSessionRows([{ id: "terminal:new", cli_session_id: "fresh", worktree: "cage-0123abcd", claudeLabel: "Work" }], [], {}, undefined, new Map());
+  assert.equal(live.sessionWorktree, "cage-0123abcd");
+  assert.equal(live.claudeLabel, "Work", "the account label is unchanged");
+  const [plain] = projectSessionRows([], [{ id: "plain" }], {}, undefined, new Map());
+  assert.equal(plain.sessionWorktree, "");
 });
 test("a paused terminal and its history row stay selectable from the sidebar", () => {
   const session = {id:"original", running:true, paused:true};

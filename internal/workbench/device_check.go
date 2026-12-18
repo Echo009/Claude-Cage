@@ -180,10 +180,7 @@ func evaluateDevice(p *guestprofile.Profile, v *deviceObservation) ([]deviceChec
 	} else {
 		add("webgl-render", "WebGL 渲染正确性", "unknown", "WebGL 不可用或像素读取受限，未完成渲染正确性验证。")
 	}
-	backend := "auto"
-	if p != nil && p.GraphicsBackend != "" {
-		backend = p.GraphicsBackend
-	}
+	backend := p.EffectiveGraphicsBackend()
 	if class == "software" && backend != "software" {
 		state := "warning"
 		if backend != "auto" {

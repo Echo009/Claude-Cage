@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 const (
@@ -45,7 +47,7 @@ func (s *Server) desktopUploadGuestFiles(ctx context.Context, method, path strin
 }
 
 func (s *Server) cancelDesktopUploadTransfer(transfer string) {
-	if !browserFileID.MatchString(transfer) {
+	if !desktopclient.BrowserFileID.MatchString(transfer) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -149,7 +151,7 @@ func (s *Server) serveMobileDesktopUpload(w http.ResponseWriter, r *http.Request
 		body, _ := json.Marshal(map[string]any{"kind": "image"})
 		result, err := s.desktopUploadGuestFiles(startCtx, http.MethodPost, "/start", bytes.NewReader(body), "")
 		transfer, _ := result["id"].(string)
-		if err != nil || !browserFileID.MatchString(transfer) {
+		if err != nil || !desktopclient.BrowserFileID.MatchString(transfer) {
 			http.Error(w, "图片接收位置尚未聚焦，请先点击对话输入框后再添加图片", http.StatusConflict)
 			return
 		}

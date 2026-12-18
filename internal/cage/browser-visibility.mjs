@@ -1,6 +1,6 @@
 export function rememberOpener(target, previous) {
   // Navigation can omit openerId. Keep its UI return target without restoring
-  // page-to-page access or changing Chromium's cross-origin opener policy.
+  // page-to-page access or changing Firefox's cross-origin opener policy.
   if (target.openerId || !previous?.openerId || target.targetId !== previous.targetId ||
       target.browserContextId !== previous.browserContextId) return target;
   return { ...target, openerId: previous.openerId };
@@ -13,9 +13,9 @@ export function targetAfterClose(targets, closed) {
   return targets.keys().next().value || "";
 }
 
-// Chromium must observe a minimized window to throttle its hidden pages.
+// Firefox must observe a minimized window to throttle its hidden pages.
 // Withdrawing an X window alone leaves document.visibilityState visible.
-// Visible guest browser windows always stay fullscreen so Chromium's own
+// Visible guest browser windows always stay fullscreen so Firefox's own
 // tab strip and address bar never appear inside the workbench browser frame.
 export class BrowserVisibility {
   constructor(cdp, targets, canHide = async () => true, activeTarget = () => "") {

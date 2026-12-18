@@ -14,6 +14,7 @@ dist
 /ui/.generated/
 /internal/workbench/web/*
 !/internal/workbench/web/README
+/internal/desktopclient/web/
 # Local acceptance artifacts may contain host paths, node addresses and sessions.
 /docs/test-reports/
 /docs/plans/

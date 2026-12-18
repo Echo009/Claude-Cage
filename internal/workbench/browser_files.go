@@ -8,33 +8,20 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/transfermeta"
 )
 
-const browserFileLimit int64 = 2 << 30
-
-var browserFileID = regexp.MustCompile(`^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$`)
-
-func browserFileName(name string) bool {
-	return len(name) <= 255 && browserDownloadName(name)
-}
-func browserDownloadName(name string) bool {
-	return name != "" && len(name) <= 1024 && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00\r\n")
-}
-
 func (s *Server) browserUpload(w http.ResponseWriter, r *http.Request) {
 	id, name := r.PathValue("id"), r.URL.Query().Get("name")
-	if !browserFileID.MatchString(id) || !browserFileName(name) {
+	if !desktopclient.BrowserFileID.MatchString(id) || !desktopclient.BrowserFileName(name) {
 		http.Error(w, "文件名或上传窗口无效", 400)
 		return
 	}
-	if r.ContentLength > browserFileLimit {
+	if r.ContentLength > desktopclient.BrowserFileLimit {
 		http.Error(w, "每个文件不能超过 2 GB", 413)
 		return
 	}
@@ -71,7 +58,7 @@ func (s *Server) browserUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := url.Values{"id": {id}, "name": {name}}
-	r.Body = http.MaxBytesReader(w, r.Body, browserFileLimit)
+	r.Body = http.MaxBytesReader(w, r.Body, desktopclient.BrowserFileLimit)
 	prepared, err := transfermeta.Prepare(name, r.Body, r.ContentLength, s.transferOptions())
 	if err != nil {
 		transferMetadataError(w, err)
@@ -118,42 +105,32 @@ func (s *Server) proxyBrowserFile(w http.ResponseWriter, r *http.Request, token,
 	_, _ = io.Copy(w, response.Body)
 }
 
-type browserDownloadInfo struct {
-	Target    string `json:"target,omitempty"`
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	State     string `json:"state"`
-	Path      string `json:"path,omitempty"`
-	Retryable bool   `json:"retryable,omitempty"`
-	Error     string `json:"error,omitempty"`
-}
-
-func (s *Server) downloadInfo(ctx context.Context, id string) (browserDownloadInfo, error) {
-	if !browserFileID.MatchString(id) {
-		return browserDownloadInfo{}, errors.New("下载标识无效")
+func (s *Server) downloadInfo(ctx context.Context, id string) (desktopclient.BrowserDownloadInfo, error) {
+	if !desktopclient.BrowserFileID.MatchString(id) {
+		return desktopclient.BrowserDownloadInfo{}, errors.New("下载标识无效")
 	}
-	if saved, err := readSavedDownload(s.profile, id); err == nil {
-		return browserDownloadInfo{ID: id, Name: saved.Name, Path: saved.Path, State: "saved"}, nil
+	if saved, err := desktopclient.ReadSavedDownload(s.profile, id); err == nil {
+		return desktopclient.BrowserDownloadInfo{ID: id, Name: saved.Name, Path: saved.Path, State: "saved"}, nil
 	}
 	s.mu.Lock()
 	ready, token := s.ready, s.credentials.Token
 	s.mu.Unlock()
 	if !ready {
-		return browserDownloadInfo{}, errors.New("请先启动环境或从已保存的位置打开文件")
+		return desktopclient.BrowserDownloadInfo{}, errors.New("请先启动环境或从已保存的位置打开文件")
 	}
 	item, err := s.guestDownloadInfo(ctx, token, id)
 	if err != nil {
-		return browserDownloadInfo{}, err
+		return desktopclient.BrowserDownloadInfo{}, err
 	}
 	if item.State == "saved" {
 		root := s.environmentDir()
 		expected := strings.TrimRight(guestPath(root), "/") + "/Downloads/" + item.Name
 		if item.Path != expected {
-			return browserDownloadInfo{}, errors.New("下载保存位置无效")
+			return desktopclient.BrowserDownloadInfo{}, errors.New("下载保存位置无效")
 		}
 		item.Path = filepath.Join(root, "Downloads", item.Name)
-		if err = rememberDownload(s.profile, SavedDownload{ID: id, Name: item.Name, Path: item.Path}, true); err != nil {
-			return browserDownloadInfo{}, err
+		if err = desktopclient.RememberDownload(s.profile, desktopclient.SavedDownload{ID: id, Name: item.Name, Path: item.Path}, true); err != nil {
+			return desktopclient.BrowserDownloadInfo{}, err
 		}
 	} else {
 		item.Path = ""
@@ -163,7 +140,7 @@ func (s *Server) downloadInfo(ctx context.Context, id string) (browserDownloadIn
 
 // The native bridge carries only a download ID. Resolve it from the producing
 // service even after a controller restart or before the first UI poll.
-func (s *Server) guestDownloadInfo(ctx context.Context, token, id string) (browserDownloadInfo, error) {
+func (s *Server) guestDownloadInfo(ctx context.Context, token, id string) (desktopclient.BrowserDownloadInfo, error) {
 	var failures []error
 	for _, target := range []string{"browser", "desktop"} {
 		var data []byte
@@ -182,7 +159,7 @@ func (s *Server) guestDownloadInfo(ctx context.Context, token, id string) (brows
 			continue
 		}
 		var state struct {
-			Downloads []browserDownloadInfo `json:"downloads"`
+			Downloads []desktopclient.BrowserDownloadInfo `json:"downloads"`
 		}
 		if json.Unmarshal(data, &state) != nil {
 			failures = append(failures, errors.New("下载列表无效"))
@@ -190,8 +167,8 @@ func (s *Server) guestDownloadInfo(ctx context.Context, token, id string) (brows
 		}
 		for _, item := range state.Downloads {
 			if item.ID == id {
-				if !browserDownloadName(item.Name) {
-					return browserDownloadInfo{}, errors.New("下载文件记录无效")
+				if !desktopclient.BrowserDownloadName(item.Name) {
+					return desktopclient.BrowserDownloadInfo{}, errors.New("下载文件记录无效")
 				}
 				item.Target = target
 				return item, nil
@@ -199,9 +176,9 @@ func (s *Server) guestDownloadInfo(ctx context.Context, token, id string) (brows
 		}
 	}
 	if len(failures) != 0 {
-		return browserDownloadInfo{}, errors.Join(failures...)
+		return desktopclient.BrowserDownloadInfo{}, errors.Join(failures...)
 	}
-	return browserDownloadInfo{}, errors.New("下载记录已不存在，请从原应用重新下载")
+	return desktopclient.BrowserDownloadInfo{}, errors.New("下载记录已不存在，请从原应用重新下载")
 }
 
 func (s *Server) browserDownload(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +197,7 @@ func (s *Server) browserDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": item.Name}))
 	if item.Path != "" {
-		file, err := openDownloadedFile(item.Path)
+		file, err := desktopclient.OpenDownloadedFile(item.Path)
 		if err != nil {
 			http.Error(w, "文件已移动、删除或暂时无法读取", 404)
 			return
@@ -250,31 +227,4 @@ func (reader cancelableDownload) Read(buffer []byte) (int, error) {
 		return 0, err
 	}
 	return reader.ReadSeeker.Read(buffer)
-}
-
-// A file replaced by a symlink must not turn a download action into an arbitrary
-// host read. The selected file is checked again after opening it.
-func openDownloadedFile(path string) (*os.File, error) {
-	before, err := os.Lstat(path)
-	if err != nil || !before.Mode().IsRegular() {
-		return nil, errors.New("下载文件不可用")
-	}
-	dir := filepath.Clean(filepath.Dir(path))
-	parent, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return nil, err
-	}
-	if !paths.Equal(paths.Host(filepath.Clean(parent)), paths.Host(dir)) {
-		return nil, errors.New("下载目录已被替换")
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	after, err := file.Stat()
-	if err != nil || !os.SameFile(before, after) {
-		file.Close()
-		return nil, errors.New("下载文件已变化")
-	}
-	return file, nil
 }

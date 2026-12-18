@@ -35,6 +35,8 @@ export function useDownloadNotifications(
     queue = useRef(Promise.resolve());
   useEffect(() => {
     for (const item of downloads) {
+      const sharedBrowserFile = item.target !== "desktop" && item.state === "saved" &&
+        item.path && !isRemoteClient();
       if (
         ["downloading", "saving"].includes(item.state) ||
         (item.target === "desktop" &&
@@ -46,7 +48,7 @@ export function useDownloadNotifications(
           translate("“{0}”未能保存：{1}", item.name, item.error ? translate(item.error) : translate("请在下载列表中重试")),
         );
       if (
-        item.target === "desktop" &&
+        (item.target === "desktop" || sharedBrowserFile) &&
         item.autoPrompt !== false &&
         observed.current.has(item.id) &&
         previous.current.get(item.id)?.state !== item.state
@@ -64,7 +66,7 @@ export function useDownloadNotifications(
         item.autoPrompt !== false &&
         observed.current.has(item.id) &&
         !prompted.current.has(item.id) &&
-        (item.state === "saved" ||
+        ((item.state === "saved" && !sharedBrowserFile) ||
           (item.target !== "desktop" &&
             item.state === "failed" &&
             item.retryable))

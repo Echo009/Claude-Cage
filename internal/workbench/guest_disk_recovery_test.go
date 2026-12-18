@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestDiskRecoveryWithGateClosedRequiresFreshPreview(t *testing.T) {
@@ -17,7 +19,7 @@ func TestDiskRecoveryWithGateClosedRequiresFreshPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.ready = false
-	mux := newDiscoverableMux()
+	mux := desktopclient.NewDiscoverableMux()
 	cleaned := 0
 	s.registerGuestDiskRecovery(mux, func(_ context.Context, cmd string) ([]byte, error) {
 		switch cmd {

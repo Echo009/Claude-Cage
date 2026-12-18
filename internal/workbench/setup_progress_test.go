@@ -18,7 +18,7 @@ func TestSetupProgressParsesComponentNamesBeforeLogRedaction(t *testing.T) {
 	_, err := m.submit(&op, "setup", 0, nil, nil, func() error {
 		e := m.execution()
 		e.setSetupProgress(&SetupProgress{Phase: "image"})
-		for _, part := range []string{"CAGE_TOOL_BYTES chromium-", "common.deb 5 10\n"} {
+		for _, part := range []string{"CAGE_TOOL_BYTES firefox-", "esr.deb 5 10\n"} {
 			_, _ = e.Write([]byte(part))
 		}
 		p := m.snapshot().SetupProgress
@@ -125,18 +125,18 @@ func TestToolProgressUsesOnlyKnownPackageNames(t *testing.T) {
 	if p := parseSetupProgress("CAGE_TOOL_BYTES untrusted 12"); p != nil {
 		t.Fatalf("unexpected package name entered UI: %+v", p)
 	}
-	if p := parseSetupProgress("CAGE_TOOL_BYTES chromium-common.deb 5 10"); p == nil || p.Total != 10 || *p.Received != 5 {
-		t.Fatalf("missing Chromium progress from signed index: %+v", p)
+	if p := parseSetupProgress("CAGE_TOOL_BYTES firefox-esr.deb 5 10"); p == nil || p.Total != 10 || *p.Received != 5 {
+		t.Fatalf("missing Firefox progress from signed index: %+v", p)
 	}
-	// A GitHub CLI download after Chromium must replace the Chromium label,
-	// or its failure is reported as a Chromium installation failure.
+	// A GitHub CLI download after Firefox must replace the Firefox label,
+	// or its failure is reported as a Firefox installation failure.
 	if p := parseSetupProgress("CAGE_TOOL_BYTES gh.deb 0"); p == nil || p.Label != "正在下载 GitHub CLI" {
 		t.Fatalf("missing GitHub CLI download progress: %+v", p)
 	}
 	if p := parseSetupProgress("Installing GitHub CLI..."); p == nil || p.Label != "正在安装 GitHub CLI" {
 		t.Fatalf("missing GitHub CLI stage: %+v", p)
 	}
-	if p := parseSetupProgress("CAGE_TOOL_BYTES chromium.deb 12 10"); p != nil {
+	if p := parseSetupProgress("CAGE_TOOL_BYTES firefox-esr.deb 12 10"); p != nil {
 		t.Fatalf("excess bytes entered UI: %+v", p)
 	}
 }

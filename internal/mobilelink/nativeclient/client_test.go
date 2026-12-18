@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,6 +68,81 @@ func TestResumeRebindsReclaimedLoopbackListener(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 after Resume, got %d", resp.StatusCode)
+	}
+}
+
+func TestNativeUIRecoversLostCookieWithOneUseEntry(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "mobile.html"), []byte("workspace"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{recoverLink: func(context.Context) (*mobilelink.Client, error) {
+		return nil, net.ErrClosed // The remote computer is offline, the local UI must still work.
+	}}
+	defer c.Close()
+	initial, err := c.StartUI(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin, _, _ := strings.Cut(initial, "/link-bootstrap#")
+	request := func(req *http.Request, want int) []*http.Cookie {
+		t.Helper()
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("%s returned %d, want %d", req.URL.Path, res.StatusCode, want)
+		}
+		return res.Cookies()
+	}
+	exchange := func(entry string, want int) *http.Cookie {
+		t.Helper()
+		u, err := url.Parse(entry)
+		if err != nil || u.Fragment == "" || entry != origin+"/link-bootstrap#"+u.Fragment {
+			t.Fatal("entry must keep the original loopback origin and a private fragment")
+		}
+		req, _ := http.NewRequest(http.MethodPost, origin+"/link-session", strings.NewReader(`{"token":"`+u.Fragment+`"}`))
+		req.Header.Set("Origin", origin)
+		cookies := request(req, want)
+		if want == http.StatusNoContent {
+			if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode {
+				t.Fatal("missing private local session")
+			}
+			return cookies[0]
+		}
+		if len(cookies) != 0 {
+			t.Fatal("invalid entry received a cookie")
+		}
+		return nil
+	}
+	load := func(cookie *http.Cookie, want int) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, origin+"/mobile.html", nil)
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		request(req, want)
+	}
+	load(exchange(initial, http.StatusNoContent), http.StatusOK)
+	c.Suspend()
+	if c.RenewUI() != "" {
+		t.Fatal("suspended client issued a new entry")
+	}
+	if !c.Resume() {
+		t.Fatal("could not resume local listener")
+	}
+	load(nil, http.StatusUnauthorized)
+	exchange(initial, http.StatusUnauthorized)
+	stale, fresh := c.RenewUI(), c.RenewUI()
+	exchange(stale, http.StatusUnauthorized)
+	load(exchange(fresh, http.StatusNoContent), http.StatusOK)
+	exchange(fresh, http.StatusUnauthorized)
+	load(nil, http.StatusUnauthorized)
+	c.Close()
+	if c.RenewUI() != "" {
+		t.Fatal("closed client issued a new entry")
 	}
 }
 

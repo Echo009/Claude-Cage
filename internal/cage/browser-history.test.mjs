@@ -3,8 +3,21 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { BrowserHistory, PhoneHistoryStore, isHistoryURL, normalizeHistoryInput } from "./browser-history.mjs";
+import { BrowserHistory, PhoneHistoryStore, isHistoryURL, navigationEntry, normalizeHistoryInput } from "./browser-history.mjs";
 import { webAddress } from "./browser-phone-network.mjs";
+
+test("back stops on the first site but leaves page history and explicit blank pages intact", () => {
+  const blank = { url: "about:blank", transitionType: "auto_toplevel" };
+  const first = { url: "https://example.com/" };
+  const next = { url: "https://example.com/#step" };
+  const entries = [blank, first, next];
+  assert.equal(navigationEntry({ entries, currentIndex: 1 }, -1), undefined);
+  assert.equal(navigationEntry({ entries, currentIndex: 1 }, 1), next);
+  assert.equal(navigationEntry({ entries, currentIndex: 2 }, -1), first);
+  const explicit = { ...blank, transitionType: "typed" };
+  assert.equal(navigationEntry({ entries: [explicit, first], currentIndex: 1 }, -1), explicit);
+  assert.equal(navigationEntry({ entries: [first, blank, next], currentIndex: 2 }, -1), blank);
+});
 
 test("isHistoryURL keeps ordinary HTTP(S) URLs and excludes credentials or editor loopback", () => {
   assert.equal(isHistoryURL("https://www.youtube.com/watch?v=1"), true);
@@ -93,4 +106,33 @@ test("PhoneHistoryStore persists public visits, searches, deletes and clears ran
   await store.request(profile, { mode: "delete", url: "https://github.com/Lee-xeo/Claude-Cage" });
   const afterDelete = await store.request(profile, { mode: "list" });
   assert.equal(afterDelete.items.length, 0);
+});
+
+test("first Firefox startup keeps recent public Chromium visits without restoring cleared history", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = await mkdtemp(join(tmpdir(), "browser-upgrade-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const source = join(dir, "History");
+  const db = new DatabaseSync(source);
+  try {
+    db.exec("CREATE TABLE urls(url TEXT, title TEXT, last_visit_time INTEGER, visit_count INTEGER, hidden INTEGER)");
+    const insert = db.prepare("INSERT INTO urls VALUES (?, 'Example', 13344473600000000, 4, ?)");
+    for (const url of ["https://example.org/page", "https://claude.ai/magic-link?token=private",
+        "http://127.0.0.1:18080/", "https://example.org/callback?code=private", "file:///tmp/local"]) {
+      insert.run(url, 0);
+    }
+    insert.run("https://example.org/hidden", 1);
+  } finally { db.close(); }
+  const store = new PhoneHistoryStore({ directory: join(dir, "firefox") });
+  await store.importChromium(source);
+  assert.deepEqual((await store.request("default", {})).items, [{
+    id: "https://example.org/page", url: "https://example.org/page", title: "Example",
+    lastVisitTime: 1700000000000, visitCount: 4,
+  }]);
+  await store.request("default", { mode: "clear" });
+  await store.importChromium(source);
+  assert.deepEqual((await store.request("default", {})).items, []);
+  const old = new DatabaseSync(source, { readOnly: true });
+  try { assert.equal(old.prepare("SELECT count(*) AS n FROM urls").get().n, 6); }
+  finally { old.close(); }
 });

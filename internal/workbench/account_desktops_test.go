@@ -34,7 +34,7 @@ func TestDesktopCatalogUsesStableNumbersWithoutStartingGuest(t *testing.T) {
 	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &view) != nil || !view.Supported || len(view.Accounts) != 2 {
 		t.Fatalf("catalog: %d %s", resp.Code, resp.Body.String())
 	}
-	if a := view.Accounts[0]; a.Number != 9 || a.ID != accounts[0].ID || a.Running || !a.Dedicated {
+	if a := view.Accounts[0]; a.Number != 9 || a.ID != accounts[0].ID || a.Running || a.Dedicated {
 		t.Fatalf("incorrect account state: %+v", a)
 	}
 	if a := view.Accounts[1]; a.Number != 3 || a.Dedicated {
@@ -56,37 +56,19 @@ func TestDesktopInstanceNeverFallsBackToNativeDefault(t *testing.T) {
 	}
 }
 
-func TestBoundAccountProbeUsesSubscriptionAndGuestCapability(t *testing.T) {
-	s := testServer(t)
-	first := claudeAccount{ID: strings.Repeat("a", 24), Source: "default", Email: "one@example.org", ProxyNodeID: strings.Repeat("c", 24)}
-	second := claudeAccount{ID: strings.Repeat("b", 24), Source: "default", Email: "two@example.org"}
-	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{first, second}}); err != nil {
-		t.Fatal(err)
-	}
-	for _, a := range []claudeAccount{first, second} {
-		route, err := s.boundGuestAccount("default", claudeIdentityHash(a.Email, ""))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if a.ID == first.ID && (route == nil || route.ID != first.ID) || a.ID == second.ID && route != nil {
-			t.Fatal("default profile took another subscription's route")
-		}
-	}
-}
-
-func TestPendingLoginProbeKeepsSelectedNodeBeforeEnrollment(t *testing.T) {
+func TestPendingLoginIgnoresSavedRoute(t *testing.T) {
 	s := testServer(t)
 	id, node := strings.Repeat("a", 24), strings.Repeat("b", 24)
 	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{}, PendingLogin: id, PendingProxyNode: node}); err != nil {
 		t.Fatal(err)
 	}
-	route, err := s.boundGuestAccount(id, "")
-	if err != nil || route == nil || route.ProxyNodeID != node || route.ID != id {
-		t.Fatal("login completion probe lost its draft route", route, err)
+	cmd, err := s.routeAccountCommand(t.Context(), id, "true")
+	if err != nil || cmd != "true" {
+		t.Fatal("pending login was sent to a legacy proxy", err)
 	}
-	other, err := s.boundGuestAccount(strings.Repeat("c", 24), "")
-	if err != nil || other != nil {
-		t.Fatal("unrelated login took draft route", other, err)
+	saved, err := s.loadClaudeAccounts()
+	if err != nil || saved.PendingProxyNode != node {
+		t.Fatal("lost pending route metadata")
 	}
 }
 
@@ -272,6 +254,17 @@ func TestDesktopInstanceResizeHTTP(t *testing.T) {
 	}
 }
 
+func TestDesktopBrowserControlsFollowTheRunningDisplay(t *testing.T) {
+	for _, scale := range []string{"", " 1.5", " 2"} {
+		old, ok := accountDesktopCredentials([]byte("abcd12341" + scale))
+		next, valid := accountDesktopCredentials([]byte("abcd12341" + scale + " tabs"))
+		if !ok || !valid || old["browser_tabs"] == true || next["browser_tabs"] != true ||
+			old["display_scale"] != next["display_scale"] || old["dynamic_scale"] != next["dynamic_scale"] {
+			t.Fatalf("browser controls or density mismatch for %q", scale)
+		}
+	}
+}
+
 func TestDesktopInstanceCredentialsReportDensity(t *testing.T) {
 	for _, tc := range []struct {
 		output  string
@@ -343,6 +336,28 @@ func TestLinuxAccountDesktopDeleteScript(t *testing.T) {
 		cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin"}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("delete %s failed: %v\n%s", id, err, out)
+		}
+	}
+	// A browser bound to this display owns its Firefox and legacy profiles and keyring.
+	for _, rel := range []string{"home/.mozilla/firefox/default", "home/.config/chromium/Default", "home/.local/share/keyrings"} {
+		if err := os.MkdirAll(filepath.Join(targetDir, rel), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(targetDir, rel, "saved"), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("/bin/bash", "-c", linuxAccountDesktop, "--", targetID, "default", "delete", "persistent", "delete")
+	cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("delete Desktop: %v: %s", err, out)
+	}
+	if _, err := os.Stat(readonlyFile); !os.IsNotExist(err) {
+		t.Fatal("Desktop application data survived deletion")
+	}
+	for _, rel := range []string{"home/.mozilla/firefox/default", "home/.config/chromium/Default", "home/.local/share/keyrings"} {
+		if data, err := os.ReadFile(filepath.Join(targetDir, rel, "saved")); err != nil || string(data) != "fixture" {
+			t.Fatal("browser data lost", rel, err)
 		}
 	}
 	runDelete(targetID)
@@ -429,11 +444,6 @@ func TestLinuxAccountDesktopScriptWiresPortalAndIsolatedInput(t *testing.T) {
 		"/usr/local/libexec/input-session",
 		"--property=PrivateTmp=yes",
 		"--property=EnvironmentFile=-/etc/workbench/environment",
-		// Not TZ= or BROWSER_LANG= on the unit: the environment file's
-		// values would win over them.
-		"--property=Environment=account_tz=${CAGE_ACCOUNT_TZ}",
-		"--property=Environment=account_language=${CAGE_ACCOUNT_LANGUAGE}",
-		"export TZ=$account_tz",
 		"client_runtime=(/usr/bin/python3 -I /usr/local/bin/client_runtime.py)",
 		`${client_runtime[@]+"${client_runtime[@]}"} claude-desktop`,
 		"browser-language",

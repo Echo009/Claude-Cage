@@ -251,3 +251,12 @@ test("Xcode project binds PRODUCT_BUNDLE_IDENTIFIER to CAGE_APP_ID for both iOS 
   assert.equal(bindings.length, 4, "expected Debug/Release bindings for CageMobile and CageMobileBasic");
   assert.match(infoPlist, /<key>CFBundleIdentifier<\/key>\s*<string>\$\(PRODUCT_BUNDLE_IDENTIFIER\)<\/string>/);
 });
+
+test("gomobile can resolve the module graph before generating Android and iOS bindings", () => {
+  // gomobile leaves the generated go.mod empty if this lookup fails.
+  const result = spawnSync("go", ["list", "-m", "all"], {
+    cwd: path.join(repoRoot, "mobile", "bindings"),
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.error?.message || result.stderr);
+});

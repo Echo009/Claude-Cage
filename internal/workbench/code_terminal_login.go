@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
-// A Code terminal can start with the official login flow. Each invocation
-// owns a fresh guest directory, even if another terminal is logging in.
+// Each new login gets a separate directory. Reauthorizing a selected
+// account reuses its profile and excludes other logins to that directory.
 func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*terminalSession, error) {
 	epoch, unlocked := s.account.access()
 	if !unlocked {
@@ -17,6 +19,13 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 	input.Workspace, err = s.projectWorkspace(input.Workspace)
 	if err != nil {
 		return nil, err
+	}
+	// The requested worktree (already named) is replayed after the login;
+	// refuse a project that cannot hold one before asking for a login.
+	if input.Worktree != nil {
+		if err := checkTerminalWorktreeProject(input.Workspace); err != nil {
+			return nil, err
+		}
 	}
 	ctx, done, err := s.beginActivity(epoch)
 	if err != nil {
@@ -30,18 +39,25 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 			done()
 			return nil, err
 		}
-		if a.BrowserProfile || a.Source == "managed" && !a.CodeUnlinked && a.Email != "" {
+		if a.BrowserProfile || a.Source == "managed" && (s.accountDesktopsSupported() || !a.CodeUnlinked && a.Email != "") {
 			draft.GuestID = a.guestID()
 			existingProfile = true
 		}
 	}
-	login, err := s.createTerminalLocked(terminalRequest{Kind: "claude-login", Workspace: input.Workspace, loginDraft: &draft, requestContext: input.requestContext})
+	login, err := s.createTerminalLocked(terminalRequest{TerminalRequest: controlapi.TerminalRequest{Kind: "claude-login", Workspace: input.Workspace}, loginDraft: &draft, requestContext: input.requestContext})
 	if err != nil {
 		done()
 		return nil, err
 	}
 	go func() {
 		defer done()
+		defer func() {
+			// Failure or cancellation leaves a finished login tab, with no
+			// replacement left to protect from bulk cleanup.
+			login.mu.Lock()
+			login.loginPending = false
+			login.mu.Unlock()
+		}()
 		select {
 		case <-ctx.Done():
 			return
@@ -55,8 +71,7 @@ func (s *Server) startCodeLogin(input terminalRequest, expectedID string) (*term
 			return
 		}
 		login.mu.Lock()
-		if existingProfile && !login.exitOK {
-			login.loginNotice = "本次登录未完成。"
+		if (existingProfile || login.browserInstanceID != "") && !login.exitOK {
 			login.mu.Unlock()
 			return
 		}
@@ -227,10 +242,6 @@ func (s *Server) observeCodeLogin(ctx context.Context, view mobileSession, state
 		state.stamp = hint.Stamp
 		return true
 	}
-	from, err := s.accountForRoute(record.Account.ID)
-	if err != nil {
-		return true
-	}
 	to, err := s.accountForRoute(result.ID)
 	if err != nil {
 		return true
@@ -265,16 +276,10 @@ func (s *Server) observeCodeLogin(ctx context.Context, view mobileSession, state
 			if guest == "default" {
 				terminal.claudeAccountSource = "default"
 			}
-			if from.ProxyNodeID != to.ProxyNodeID {
-				terminal.loginNotice = "账号出口已改变，请重新打开会话以使用该账号的出口。"
-			}
 		}
 		terminal.mu.Unlock()
-		if matches && from.ProxyNodeID != to.ProxyNodeID {
-			terminal.close()
-		}
 	}
-	if from.ProxyNodeID == to.ProxyNodeID && !s.acceptLoginHint(ctx, current, hint.Subject) && terminal != nil {
+	if !s.acceptLoginHint(ctx, current, hint.Subject) && terminal != nil {
 		terminal.mu.Lock()
 		terminal.loginNotice = "已确认新账号。请重新打开会话以应用登录。"
 		terminal.mu.Unlock()

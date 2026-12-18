@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func (s *Server) busy() bool { return s.jobs.snapshot().Running }
@@ -35,7 +37,7 @@ func (s *Server) lockCompletion(parent context.Context) error {
 // submitJob keeps network intent and account policy in the workbench. The
 // manager owns admission, execution, cancellation and published job state.
 func (s *Server) submitJob(kind string, run func() error) (Job, error) {
-	return s.submitJobWithInitiator(jobInitiatorDesktop, kind, run)
+	return s.submitJobWithInitiator(desktopclient.JobInitiatorDesktop, kind, run)
 }
 
 func (s *Server) submitJobWithInitiator(initiator, kind string, run func() error) (Job, error) {
@@ -43,7 +45,7 @@ func (s *Server) submitJobWithInitiator(initiator, kind string, run func() error
 }
 
 func (s *Server) submitJobWithInitiatorTarget(initiator, kind, target string, run func() error) (Job, error) {
-	agentInstall := initiator == jobInitiatorAgent && (kind == "guest-install" || kind == "start" && s.localVMStorage() && !s.limaEnvironmentPrepared())
+	agentInstall := initiator == desktopclient.JobInitiatorAgent && (kind == "guest-install" || kind == "start" && s.localVMStorage() && !s.limaEnvironmentPrepared())
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()

@@ -11,10 +11,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 	"github.com/lima-vm/lima/v2/pkg/limatype/dirnames"
 	"github.com/lima-vm/lima/v2/pkg/limatype/filenames"
 	"github.com/lima-vm/lima/v2/pkg/osutil"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
+	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 )
 
 func TestEnvironmentIdentitySurvivesProjectSelectionAndLegacyUpgrade(t *testing.T) {
@@ -106,7 +108,7 @@ func TestProfileLimaHomeStorageLinks(t *testing.T) {
 	if err := os.MkdirAll(targetState, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := linkStorage(storageAnchor(profile), targetState); err != nil {
+	if err := linkStorage(storagepath.Anchor(profile), targetState); err != nil {
 		t.Fatal(err)
 	}
 	realState, err := filepath.EvalSymlinks(targetState)
@@ -142,7 +144,7 @@ func TestProfileLimaHomeStorageLinks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(target, storageMarker), []byte(id), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeStorageJSON(filepath.Join(profile, locationFile), storageRecord{Directory: target, ID: id}); err != nil {
+	if err := writeStorageJSON(filepath.Join(profile, storagepath.LocationFile), storagepath.Record{Directory: target, ID: id}); err != nil {
 		t.Fatal(err)
 	}
 	loc, err := GetStorageLocation(alias)

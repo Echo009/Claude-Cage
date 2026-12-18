@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -11,11 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/google/gopacket"
 	"github.com/google/gopacket/layers"
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
 	"github.com/miekg/dns"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 func TestFramesRejectInvalidLengthsAndTruncation(t *testing.T) {
@@ -139,6 +141,24 @@ func TestHostRejectsGuestMalformedFrames(t *testing.T) {
 			}
 		case <-time.After(time.Second):
 			t.Fatal("malformed guest frame blocked host")
+		}
+	}
+}
+
+func TestWorkerConveysOnlyTheShareFailureStage(t *testing.T) {
+	if stage := os.Getenv("CAGE_WORKER_EXIT_TEST"); stage != "" {
+		err := io.EOF
+		if stage == "share" {
+			err = errors.Join(ErrShareStartup, err)
+		}
+		os.Exit(NetworkWorkerExitCode(err))
+	}
+	for _, stage := range []string{"share", "other"} {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestWorkerConveysOnlyTheShareFailureStage$")
+		cmd.Env = append(os.Environ(), "CAGE_WORKER_EXIT_TEST="+stage)
+		err := workerStartupError(cmd.Run())
+		if errors.Is(err, ErrShareStartup) != (stage == "share") {
+			t.Fatalf("worker %s: %v", stage, err)
 		}
 	}
 }

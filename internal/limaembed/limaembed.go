@@ -54,7 +54,7 @@ func Run(args []string) bool {
 			if err != nil || *cfg.OS != limatype.LINUX {
 				return func() {}
 			}
-			return cage.StartResourceManager(ctx, dir, uint64(maximum), *cfg.CPUs, read, balloon.SetMemoryTarget)
+			return cage.StartResourceManager(ctx, dir, *cfg.VMType, uint64(maximum), *cfg.CPUs, read, balloon.SetMemoryTarget)
 		}
 		store := diagnostics.New(filepath.Dir(path))
 		diagnosticStream = hostagentDiagnostics(store, os.Stderr)

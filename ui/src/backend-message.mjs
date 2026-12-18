@@ -24,7 +24,7 @@ const JOB_NAMES = new Set([
 ]);
 
 // The controller sends this placeholder when replaying a sign-in terminal.
-export const signInHistoryHint = "请在 Cage 浏览器的临时登录页完成授权。若页面提供验证码，可返回此终端输入。";
+export const signInHistoryHint = "邮箱验证码请填回原登录网页。只有 Claude Code 授权码才填入终端。";
 
 const desktopProgressMessages = [
   [/^正在下载并安装 (.+)，可在操作详情查看进度…$/, "正在下载并安装 {0}，可在操作详情查看进度…"],
@@ -74,6 +74,9 @@ export const backendMessageKeys = [
   ...browserControlFailureCodes,
   // A running VM whose base share unmounted. Restart is not implied.
   "share.unmounted",
+  "容器文件共享连接失败",
+  "请重试启动。若仍失败，请管理员检查服务器的 FUSE 挂载和 AppArmor 拒绝记录。",
+
   "客机磁盘空间不足，无法保存浏览器主页。请在设置的“环境与恢复”中查看客机磁盘用量并清理 APT 安装包缓存，再重新检测。",
   "无法读取客机磁盘用量",
   "安装包缓存未能清理，请确认 APT 空闲后重新盘点",
@@ -93,7 +96,7 @@ export const backendMessageKeys = [
   "浏览器检查未通过",
   "自动重检正在等待后台调度",
   "账号出口不可用，请检查节点或确认切换出口。",
-  "账号浏览器未能打开，请检查 Chromium 和账号出口。",
+  "账号浏览器未能打开，请检查 Firefox 和环境网络。",
   "账号浏览器未能打开页面，请确认配置已打开。",
   "请先关闭账号浏览器和 Desktop。",
   "登录身份与账号浏览器不匹配，请使用对应账号重新授权。",
@@ -116,6 +119,10 @@ export const backendMessageKeys = [
   ...desktopProgressMessages.map(([, key]) => key),
   "Claude 账号登录",
   signInHistoryHint,
+  "授权回调未通过，请从原窗口重新授权。",
+  "Claude Code 换取凭据失败，请重新授权。",
+  "无法连接 Claude 授权服务，请检查账号网络。",
+  "Claude 拒绝了本次授权。",
   "本次登录未完成。",
   "未能确认 Claude 登录状态，请重新检查账号",
   // Manual update notices returned by the desktop launcher.
@@ -299,6 +306,7 @@ export const backendMessageKeys = [
   "节点已应用；启动 Cage 环境后完成联网检查",
   "代理节点已保存，外网尚未恢复；请重新检查联网条件：{0}",
   "随附的 Mihomo 核心未通过配置校验，请核对节点协议和参数；可在设置的“日志与诊断”中导出诊断包查看校验记录；原配置已保留",
+  "代理核心未能完成配置校验，请重试或查看“日志与诊断”。",
   "Cage 代理端口已被占用，请更换独立端口",
   "无法启动 Cage 自带代理核心",
   "代理核心启动失败，请查看私有代理日志",

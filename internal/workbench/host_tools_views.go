@@ -16,42 +16,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
-// Plugin pages are shown in a frame that may run scripts but is no origin of
-// this workbench: it carries no cookie, so its files cannot be served behind
-// the session. They are served under a path only the workbench is told.
-const hostViewPrefix = "/plugin-views/"
-
 // hostViewCallWait is how long a page's tool call may take.
 const hostViewCallWait = 60 * time.Second
-
-// hostViewFileLimit is the largest file served for a page.
-const hostViewFileLimit = 20 << 20
-
-var hostViewTypes = map[string]string{
-	".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8",
-	".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
-	".css": "text/css; charset=utf-8", ".json": "application/json", ".txt": "text/plain; charset=utf-8",
-	".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-	".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon",
-	".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
-	".wasm": "application/wasm",
-}
-
-// hostViewProfile is the configuration folder the plugins are in. The
-// window of the desktop application is served by a process of its own, with
-// its own folder; the pages it shows are those of this computer's
-// environment, whose folder holds the plugins.
-func (s *Server) hostViewProfile() string {
-	if s.desktopEntry && s.appUpdateConfigPath != "" {
-		return filepath.Dir(s.appUpdateConfigPath)
-	}
-	return s.profile
-}
 
 // hostViewSecret is what the pages' addresses are derived from. It is kept
 // in the configuration folder so that the process that hands out an address
@@ -110,7 +82,7 @@ func (s *Server) hostViewPluginsOff() []string {
 }
 
 func (s *Server) hostViewURL(plugin, view string) string {
-	return hostViewPrefix + plugin + "/" + s.hostViewKey(plugin) + "/" + view + "/"
+	return desktopclient.HostViewPrefix + plugin + "/" + s.hostViewKey(plugin) + "/" + view + "/"
 }
 
 // hostViewManifest is the manifest of an installed plugin that is turned on
@@ -142,7 +114,7 @@ func hostView(manifest hostbridge.Manifest, id string) (hostbridge.View, bool) {
 // servePluginView serves a file of a plugin's page: the entry for the page's
 // own address, and beside it the files in the entry's folder.
 func (s *Server) servePluginView(w http.ResponseWriter, r *http.Request) {
-	parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, hostViewPrefix), "/", 4)
+	parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, desktopclient.HostViewPrefix), "/", 4)
 	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || len(parts) != 4 {
 		http.NotFound(w, r)
 		return
@@ -177,7 +149,7 @@ func (s *Server) servePluginView(w http.ResponseWriter, r *http.Request) {
 		file = filepath.Join(file, part)
 		info, err := os.Lstat(file)
 		last := index == len(steps)-1
-		if err != nil || (!last && info.Mode().Type() != os.ModeDir) || (last && (!info.Mode().IsRegular() || info.Size() > hostViewFileLimit)) {
+		if err != nil || (!last && info.Mode().Type() != os.ModeDir) || (last && (!info.Mode().IsRegular() || info.Size() > desktopclient.HostViewFileLimit)) {
 			http.NotFound(w, r)
 			return
 		}
@@ -189,11 +161,11 @@ func (s *Server) servePluginView(w http.ResponseWriter, r *http.Request) {
 	}
 	// A fixed table: what the system says a type is differs from machine to
 	// machine, and a wrong one stops a script or style from loading.
-	kind := hostViewTypes[strings.ToLower(path.Ext(name))]
+	kind := desktopclient.HostViewTypes[strings.ToLower(path.Ext(name))]
 	if kind == "" {
 		kind = "application/octet-stream"
 	}
-	own := s.origin + hostViewPrefix + plugin + "/"
+	own := s.origin + desktopclient.HostViewPrefix + plugin + "/"
 	header := w.Header()
 	header.Del("X-Frame-Options")
 	header.Set("Content-Security-Policy", "default-src 'none'; script-src "+own+"; style-src "+own+" 'unsafe-inline'; img-src "+own+
@@ -287,7 +259,7 @@ func (s *Server) callHostTool(w http.ResponseWriter, r *http.Request) {
 		// The limit is on the tool; the user may take longer to decide.
 		result, err := plugin.CallFromView(r.Context(), body.Name, body.Arguments, hostViewCallWait)
 		var refused *hostbridge.RefusedError
-		var unshowable unshowableRequest
+		var unshowable desktopclient.UnshowableRequest
 		switch {
 		case err == nil:
 			jsonReply(w, result)

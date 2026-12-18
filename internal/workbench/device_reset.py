@@ -136,6 +136,7 @@ def target_paths(work_home: Path, browser_home: Path):
     return {
         "browser_profile": [
             (browser_home, browser_home / "profile"),
+            (browser_home, browser_home / ".mozilla" / "firefox"),
             (browser_home, browser_home / "LoginProfiles"),
             (browser_home, browser_home / "phone-profiles"),
             (browser_home, browser_home / "workbench-state.json"),

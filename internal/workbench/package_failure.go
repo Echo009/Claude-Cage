@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
@@ -31,6 +32,7 @@ type aptEvidence struct {
 	exit, command string
 	packages      []string
 	tail          []string
+	sourceBlocked bool
 	// partialBytes is the size of unfinished downloads APT keeps for resuming.
 	partialBytes int64
 }
@@ -67,6 +69,14 @@ func parseAPTFailure(log string) *aptEvidence {
 		return nil
 	}
 	ev := &aptEvidence{}
+	// The inner maintenance CLI reports its own proxy decision after apt
+	// exits. A denial in an earlier attempt must not override this failure.
+	for _, line := range lines[at+1:] {
+		if strings.Contains(line, "（代码 "+maintenanceBlockedCode+"）") {
+			ev.sourceBlocked = true
+			break
+		}
+	}
 	for _, field := range strings.SplitN(payload, " command=", 2) {
 		if strings.HasPrefix(field, "exit=") {
 			ev.exit = strings.TrimPrefix(field, "exit=")
@@ -94,6 +104,10 @@ func parseAPTFailure(log string) *aptEvidence {
 		}
 	}
 	for i := start; i >= 0 && len(ev.tail) < aptTailLines; i-- {
+		// A short final attempt can otherwise inherit an earlier download error.
+		if strings.HasPrefix(strings.TrimSpace(lines[i]), "APT_RETRY ") {
+			break
+		}
 		if line := strings.TrimSpace(aptEndpointNote.ReplaceAllString(lines[i], "")); line != "" {
 			ev.tail = append([]string{clip(line, aptTailLineBytes)}, ev.tail...)
 		}
@@ -158,7 +172,9 @@ func packageInstallFailure(action string, cause error, log string) error {
 			break
 		}
 	}
-	if finalPackageLockError(ev.tail) {
+	if ev.sourceBlocked {
+		reason, next = maintenanceBlockedReason, "请在操作详情中检查被拒绝的软件源，确认安装源或插件的下载地址是否变更。"
+	} else if finalPackageLockError(ev.tail) {
 		reason, next = aptLockBusyReason, aptLockBusyNext
 	}
 	pkgs := strings.Join(ev.packages, " ")
@@ -179,6 +195,9 @@ func packageInstallFailure(action string, cause error, log string) error {
 		detail += "；已保留未完成的下载 " + strconv.FormatInt(ev.partialBytes, 10) + " 字节"
 	}
 	diagnostics.Log("error", "package-install", "reason="+reason+" "+detail)
+	if ev.sourceBlocked {
+		return usererror.Coded(maintenanceBlockedCode, action, reason, diagnostics.Redact(detail)+"。"+next, cause)
+	}
 	if reason == aptLockBusyReason {
 		// Only a lock held by another live process is known to clear by
 		// itself. The job records it, so an agent can retry after a wait.
@@ -191,7 +210,7 @@ func packageInstallFailure(action string, cause error, log string) error {
 // loop) before reporting these, so the other process is long-running.
 const (
 	// PackageManagerBusyRecovery is Job.Recovery for that failure.
-	PackageManagerBusyRecovery = "package-manager-busy"
+	PackageManagerBusyRecovery = controlapi.PackageManagerBusyRecovery
 	aptLockBusyCode            = "package.lock.busy"
 	aptLockBusyReason          = "环境中另一个软件包管理进程（例如首次开机的系统自动更新）在限定等待时间内仍未释放 APT 或 dpkg 锁"
 	aptLockBusyNext            = "该进程结束后锁会自动释放，请稍等几分钟后重新启动环境；Cage 不会删除锁文件或结束该进程，请不要手动删除。"

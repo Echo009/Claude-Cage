@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
 type Favorite struct {
@@ -64,13 +66,7 @@ func (c *favoriteStore) read() (Favorites, error) {
 	return f, nil
 }
 
-type favoriteChange struct {
-	Action   string `json:"action"`
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	URL      string `json:"url"`
-	FolderID string `json:"folder_id"`
-}
+type favoriteChange = controlapi.FavoriteChange
 
 func (s *Server) serveFavorites(w http.ResponseWriter, r *http.Request) {
 	var change *favoriteChange

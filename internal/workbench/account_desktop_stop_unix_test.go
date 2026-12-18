@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"al.essio.dev/pkg/shellescape"
 )
 
 type lockedBuffer struct {
@@ -65,6 +67,44 @@ func TestAccountDesktopScriptsParse(t *testing.T) {
 				t.Fatalf("%v: %s", err, out)
 			}
 		})
+	}
+}
+
+func TestAccountBrowserReadinessBelongsToSession(t *testing.T) {
+	dir := t.TempDir()
+	// A real session bus can notify systemd as soon as D-Bus starts.
+	bus := filepath.Join(dir, "bus")
+	if err := os.WriteFile(bus, []byte(`#!/bin/bash
+if [[ -n $NOTIFY_SOCKET ]]; then echo "bus announced ready before browser"; exit 1; fi
+shift
+exec "$@"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const busPath = "/usr/bin/dbus-run-session"
+	launcher := strings.ReplaceAll(linuxAccountDesktop, busPath, "./bus")
+	program, _, ok := strings.Cut(extractAccountDesktopSession(t), "if [[ $code == default ]]")
+	program = strings.ReplaceAll(program, busPath, "./bus")
+	if !ok {
+		t.Fatal("missing session program")
+	}
+	program += `[[ $notify == /notify && -z ${NOTIFY_SOCKET-} && $base == data && $code == profile && $profile == persistent && $action == browser ]]`
+	if err := os.WriteFile(filepath.Join(dir, "session"), []byte(program), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const prelude = ". /usr/local/lib/desktop-start.sh"
+	script := `set -e
+action=browser base=data code=profile profile=persistent program=./session
+desktop_start() {
+  while [[ $# -gt 0 && "$1" != ./bus && "$1" != /bin/bash ]]; do shift; done
+  [[ $# -gt 0 ]]
+  NOTIFY_SOCKET=/notify "$@"
+}
+` + launcher[strings.LastIndex(launcher, prelude)+len(prelude):]
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("browser readiness: %s (%v)", out, err)
 	}
 }
 
@@ -138,13 +178,16 @@ systemd-notify() { touch "$TEST_READY"; }
 claude-desktop() { ` + appBody + `; }
 `
 			script := strings.ReplaceAll(sessionScript, "/usr/bin/python3", "python3")
-			script = strings.ReplaceAll(script, "/usr/local/libexec/display-governor", filepath.Join(dir, "missing-governor"))
+			// Never launch installed helpers in a Debian environment. In particular,
+			// client_runtime.py would replace the stubbed claude-desktop function.
+			script = strings.ReplaceAll(script, "/usr/local/libexec/", filepath.Join(dir, "libexec")+"/")
+			script = strings.ReplaceAll(script, "/usr/local/bin/client_runtime.py", filepath.Join(dir, "client_runtime.py"))
 			// The shared start helper the guest installs next to the session.
 			helper, err := filepath.Abs(filepath.Join("..", "cage", "desktop-start.sh"))
 			if err != nil {
 				t.Fatal(err)
 			}
-			script = strings.ReplaceAll(script, "/usr/local/lib/desktop-start.sh", helper)
+			script = strings.ReplaceAll(script, "/usr/local/lib/desktop-start.sh", shellescape.Quote(helper))
 
 			stopUnlocker := make(chan struct{})
 			go func() {
@@ -168,12 +211,12 @@ claude-desktop() { ` + appBody + `; }
 			}()
 			defer close(stopUnlocker)
 
-			cmd := exec.Command(bash, "-s", "--", base, "default")
+			// Run the inner D-Bus session with its private readiness argument.
+			cmd := exec.Command(bash, "-s", "--", "--session", filepath.Join(runtimeDir, "notify"), base, "default")
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			cmd.Stdin = strings.NewReader(prelude + script)
 			cmd.Env = append(os.Environ(),
 				"RUNTIME_DIRECTORY="+runtimeDir,
-				"NOTIFY_SOCKET="+filepath.Join(runtimeDir, "notify"),
 				"TEST_READY="+readyFile,
 			)
 			var out lockedBuffer

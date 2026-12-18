@@ -67,16 +67,11 @@ func (s *Server) watchDesktopLogins() {
 			if scanner.Text() != "changed" {
 				continue
 			}
-			s.op.Lock()
 			if ctx.Err() == nil {
 				check, cancel := context.WithTimeout(ctx, 90*time.Second)
-				if seen, err := s.inspectDesktops(check); err == nil {
-					_ = s.reconcileDesktops(check, seen)
-					s.desktopCatalogRevision.Add(1)
-				}
+				_, _ = s.refreshDesktopCatalog(check, true)
 				cancel()
 			}
-			s.op.Unlock()
 		}
 	}()
 }

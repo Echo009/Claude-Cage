@@ -89,6 +89,37 @@ func TestPermissionAndMalformedEvidenceNeverPass(t *testing.T) {
 	}
 }
 
+func TestVenusDeviceCheckUsesEffectiveWebGLBackend(t *testing.T) {
+	const vulkan = "ANGLE (Mesa Venus, Vulkan 1.3)"
+	const opengl = "ANGLE (Mesa, OpenGL 4.5)"
+	const software = "SwiftShader Vulkan"
+	for _, tc := range []struct {
+		name, backend, renderer, want string
+	}{
+		{"implicit Vulkan", "", vulkan, "passed"},
+		{"auto Vulkan", "auto", vulkan, "passed"},
+		{"auto OpenGL", "auto", opengl, "unknown"},
+		{"auto software", "auto", software, "failed"},
+		{"auto unobserved", "auto", "", "unknown"},
+		{"auto unrecognized", "auto", "Unidentified GPU", "unknown"},
+		{"explicit Vulkan mismatch", "vulkan", opengl, "unknown"},
+		{"explicit OpenGL", "opengl", opengl, "passed"},
+		{"explicit OpenGL mismatch", "opengl", vulkan, "unknown"},
+		{"explicit software", "software", software, "passed"},
+		{"explicit software mismatch", "software", vulkan, "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &guestprofile.Profile{Options: guestprofile.Options{GPUBackend: "venus", GraphicsBackend: tc.backend}}
+			observation := sampleDevice()
+			observation.WebGL.Renderer = tc.renderer
+			items, _ := evaluateDevice(p, observation)
+			if got := checkState(items, "graphics-backend"); got != tc.want {
+				t.Fatalf("graphics-backend = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDeviceChecksSavedOptionsAndIdentityConsistency(t *testing.T) {
 	p, err := guestprofile.New(guestprofile.Options{WebGL: "disabled", Canvas: "blocked"})
 	if err != nil {

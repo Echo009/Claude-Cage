@@ -114,9 +114,9 @@ def update_json_dict(
 
 
 def synced_cli_theme(current, variant: str):
-    """The theme to store for variant, or None to leave the file alone."""
-    if current is None:
-        return variant
+    """Sync only explicit light/dark families. Leave defaults to Claude Code
+    since the caller's terminal may have a different background.
+    """
     if not isinstance(current, str):
         return None
     match = CLI_THEME_RE.fullmatch(current)
@@ -461,7 +461,7 @@ def update_claude_cli(home: Path, variant: str) -> None:
         keys["theme"] = target
         return True
 
-    update_json_dict(home / ".claude/settings.json", set_top_theme, create_if_missing=True)
+    update_json_dict(home / ".claude/settings.json", set_top_theme, create_if_missing=False)
     update_json_dict(home / ".claude.json", set_top_theme, create_if_missing=False)
     update_json_dict(
         home / ".local/share/workbench/claude-shared/settings.json",
@@ -483,7 +483,7 @@ def update_claude_cli(home: Path, variant: str) -> None:
                 update_json_dict(
                     cfg_dir / "settings.json",
                     set_top_theme,
-                    create_if_missing=True,
+                    create_if_missing=False,
                 )
                 update_json_dict(
                     cfg_dir / ".claude.json",
@@ -510,7 +510,7 @@ def update_claude_cli(home: Path, variant: str) -> None:
                 update_json_dict(
                     code_dir / "settings.json",
                     set_top_theme,
-                    create_if_missing=True,
+                    create_if_missing=False,
                 )
                 update_json_dict(
                     code_dir / ".claude.json",

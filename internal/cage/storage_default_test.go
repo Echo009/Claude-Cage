@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 func writePackagedWindowsApp(t *testing.T, app string) string {
@@ -147,10 +149,10 @@ func TestWindowsExistingAppDataStorageCanStillMigrateOut(t *testing.T) {
 	writeStorageFixture(t, disk, []byte("existing-vm-disk"))
 	id := "0123456789abcdef0123456789abcdef"
 	writeStorageFixture(t, filepath.Join(legacyDir, storageMarker), []byte(id))
-	if err := writeStorageJSON(filepath.Join(profile, locationFile), storageRecord{Directory: legacyDir, ID: id}); err != nil {
+	if err := writeStorageJSON(filepath.Join(profile, storagepath.LocationFile), storagepath.Record{Directory: legacyDir, ID: id}); err != nil {
 		t.Fatal(err)
 	}
-	if err := linkStorage(storageAnchor(profile), legacyState); err != nil {
+	if err := linkStorage(storagepath.Anchor(profile), legacyState); err != nil {
 		t.Fatal(err)
 	}
 

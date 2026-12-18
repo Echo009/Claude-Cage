@@ -408,7 +408,7 @@ func (s *Server) desktopApp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !s.accountDesktopsSupported() {
+	if !s.localVMStorage() {
 		http.Error(w, "此环境暂不支持插件桌面应用", http.StatusNotImplemented)
 		return
 	}

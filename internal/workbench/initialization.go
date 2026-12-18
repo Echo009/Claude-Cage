@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestos"
 )
 
@@ -183,7 +184,7 @@ func (s *Server) finishInitialization(r *http.Request) error {
 // marks nothing as installed, and readiness and network checks still gate
 // completion.
 func (s *Server) observeRunningInstall(w http.ResponseWriter, r *http.Request, action string) bool {
-	if action != "begin" || requestInitiator(r) != jobInitiatorSetup || !installJobRunning(s.jobs.snapshot()) {
+	if action != "begin" || desktopclient.RequestInitiator(r) != desktopclient.JobInitiatorSetup || !installJobRunning(s.jobs.snapshot()) {
 		return false
 	}
 	state, err := s.initializationState()
@@ -196,7 +197,7 @@ func (s *Server) observeRunningInstall(w http.ResponseWriter, r *http.Request, a
 
 func (s *Server) initialization(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		if requestInitiator(r) == jobInitiatorSetup {
+		if desktopclient.RequestInitiator(r) == desktopclient.JobInitiatorSetup {
 			s.touchDesktopOnboarding()
 		}
 		state, err := s.initializationState()
@@ -261,14 +262,14 @@ func (s *Server) initialization(w http.ResponseWriter, r *http.Request) {
 	case "begin":
 		if state.Required {
 			err = s.writeInitialization(r, initializationRecord{Version: 1, Started: state.Started})
-			if err == nil && requestInitiator(r) != jobInitiatorAgent {
+			if err == nil && desktopclient.RequestInitiator(r) != desktopclient.JobInitiatorAgent {
 				s.claimDesktopOnboarding()
 			}
 		}
 	case "install":
 		if state.Required {
 			err = s.writeInitialization(r, initializationRecord{Version: 1, Started: true})
-			if err == nil && requestInitiator(r) != jobInitiatorAgent {
+			if err == nil && desktopclient.RequestInitiator(r) != desktopclient.JobInitiatorAgent {
 				s.claimDesktopOnboarding()
 			}
 		}

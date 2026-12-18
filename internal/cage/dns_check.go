@@ -65,7 +65,7 @@ func CheckSetupDNSTransport(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	defer e.client.CloseIdleConnections()
+	defer func() { e.dnsClient().CloseIdleConnections() }()
 	q := new(dns.Msg).SetQuestion(dns.Fqdn(DefaultDNSCheckTarget), dns.TypeA)
 	_, err = e.ExchangeDNS(ctx, q)
 	return err
@@ -102,7 +102,7 @@ func (e *Egress) CheckDNSEndpoints(ctx context.Context, cfg Config, target strin
 	// Clone the egress transport with DisableKeepAlives so every endpoint probe
 	// exercises a real TLS handshake through the selected proxy and leaves no
 	// idle sockets behind.
-	baseTransport, _ := e.client.Transport.(*http.Transport)
+	baseTransport, _ := e.dnsClient().Transport.(*http.Transport)
 	var transport *http.Transport
 	if baseTransport != nil {
 		transport = baseTransport.Clone()

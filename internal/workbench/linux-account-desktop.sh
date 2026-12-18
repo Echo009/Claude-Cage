@@ -79,8 +79,13 @@ if [[ $scope == delete ]]; then
   sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
   if [[ -d $base ]]; then
     exec 9>&-
-    chmod -R u+rwX -- "$base" 2>/dev/null || :
-    rm -rf -- "$base"
+    if [[ $profile == persistent ]]; then
+      # Firefox and its keyring in home/ still belong to the account.
+      rm -rf -- "$base/data" "$base/home/.config/Claude" "$base/home/.cache/Claude" "$base/home/.local/share/Claude"
+    else
+      chmod -R u+rwX -- "$base" 2>/dev/null || :
+      rm -rf -- "$base"
+    fi
   fi
   exit 0
 fi
@@ -99,40 +104,41 @@ else
   [[ $profile == persistent ]]
 fi
 if systemctl is-active --quiet "$unit.service"; then
+  if [[ $action == browser && ! -S "$runtime/account-browser.sock" ]]; then
+    echo '请先关闭该账号的 Desktop，再启用账号浏览器' >&2
+    exit 1
+  fi
   if [[ $action != start || ! -f "$runtime/browser-only" ]]; then exit 0; fi
   # Switch from the standalone browser to Desktop. Both use the existing
-  # Chromium directory and the same network scope.
+  # Firefox directory and the same network scope.
   sudo systemctl stop "$unit.service"
 fi
 sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
-# The controller creates node namespaces. Older administrator-managed
-# namespaces keep their Desktop-only binding until the account is changed.
+# Reserve a separate loopback range for the workspace user's Firefox
+# processes. Other users, including the shared browser, cannot access it.
+if [[ $profile == persistent ]]; then
+  for tool in /usr/sbin/iptables /usr/sbin/ip6tables; do
+    rule=(-o lo -p tcp --dport 18530:18629 -m owner ! --uid-owner "$(id -u)" -j REJECT)
+    sudo "$tool" -w -C OUTPUT "${rule[@]}" 2>/dev/null || sudo "$tool" -w -I OUTPUT "${rule[@]}"
+  done
+fi
+# Isolate account data and displays while inheriting the environment network.
+[[ $scope == shared ]] || exit 2
 props=("--property=EnvironmentFile=-/etc/workbench/environment")
-if [[ $scope == dedicated || $scope == node-* ]]; then
-  namespace=$unit
-  if [[ $scope == node-* ]]; then route=${scope#node-}; [[ $route =~ ^[0-9a-f]{24}$ ]]; namespace="net-$route"; fi
-  test -e "/run/netns/$namespace" || { echo '专属网络尚未就绪'; exit 1; }
-  props+=("--property=NetworkNamespacePath=/run/netns/$namespace")
-  [[ -s /etc/netns/$namespace/resolv.conf ]] || { echo '专属网络尚未就绪'; exit 1; }
-  bindings="/etc/netns/$namespace/resolv.conf:/etc/resolv.conf"
-  if [[ $scope == node-* ]]; then
-    [[ -s /etc/netns/$namespace/nsswitch.conf ]] || { echo '专属网络尚未就绪'; exit 1; }
-    bindings+=" /etc/netns/$namespace/nsswitch.conf:/etc/nsswitch.conf"
-  fi
-  props+=("--property=BindReadOnlyPaths=$bindings"
-          "--property=InaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/dbus/system_bus_socket -/run/nscd/socket")
-elif [[ $scope != shared ]]; then exit 2; fi
-if [[ "${CAGE_ACCOUNT_TZ:-}" =~ ^[A-Za-z0-9_/+.-]{1,64}$ && "${CAGE_ACCOUNT_TZ}" != *..* ]]; then
-  props+=("--property=Environment=account_tz=${CAGE_ACCOUNT_TZ}")
-fi
-if [[ "${CAGE_ACCOUNT_LANGUAGE:-}" =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$ ]]; then
-  props+=("--property=Environment=account_language=${CAGE_ACCOUNT_LANGUAGE}")
-fi
 program=$(mktemp "$base/session.XXXXXX")
 trap 'rm -f -- "$program"' EXIT
 cat >"$program" <<'SESSION'
 set -euo pipefail
 umask 077
+# Only desktop_follow may signal readiness. Otherwise the session bus can
+# report a ready unit before Firefox accepts the first login request.
+if [[ $1 != --session ]]; then
+  ready_socket=$NOTIFY_SOCKET
+  unset NOTIFY_SOCKET
+  exec /usr/bin/dbus-run-session -- /bin/bash "$0" --session "$ready_socket" "$@"
+fi
+notify=$2
+shift 2
 base=$1
 code=$2
 profile=${3:-legacy}
@@ -249,14 +255,10 @@ Xtigervnc -displayfd 3 3>"$XDG_RUNTIME_DIR/display" -geometry "$geometry" -depth
 for _ in {1..100}; do test -s "$XDG_RUNTIME_DIR/display" && break; sleep .05; done
 export DISPLAY=":$(cat "$XDG_RUNTIME_DIR/display")"
 xauth -f "$XAUTHORITY" add "$DISPLAY" . "$cookie"
-# The environment file's values win over the unit's own Environment=, so the
-# account's region arrives under other names and is applied here.
-if [[ -n "${account_tz:-}" ]]; then export TZ=$account_tz; fi
-browser_lang="${account_language:-}"
-if [[ -z "$browser_lang" && -r /etc/workbench/browser.env ]]; then
+browser_lang=""
+if [[ -r /etc/workbench/browser.env ]]; then
   browser_lang=$(sed -n 's/^BROWSER_LANG=//p' /etc/workbench/browser.env | head -n1)
 fi
-unset account_tz account_language
 desktop_lang=""
 if [[ "$browser_lang" =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$ ]]; then
   desktop_lang="$browser_lang"
@@ -339,16 +341,14 @@ if [[ -x /usr/local/libexec/desktop-files ]]; then
   test -S "$XDG_RUNTIME_DIR/files.sock"
   export GTK_USE_PORTAL=1
 fi
-notify=$NOTIFY_SOCKET
-unset NOTIFY_SOCKET
 cd "$HOME"
 if [[ $profile == persistent ]]; then
   touch "$XDG_RUNTIME_DIR/account-browser"
   if [[ $action == browser ]]; then touch "$XDG_RUNTIME_DIR/browser-only"; fi
-  /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --serve "$action" &
+  /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --serve-tabs "$action" &
   browser_pid=$!
   if [[ $action == start ]]; then
-    # Keep this display and its session bus alive until Chromium has flushed
+    # Keep this display and its session bus alive until Firefox has flushed
     # the profile, including when the user closes Desktop's own window.
     finish_browser() {
       kill -TERM "$browser_pid" 2>/dev/null || :
@@ -359,10 +359,11 @@ if [[ $profile == persistent ]]; then
   printf '%s\n' "$browser_pid" > "$XDG_RUNTIME_DIR/account-browser-pid"
   for _ in {1..100}; do
     kill -0 "$browser_pid"
-    if [[ -S "$XDG_RUNTIME_DIR/account-browser.sock" ]]; then break; fi
+    if [[ -S "$XDG_RUNTIME_DIR/account-browser.sock" && -S "$XDG_RUNTIME_DIR/tabs.sock" ]]; then break; fi
     sleep .05
   done
   test -S "$XDG_RUNTIME_DIR/account-browser.sock"
+  test -S "$XDG_RUNTIME_DIR/tabs.sock"
 fi
 # Desktop emits the active identity from its native account provider after
 # the renderer confirms the login. Keep the filtered stream in the unit's
@@ -398,5 +399,5 @@ desktop_start "$runtime" "$unit.service" sudo systemd-run --quiet --collect --un
   --property=NotifyAccess=all --property="TimeoutStartSec=$start_timeout" --property=TimeoutStopSec=8 \
   --property="ExecStop=/bin/bash /usr/local/lib/desktop-finish.sh $runtime $unit.service" \
   --property=KillMode=control-group --property=PrivateTmp=yes ${props[@]+"${props[@]}"} \
-  /usr/bin/dbus-run-session -- /bin/bash "$program" "$base" "$code" "$profile" "$action"
+  /bin/bash "$program" "$base" "$code" "$profile" "$action"
 ok=1

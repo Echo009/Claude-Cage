@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
 type claudeSwitchInput struct {
@@ -277,6 +279,12 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 			return fail(errors.New("原会话历史位置未就绪，请刷新会话列表后重试"))
 		}
 		query := map[string]any{"cli_id": sw.Source.CLIID, "config": sw.Source.Config, "connection": sw.Connection, "workspace": record.GuestWorkspace, "target_cli_id": sw.TargetID, "switch_id": sw.ID}
+		if record.Worktree != "" {
+			if _, err := s.connectProject(record.Workspace, false); err != nil {
+				return fail(err)
+			}
+			record.bindTerminalWorktree(query)
+		}
 		err = s.runCLIChannel(ctx, "account-switch", query, &result)
 		if err != nil {
 			return fail(err)
@@ -320,7 +328,7 @@ func (s *Server) switchClaudeAccount(ctx context.Context, id string, input claud
 		if err != nil || status.subject() != record.Account.Subject {
 			return fail(errors.New("目标账号身份无法确认，保留待恢复历史"))
 		}
-		_, err = s.createTerminalLocked(terminalRequest{Workspace: record.Workspace, Kind: "claude", sharedID: id, requestContext: ctx})
+		_, err = s.createTerminalLocked(terminalRequest{TerminalRequest: controlapi.TerminalRequest{Workspace: record.Workspace, Kind: "claude"}, sharedID: id, requestContext: ctx})
 		if err != nil {
 			return fail(err)
 		}
@@ -484,9 +492,12 @@ func (s *Server) maybeSwitchClaudeAccount(ctx context.Context, id string, lastUs
 	}
 	// One bounded quota refresh on the failure path. The CLI owns this
 	// query and its tokens; no model prompt is generated for probing.
-	if time.Since(*lastUsageCheck) >= claudeUsageInterval {
+	if !list.Scheduling.ManualUsageOnly && time.Since(*lastUsageCheck) >= claudeUsageInterval {
 		*lastUsageCheck = time.Now()
-		_ = s.refreshClaudeUsage(ctx, claudeAccountInput{Action: "refresh", ID: record.Account.ID})
+		// switchCandidates matched the session's identity. After /login its
+		// archived profile may differ from the terminal's original directory.
+		account := list.find(record.Account.ID)
+		_ = s.checkClaudeUsage(ctx, claudeUsageTarget{account.ID, account.guestID(), record.Account.Subject}, usageHandoff)
 	}
 	// Apply the same scheduling mode to eligible handoff targets.
 	candidates := claudeAccountList{Scheduling: list.Scheduling}

@@ -4,7 +4,7 @@ export default defineConfig({
   plugins: [react()],
   base: "/",
   build: {
-    outDir: "../internal/workbench/web",
+    outDir: "../internal/desktopclient/web",
     emptyOutDir: true,
     rolldownOptions: { input: { desktop: "index.html", mobile: "mobile.html" } },
   },

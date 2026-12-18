@@ -222,6 +222,14 @@ export function mergeTabs(previous, incoming) {
   return changed ? next : previous;
 }
 
+// Older controllers can finish activating a download popup after closing
+// it. Keep the live page and accept the download update without stealing focus.
+export function liveBrowserSnapshot(snapshot, previousActive) {
+  if (!snapshot.active || snapshot.tabs.some(tab => tab.id === snapshot.active)) return snapshot;
+  const previous = snapshot.tabs.find(tab => tab.id === previousActive);
+  return { ...snapshot, active: previous?.id || snapshot.tabs[0]?.id || "", focus: false };
+}
+
 export function mergeBrowserTabs(previous, browserTabs) {
   const map = new Map(browserTabs.map((item) => [item.id, item]));
   const seen = new Set();

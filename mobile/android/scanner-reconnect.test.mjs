@@ -167,6 +167,10 @@ final class WKWebView {
     func removeScriptMessageHandler(forName:String){}
     func evaluateJavaScript(_ script:String){}
 }
+final class WorkspaceNavigation {
+    var resumed:WKWebView?
+    func resume(_ view:WKWebView) { resumed=view }
+}
 final class DispatchQueue {
     static let main=DispatchQueue()
     static func global()->DispatchQueue{main}
@@ -181,7 +185,7 @@ final class Probe {
     let linkQueue=DispatchQueue()
     var devices:[ConnectedDevice]=[]
     var selectedDevice:ConnectedDevice?{devices.first{$0.id==selectedDeviceID}}
-    var navigationDelegates:[String:String]=[:]
+    var navigationDelegates:[String:AnyObject]=[:]
     func publishDevices(){}
     func addDevice(_ c:CMConnection,host:Host){session=c;selectedDeviceID=host.pin;showingWorkspace=true}
     ${part(src,"func leaveWorkspace()", "func openArchivedSessions()")}
@@ -199,6 +203,8 @@ for mode in ["active","both","switch","leave","lateSwitch","lateLeave","inactive
     }
     let a=item("A",mode=="inactive"), b=item("B",mode != "both" && mode != "inactive" && mode != "switchBoth")
     p.devices=mode=="switchBoth" ? [b,a] : [a,b]
+    let delegate=WorkspaceNavigation()
+    p.navigationDelegates["B"]=delegate
     if mode=="home"{p.leaveWorkspace()}
     HostKeychain.savedA=mode != "forgotten"
     p.handleForeground(); p.linkQueue.flush()
@@ -216,9 +222,86 @@ for mode in ["active","both","switch","leave","lateSwitch","lateLeave","inactive
     precondition((CMConnection.restored != nil)==(restore || mode.hasPrefix("late")),mode)
     if let c=CMConnection.restored{precondition(c.closed == !restore,mode)}
     precondition(!p.connecting && b.connection!.closed == !b.connection!.ok,mode)
+    precondition((delegate.resumed === b.webView) == b.connection!.ok,mode)
     precondition(a.connection!.closed == (!a.connection!.ok && mode != "replaced"),mode)
     if restore{precondition(p.session === CMConnection.restored,mode)}
 }`, { swift: true });
+});
+
+test("iOS restores only a failed workspace, once per successful navigation", { skip: process.platform !== "darwin" }, t => {
+  const src = readFileSync(join(here, "../ios/CageMobile/CageMobile.swift"), "utf8");
+  run(t, String.raw`
+import Foundation
+protocol WKNavigationDelegate: AnyObject {}
+final class WKNavigation {}
+struct WKFrameInfo { let isMainFrame: Bool }
+struct WKNavigationAction { let request: URLRequest; let targetFrame: WKFrameInfo? }
+enum WKNavigationActionPolicy { case cancel, allow }
+struct WKNavigationResponse { let isForMainFrame: Bool; let response: URLResponse }
+enum WKNavigationResponsePolicy { case cancel, allow }
+final class WKWebView {
+    var navigationDelegate: WKNavigationDelegate?
+    var url: URL?
+    var isLoading = false
+    var configuration: WKWebView { self }
+    var websiteDataStore: WKWebView { self }
+    var httpCookieStore: WKWebView { self }
+    var reply: (([HTTPCookie]) -> Void)?
+    func getAllCookies(_ f: @escaping ([HTTPCookie]) -> Void) { reply = f }
+    var loaded: [URL] = []
+    func load(_ request: URLRequest) -> WKNavigation? {
+        loaded.append(request.url!)
+        return WKNavigation()
+    }
+    func evaluateJavaScript(_ script: String) {}
+}
+${part(src, "private final class WorkspaceNavigation:", "private struct Workspace:")}
+
+do {
+    let entry = URL(string: "http://127.0.0.1:43210/link-bootstrap#initial")!
+    let view = WKWebView()
+    let root = URL(string: "/", relativeTo: entry)!.absoluteURL
+    view.url = root
+    var issued = 0, failures = 0
+    let nav = WorkspaceNavigation(entry, renew: {
+        issued += 1
+        return URL(string: "/link-bootstrap#new", relativeTo: root)!.absoluteURL
+    }, unavailable: { failures += 1 })
+    view.navigationDelegate = nav
+    func response(_ path: String, _ status: Int, main: Bool = true) -> WKNavigationResponsePolicy {
+        let url = URL(string: path, relativeTo: root)!.absoluteURL
+        let http = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        var result: WKNavigationResponsePolicy?
+        nav.webView(view, decidePolicyFor: WKNavigationResponse(isForMainFrame: main, response: http)) { result = $0 }
+        return result!
+    }
+    precondition(response("/", 200) == .allow)
+    precondition(response("/", 401, main: false) == .allow)
+    precondition(response("/api/status", 401) == .allow)
+    precondition(response("http://127.0.0.1:43211/", 401) == .allow)
+    precondition(issued == 0)
+    nav.suspend()
+    precondition(response("/?page=archived", 401) == .cancel)
+    precondition(issued == 0)
+    nav.resume(view)
+    precondition(view.loaded.count == 1 && view.loaded[0].query == "page=archived" && view.loaded[0].fragment == "new")
+    let replacement = WKNavigation()
+    nav.webView(view, didStartProvisionalNavigation: replacement)
+    nav.webView(view, didFailProvisionalNavigation: WKNavigation(), withError: URLError(.cancelled))
+    nav.webView(view, didFinish: replacement)
+    nav.suspend(); nav.resume(view)
+    let oldCheck = view.reply!
+    nav.suspend()
+    oldCheck([])
+    precondition(issued == 1 && failures == 0)
+    nav.webViewWebContentProcessDidTerminate(view)
+    precondition(issued == 1)
+    nav.resume(view)
+    precondition(issued == 2 && failures == 0)
+    precondition(response("/", 401) == .cancel)
+    precondition(issued == 2 && failures == 1)
+}
+`, { swift: true });
 });
 
 test("Android consumes only frames from the current camera", {

@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 // Copy cold VM disks without expanding their zero-filled regions. Hash the
@@ -24,7 +26,7 @@ func copyStorageExcluding(ctx context.Context, source, target string, excluded [
 	var last time.Time
 	skip := func(path string) bool {
 		for _, managed := range excluded {
-			if StorageContains(managed, path) {
+			if storagepath.Contains(managed, path) {
 				return true
 			}
 		}

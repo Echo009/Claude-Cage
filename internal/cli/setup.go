@@ -1,3 +1,5 @@
+//go:build !cage_cloud
+
 package cli
 
 import (
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	agentvm "github.com/Lee-xeo/Claude-Cage"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/env"
@@ -51,8 +54,8 @@ Options:
                         'all' for everything,
                         'none' for nothing.
                       Available names:
-                        python, node, ruby, rust, golang, docker, chromium,
-                        gh, claude, opencode, codex, vibe, pi, mcp-chrome,
+                        python, node, ruby, rust, golang, docker, firefox,
+                        gh, claude, opencode, codex, vibe, pi,
                         mcp-playwright, code-server, code-claude,
                         code-opencode, code-codex, code-vibe
                       'code-server' is VS Code in the browser, for
@@ -64,37 +67,26 @@ Options:
                       'vibe' are the command-line ones, for 'agent-vm claude'
                       and the others. OpenCode's does not: 'code-opencode'
                       also installs 'opencode'.
-                      Selecting codex or pi also installs node (npm). So does
-                      mcp-chrome when chromium and an agent are selected
-                      (npx). mcp-playwright does not: list node yourself.
-                      The mcp-* names wire an MCP server into each installed
-                      agent's config. Both 'mcp-chrome' (Chrome DevTools) and
-                      'mcp-playwright' drive the preinstalled Chromium, so
-                      both need node and chromium and are skipped, with a
-                      notice, without them. Pi has no MCP support, so they
-                      are not wired into it. 'mcp-playwright' is opt-in and not
-                      part of 'default': a second browser-driving server is
-                      redundant for most users. Omit them to leave the agents'
-                      MCP config untouched, for when MCP servers are
-                      managed per project rather than baked into the image.
+                      Selecting codex or pi also installs node (npm).
+                      The optional Playwright MCP uses Playwright’s Firefox build.
                       Examples:
                         --preinstall=default,rust       # default set plus Rust
                         --preinstall=python,docker,claude
-                        --preinstall=node,chromium,opencode   # no chrome MCP
+                        --preinstall=node,firefox,opencode
                         --preinstall=default,code-claude      # plus the editor
   --help              Show this help
 `
 
 // The software of the base, as agent-vm.setup.sh names it
 // (AGENT_VM_INSTALL_<NAME>).
-var software = []string{"python", "node", "ruby", "rust", "golang", "docker", "chromium", "gh", "claude", "opencode", "codex", "vibe", "pi",
-	"code-server", "code-claude", "code-opencode", "code-codex", "code-vibe", "mcp-chrome", "mcp-playwright"}
+var software = []string{"python", "node", "ruby", "rust", "golang", "docker", "firefox", "gh", "claude", "opencode", "codex", "vibe", "pi",
+	"code-server", "code-claude", "code-opencode", "code-codex", "code-vibe", "mcp-playwright"}
 
 // The default set. Opt-in: Ruby, Rust, Go, Pi (released several times a
 // week), Playwright MCP (a second browser-driving server, whose tools cost
 // context in every agent), and code-server with its extensions (an editor
 // most use on the host).
-var defaultSoftware = []string{"python", "node", "docker", "chromium", "gh", "claude", "opencode", "codex", "vibe", "mcp-chrome"}
+var defaultSoftware = []string{"python", "node", "docker", "firefox", "gh", "claude", "opencode", "codex", "vibe"}
 
 // skipPrereqs is for tests, on hosts without KVM.
 var skipPrereqs = false
@@ -108,15 +100,15 @@ func (in install) set(names ...string) {
 }
 
 // nodeNeededBy says why the choices need Node.js, if they do: Codex and Pi
-// install with npm, Chrome DevTools MCP runs with npx.
+// install with npm.
 func (in install) nodeNeededBy() string {
 	switch {
 	case in["codex"]:
 		return "Codex CLI requires npm"
+	case in["mcp-playwright"]:
+		return "Playwright MCP uses npx"
 	case in["pi"]:
 		return "Pi requires npm"
-	case in["chromium"] && in["mcp-chrome"] && (in["claude"] || in["opencode"] || in["vibe"] || in["code-claude"] || in["code-codex"] || in["code-vibe"]):
-		return "Chrome DevTools MCP uses npx"
 	}
 	return ""
 }
@@ -301,8 +293,7 @@ func (e *app) wizard(in install, disk, memory, cpus int, memorySeen bool) (int, 
 		"For more: https://www.agent-vm.org/\n\n"+
 		"Software\n────────\n"+
 		"  Agents:   Claude Code, OpenCode, Codex CLI, Mistral Vibe\n"+
-		"  Tools:    Python, Node.js, Docker, Chromium, gh,\n"+
-		"            Chrome DevTools MCP\n"+
+		"  Tools:    Python, Node.js, Docker, Firefox, gh\n"+
 		"  Skip:     Pi, Ruby, Rust, Go, Playwright MCP, code-server\n\n")
 	if !yn("Use this default", true) {
 		fmt.Fprint(w, "\nAI coding agents\n────────────────\n")
@@ -316,13 +307,9 @@ func (e *app) wizard(in install, disk, memory, cpus int, memorySeen bool) (int, 
 		e.askCodeExtensions(in)
 		fmt.Fprint(w, "\nSystem tools\n────────────\n")
 		in["docker"] = yn("Docker", true)
-		in["chromium"] = yn("Chromium (headless browser)", true)
+		in["firefox"] = yn("Firefox (headless browser)", true)
 		in["gh"] = yn("GitHub CLI (gh)", true)
-		in["mcp-chrome"], in["mcp-playwright"] = false, false
-		if in["chromium"] {
-			in["mcp-chrome"] = yn("Chrome DevTools MCP (wired into each agent's config)", true)
-			in["mcp-playwright"] = yn("Playwright MCP (also drives that Chromium)", false)
-		}
+		in["mcp-playwright"] = in["firefox"] && yn("Playwright MCP (Firefox)", false)
 		reason := in.nodeNeededBy()
 		fmt.Fprint(w, "\nLanguages\n─────────\n")
 		in["python"] = yn("Python 3", true)

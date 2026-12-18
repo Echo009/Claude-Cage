@@ -16,13 +16,18 @@ sudo install -d -m 0755 /usr/local/share
 cage_novnc_root=/usr/share/novnc
 sudo install -d -m 0755 /etc/workbench /usr/local/lib
 # New website passwords belong to the host vault. Keep existing browser data.
-cage_browser_policy_dir=/etc/chromium/policies/managed
-sudo install -d -m 0755 "$cage_browser_policy_dir"
-printf '%s\n' '{"PasswordManagerEnabled":false}' | sudo tee "$cage_browser_policy_dir/password-manager.json" >/dev/null
-sudo chmod 0644 "$cage_browser_policy_dir/password-manager.json"
-# The launch flags are intentional; the unsupported-flag bar only misleads.
-printf '%s\n' '{"CommandLineFlagSecurityWarningsEnabled":false}' | sudo tee "$cage_browser_policy_dir/command-line-warnings.json" >/dev/null
-sudo chmod 0644 "$cage_browser_policy_dir/command-line-warnings.json"
+# Firefox binds its BiDi listener to loopback. Deny other local users access
+# before the browser starts, including on a cold boot of a persistent disk.
+sudo tee /usr/local/libexec/browser-ports >/dev/null <<'PORTS'
+#!/bin/bash
+set -eu
+uid=$(id -u cage-browser)
+for tool in /usr/sbin/iptables /usr/sbin/ip6tables; do
+  rule=(-o lo -p tcp --dport 18510:18529 -m owner ! --uid-owner "$uid" -j REJECT)
+  "$tool" -w -C OUTPUT "${rule[@]}" 2>/dev/null || "$tool" -w -I OUTPUT "${rule[@]}"
+done
+PORTS
+sudo chmod 0755 /usr/local/libexec/browser-ports
 # Resolve Tailscale application links in the workbench browser's user session.
 if ! command -v xdg-mime >/dev/null; then
   cage_apt_get update
@@ -145,9 +150,10 @@ User=cage-browser
 Environment=DISPLAY=:77
 EnvironmentFile=/etc/workbench/environment
 EnvironmentFile=-/etc/workbench/browser.env
+ExecStartPre=+/usr/local/libexec/browser-ports
 ExecStart=/usr/local/libexec/service-log /usr/local/libexec/input-session /usr/bin/node /usr/local/lib/browser-agent.mjs
 LogNamespace=services
-# Let the controller close Chromium and flush its tabs and profile before
+# Let the controller close Firefox and flush its tabs and profile before
 # systemd terminates any remaining child processes.
 KillMode=mixed
 Restart=on-failure

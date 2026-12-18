@@ -49,7 +49,7 @@ func TestAccountUsageWaitAllowsOtherOperations(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			observed := usageWaitContext{ctx, make(chan struct{}, 1)}
-			req := httptest.NewRequest(http.MethodPost, s.origin+"/api/claude-accounts", strings.NewReader(`{"action":"`+action+`","id":"`+id+`","proxy_node_id":""}`)).WithContext(observed)
+			req := httptest.NewRequest(http.MethodPost, s.origin+"/api/claude-accounts", strings.NewReader(`{"action":"`+action+`","id":"`+id+`","proxy_node_id":"","label":"新名称"}`)).WithContext(observed)
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 			finished := make(chan struct{})
@@ -99,7 +99,7 @@ func TestAccountUsageWaitAllowsOtherOperations(t *testing.T) {
 				if a == nil || a.ProxyNodeID != strings.Repeat("c", 24) {
 					t.Fatal("cancelled request changed account")
 				}
-			} else if action == "delete" && a != nil || action == "update" && (a == nil || a.ProxyNodeID != "") {
+			} else if action == "delete" && a != nil || action == "update" && (a == nil || a.ProxyNodeID != strings.Repeat("c", 24) || a.Label != "新名称") {
 				t.Fatal("account change not saved")
 			}
 		})

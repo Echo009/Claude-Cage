@@ -1,7 +1,6 @@
 package cage
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,17 +8,18 @@ import (
 	"testing"
 )
 
-func TestBrowserLanguagePackageMigration(t *testing.T) {
+func TestFirefoxPackageMigration(t *testing.T) {
 	skipGuestScriptOnWindows(t)
-	start := strings.Index(guestStart, "if ! dpkg-query")
+	start := strings.Index(guestStart, "if [[ ! -x /usr/bin/firefox-esr")
 	if start < 0 {
-		t.Fatal("existing guests have no language package migration")
+		t.Fatal("existing guests have no Firefox package migration")
 	}
 	end := strings.Index(guestStart[start:], "\nfi\n")
 	if end < 0 {
 		t.Fatal("unterminated migration")
 	}
 	script := "set -euo pipefail\n" + guestTools + "\n" + guestStart[start:start+end+4] + "\nprintf continued\n"
+	script = strings.ReplaceAll(script, "/usr/bin/firefox-esr", `"$FIXTURE/installed"`)
 	script = strings.ReplaceAll(script, "/var/lib/apt/lists", `"$FIXTURE/lists"`)
 	for _, mode := range []string{"installed", "missing", "update-failure", "install-failure"} {
 		t.Run(mode, func(t *testing.T) {
@@ -37,9 +37,13 @@ func TestBrowserLanguagePackageMigration(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if mode == "installed" {
+				if err := os.WriteFile(filepath.Join(dir, "installed"), []byte("ok"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			commands := map[string]string{
-				"dpkg-query": "#!/bin/sh\nif [ \"$MODE\" = installed ] || [ -f \"$FIXTURE/installed\" ]; then printf 'install ok installed'; else exit 1; fi\n",
-				"sudo":       "#!/bin/sh\nexec \"$@\"\n",
+				"sudo": "#!/bin/sh\nexec \"$@\"\n",
 				"apt-get": `#!/bin/sh
 set -eu
 [ "$DEBIAN_FRONTEND" = noninteractive ]
@@ -64,8 +68,8 @@ case "$1" in
   [ "$MODE" != update-failure ];;
  install)
   [ "$MODE" != install-failure ] || exit 100
-  [ "$*" = 'install -y --no-install-recommends --no-remove chromium-l10n' ]
-  touch "$FIXTURE/installed";;
+  [ "$*" = 'install -y --no-install-recommends --no-remove firefox-esr' ]
+  touch "$FIXTURE/installed"; chmod +x "$FIXTURE/installed";;
  *) exit 91;;
 esac
 `,
@@ -87,7 +91,7 @@ esac
 			}
 			requests, _ := os.ReadFile(filepath.Join(dir, "requests"))
 			if mode == "installed" && len(requests) != 0 {
-				t.Fatal("installed language package triggered network access")
+				t.Fatal("installed Firefox package triggered network access")
 			}
 			if mode == "update-failure" && strings.Contains(string(requests), "install") {
 				t.Fatal("installation continued after failed package index update")
@@ -98,55 +102,9 @@ esac
 				}
 				again, _ := os.ReadFile(filepath.Join(dir, "requests"))
 				if string(again) != string(requests) {
-					t.Fatal("second startup reinstalled language package")
+					t.Fatal("second startup reinstalled Firefox package")
 				}
 			}
 		})
-	}
-}
-
-func TestBrowserLanguagePreferencesReplaceStaleSelection(t *testing.T) {
-	skipGuestScriptOnWindows(t)
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("guest Python interpreter unavailable")
-	}
-	start := strings.Index(guestStart, "import json, os\nfrom pathlib import Path\np = Path.home()")
-	if start < 0 {
-		t.Fatal("browser preference writer not found")
-	}
-	end := strings.Index(guestStart[start:], "\nPYCODE")
-	script := strings.Replace(guestStart[start:start+end], "Path.home()", `Path(os.environ["FIXTURE"])`, 1)
-	dir := t.TempDir()
-	profile := filepath.Join(dir, "profile", "Default")
-	if err := os.MkdirAll(profile, 0700); err != nil {
-		t.Fatal(err)
-	}
-	prefs := filepath.Join(profile, "Preferences")
-	if err := os.WriteFile(prefs, []byte(`{"intl":{"accept_languages":"en-US","selected_languages":"en-US"},"unrelated":{"keep":true}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	// claude.ai refused sign-in from a browser that offered a regional tag
-	// without its base language (Issue #1559).
-	for _, languages := range []string{"zh-TW,zh", "fr-FR,fr", "en-US,en", "ja"} {
-		language, _, _ := strings.Cut(languages, ",")
-		cmd := exec.Command("python3", "-c", script)
-		cmd.Env = append(os.Environ(), "FIXTURE="+dir, "BROWSER_LANG="+language)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%v %s", err, out)
-		}
-		data, err := os.ReadFile(prefs)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var settings struct {
-			Intl      map[string]string `json:"intl"`
-			Unrelated map[string]bool   `json:"unrelated"`
-		}
-		if err := json.Unmarshal(data, &settings); err != nil {
-			t.Fatal(err)
-		}
-		if settings.Intl["accept_languages"] != languages || settings.Intl["selected_languages"] != languages || !settings.Unrelated["keep"] {
-			t.Fatalf("preference update lost language or unrelated settings: %s", data)
-		}
 	}
 }

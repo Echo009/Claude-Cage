@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/transfermeta"
 )
 
@@ -44,7 +45,7 @@ func TestClipboardMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	var archive bytes.Buffer
-	if err := writeClipboardArchive(&archive, []string{root}); err != nil {
+	if err := desktopclient.WriteClipboardArchive(&archive, []string{root}); err != nil {
 		t.Fatal(err)
 	}
 	r := tar.NewReader(&archive)
@@ -77,11 +78,11 @@ func TestClipboardMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	archive.Reset()
-	if err := writeClipboardArchive(&archive, []string{root}); err == nil {
+	if err := desktopclient.WriteClipboardArchive(&archive, []string{root}); err == nil {
 		t.Fatal("native clipboard passed unsupported document")
 	}
 	archive.Reset()
-	if err := writeClipboardArchive(&archive, []string{root}, transfermeta.Options{AllowUnclean: true}); err != nil {
+	if err := desktopclient.WriteClipboardArchive(&archive, []string{root}, transfermeta.Options{AllowUnclean: true}); err != nil {
 		t.Fatal(err)
 	}
 	r = tar.NewReader(&archive)

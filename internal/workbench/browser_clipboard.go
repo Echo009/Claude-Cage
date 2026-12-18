@@ -1,6 +1,10 @@
 package workbench
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+)
 
 // The Linux guest shares the system clipboard, so a web copy never needs to be
 // fetched through this route. It still validates the request it declines.
@@ -14,7 +18,7 @@ func (s *Server) browserClipboard(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input) {
 		return
 	}
-	if !browserFileID.MatchString(input.ID) || !validInputToken(input.Tab) || !validInputToken(input.Context) || !validInputToken(input.Document) {
+	if !desktopclient.BrowserFileID.MatchString(input.ID) || !validInputToken(input.Tab) || !validInputToken(input.Context) || !validInputToken(input.Document) {
 		http.Error(w, "复制内容或网页上下文无效", http.StatusBadRequest)
 		return
 	}

@@ -1,16 +1,12 @@
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-const filename = fileURLToPath(import.meta.url);
-const root = path.resolve(path.dirname(filename), "../..");
 const token = "local-popup-regression-fixture"; // Public fixture value, not a user credential.
 const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -28,28 +24,53 @@ async function until(callback) {
 async function inner() {
   // This process and the unchanged production agent share a new network
   // namespace: only synthetic loopback pages are reachable, never a user tab.
-  const close = new Set();
+  const close = new Map();
   const fixture = http.createServer((request, response) => {
     const url = new URL(request.url, "http://localhost");
     if (url.pathname.startsWith("/signal/")) {
       response.setHeader("Content-Type", "application/json");
-      response.end(JSON.stringify(close.has(url.pathname.slice(8))));
+      // Avoid timer polling in hidden Firefox windows.
+      close.set(url.pathname.slice(8), () => response.end("true"));
       return;
     }
     response.setHeader("Content-Type", "text/html");
+    if (url.pathname === "/viewport") {
+      response.end(`<!doctype html><script>
+        document.title = JSON.stringify({ phase: location.search.slice(1), display: screen.height, content: innerHeight });
+      </script>`);
+      return;
+    }
     const id = url.pathname.split("/").at(-1);
     const script = url.pathname.startsWith("/opener/")
       ? `window.open('/popup/${id}', '', 'popup,width=500,height=400');`
       : url.pathname.startsWith("/popup/")
-        ? `setInterval(async()=>{if(await(await fetch('/signal/${id}')).json())window.close()},50);`
+        ? `fetch('/signal/${id}').then(() => window.close());`
         : "";
     response.end(`<!doctype html><title>${url.pathname}</title><h1>${url.pathname}</h1><script>${script}</script>`);
   });
   await new Promise(resolve => fixture.listen(0, "127.0.0.1", resolve));
   const origin = `http://127.0.0.1:${fixture.address().port}`;
-  await writeFile("/etc/workbench/browser-control.json", JSON.stringify({ token }));
-  await writeFile("/home/cage-browser/homepage.json", JSON.stringify({ url: origin + "/older" }));
-  const agent = spawn(process.execPath, ["/project/internal/cage/browser-agent.mjs"], { stdio: ["ignore", "pipe", "pipe"] });
+  await writeFile("/etc/workbench/browser-control.json", JSON.stringify({ token }), { flag: "wx" });
+  await writeFile("/home/cage-browser/homepage.json", JSON.stringify({ url: origin + "/older" }), { flag: "wx" });
+  // The fixture has no user gesture. Allow its scripted popups only in
+  // this disposable profile. The production preferences remain unchanged.
+  const profile = "/home/cage-browser/.mozilla/firefox/default";
+  await mkdir(profile, { recursive: true });
+  // Keep the native bars expanded even in fullscreen so auto-hide cannot
+  // mask a missing workbench stylesheet (as when hovering at the top edge).
+  await writeFile(profile + "/prefs.js", [
+    'user_pref("dom.disable_open_during_load", false);',
+    'user_pref("browser.fullscreen.autohide", false);',
+    "",
+  ].join("\n"), { flag: "wx" });
+  const { DatabaseSync } = await import("node:sqlite");
+  const legacy = "/home/cage-browser/profile/Default";
+  await mkdir(legacy, { recursive: true });
+  const db = new DatabaseSync(legacy + "/History");
+  db.exec("CREATE TABLE urls(url TEXT,title TEXT,visit_count INTEGER,last_visit_time INTEGER,hidden INTEGER)");
+  db.exec("INSERT INTO urls VALUES ('https://example.org/legacy','Legacy visit',2,13344473600000000,0)");
+  db.close();
+  const agent = spawn(process.execPath, [new URL("./browser-agent.mjs", import.meta.url).pathname], { stdio: ["ignore", "pipe", "pipe"] });
   let log = "";
   for (const stream of [agent.stdout, agent.stderr]) stream.on("data", chunk => { log = (log + chunk).slice(-12000); });
   const call = async (route, input, method = "POST") => {
@@ -65,8 +86,26 @@ async function inner() {
   try {
     const initial = await until(state);
     const first = initial.tabs[0].id;
+    const history = await call("history", { mode: "list", query: "Legacy visit" });
+    assert.equal(history.items[0]?.url, "https://example.org/legacy");
     const info = await call("info");
+    assert.match(info.product, /^Firefox\//);
     console.log(`Linux actual browser-agent: ${info.product}; Node ${process.version}; ${os.release()}`);
+    async function checkViewport(phase) {
+      const url = origin + "/viewport?" + phase;
+      await call("navigate", { id: first, url });
+      const { display, content } = await until(async () => {
+        const current = await state();
+        const tab = current.tabs.find(t => t.id === first);
+        if (current.active !== first || tab?.url !== url || !tab.title.startsWith("{")) return false;
+        const measurement = JSON.parse(tab.title);
+        return measurement.phase === phase && measurement;
+      });
+      assert.ok(display > 0);
+      assert.equal(content, display, phase + ": Firefox toolbars must not occupy space below the workbench toolbar");
+      console.log(`PASS Firefox ${phase}: page fills all ${display} pixels of the guest display`);
+    }
+    await checkViewport("startup");
     for (const mode of ["opener", "missing", "background"]) {
       const opener = await call("new", { url: origin + "/page/" + mode });
       const unrelated = await call("new", { url: origin + "/unrelated/" + mode });
@@ -81,7 +120,7 @@ async function inner() {
         assert.equal((await state()).active, popup.id);
       }
       if (mode === "background") await call("activate", { id: unrelated.id });
-      close.add(mode); // The real popup executes window.close(), not /close.
+      (await until(() => close.get(mode)))(); // The real popup executes window.close(), not /close.
       const after = await until(async () => {
         const current = await state();
         return !current.tabs.some(tab => tab.id === popup.id) && current;
@@ -89,6 +128,8 @@ async function inner() {
       assert.equal(after.active, mode === "opener" ? opener.id : mode === "missing" ? first : unrelated.id);
       console.log(`PASS Linux ${mode}: real window.open/window.close, controller active target verified`);
     }
+    await call("activate", { id: first });
+    await checkViewport("reactivated");
   } catch (error) {
     console.error(log);
     throw error;
@@ -104,57 +145,16 @@ async function inner() {
   }
 }
 
-if (process.argv.includes("--linux-inner")) {
-  await inner();
-} else {
-  const enabled = process.platform === "linux" && process.env.CAGE_BROWSER_TEST_CHROMIUM;
-  test("Linux production controller handles real popup closure and both fallbacks", { skip: !enabled, timeout: 120000 }, async t => {
-    assert.ok(process.env.DISPLAY, "Run this headed test under xvfb-run");
-    execFileSync("bwrap", ["--version"]);
-    const scratch = await mkdtemp(path.join(os.tmpdir(), "cage-popup-"));
-    let child;
-    t.after(async () => {
-      if (child && child.exitCode === null && child.signalCode === null) {
-        const exited = once(child, "exit");
-        child.kill("SIGKILL");
-        await exited;
-      }
-      await rm(scratch, { recursive: true, force: true });
-    });
-    for (const name of ["home", "config"]) await mkdir(path.join(scratch, name));
-    // The controller always starts /usr/bin/chromium and loads its extension
-    // from /usr/local/lib/cage-split, as in the Debian guest image. Replace
-    // /usr/bin with links to the host binaries so only chromium is swapped.
-    const browser = path.resolve(process.env.CAGE_BROWSER_TEST_CHROMIUM);
-    assert.notEqual(browser, "/usr/bin/chromium", "Point CAGE_BROWSER_TEST_CHROMIUM at the browser binary itself, such as /usr/lib/chromium/chromium");
-    const wrapper = path.join(scratch, "chromium");
-    await writeFile(wrapper, `#!/bin/sh\nexec ${JSON.stringify(browser)} --disable-popup-blocking "$@"\n`, { mode: 0o700 });
-    const hostBinaries = (await readdir("/usr/bin")).filter(name => name !== "chromium")
-      .flatMap(name => ["--symlink", "/run/host-bin/" + name, "/usr/bin/" + name]);
-    const browserMount = browser.startsWith("/usr/") ? [] : ["--ro-bind", path.dirname(browser), path.dirname(browser)];
-    const args = ["--die-with-parent", "--unshare-user", "--unshare-pid", "--unshare-net",
-      "--ro-bind", "/usr", "/usr", "--ro-bind", "/lib", "/lib",
-      ...(existsSync("/lib64") ? ["--ro-bind", "/lib64", "/lib64"] : []),
-      "--symlink", "usr/bin", "/bin", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
-      "--dir", "/run", "--ro-bind", "/usr/bin", "/run/host-bin", "--tmpfs", "/usr/bin", ...hostBinaries,
-      "--ro-bind", wrapper, "/usr/bin/chromium", ...browserMount,
-      "--dir", "/etc", "--ro-bind", "/etc/fonts", "/etc/fonts", "--ro-bind", "/etc/passwd", "/etc/passwd",
-      "--ro-bind", "/etc/group", "/etc/group", "--bind", path.join(scratch, "config"), "/etc/workbench",
-      "--bind", path.join(scratch, "home"), "/home/cage-browser", "--ro-bind", root, "/project",
-      "--ro-bind", process.execPath, "/runtime/node",
-      "--tmpfs", "/usr/local/lib", "--dir", "/usr/local/lib/cage-split",
-      "--ro-bind", path.join(root, "internal/cage/split-extension"), "/usr/local/lib/cage-split",
-      "--ro-bind", "/tmp/.X11-unix", "/tmp/.X11-unix",
-      "--setenv", "HOME", "/home/cage-browser", "--setenv", "TMPDIR", "/tmp",
-      "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "DISPLAY", process.env.DISPLAY];
-    if (process.env.XAUTHORITY) args.push("--ro-bind", process.env.XAUTHORITY, "/tmp/popup-Xauthority", "--setenv", "XAUTHORITY", "/tmp/popup-Xauthority");
-    args.push("--", "/runtime/node", "/project/internal/cage/browser-popup.integration.mjs", "--linux-inner");
-    child = spawn("bwrap", args, { stdio: ["ignore", "pipe", "pipe"] });
-    let output = "";
-    for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { output += chunk; });
-    const [code, signal] = await once(child, "exit");
-    console.log(output);
-    assert.equal(signal, null);
-    assert.equal(code, 0);
-  });
-}
+test("Linux Firefox keeps a single toolbar and restores the right tab after popups", {
+  skip: process.env.CAGE_POPUP_FIXTURE !== "1", timeout: 120000,
+}, async () => {
+  assert.equal(process.platform, "linux");
+  assert.ok(process.env.DISPLAY, "Run this headed test under xvfb-run");
+  assert.deepEqual(Object.keys(os.networkInterfaces()), ["lo"], "requires a loopback-only network namespace");
+  const wm = spawn("openbox", ["--sm-disable"], { stdio: "ignore" });
+  try {
+    await inner();
+  } finally {
+    wm.kill();
+  }
+});

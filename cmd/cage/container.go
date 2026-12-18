@@ -157,3 +157,20 @@ func containerOperation(configPath string, args []string, cfg cage.Config, keepP
 	}
 	return true, nil
 }
+
+// The first deployment builds its image and provisions credentials before
+// container.json exists. A workload or listener must never fall back to VM
+// mode if the profile was removed, damaged or belongs to the full application.
+func checkCloudCommand(profile, command string) error {
+	switch command {
+	case "init", "container-configure", "container-install-script", "container-tap", "interface-language", "diagnostic-event", "diagnostics", "log-relay":
+		return nil
+	case "update", "app-update", "install-cli", "prepare-update", "desktop", "serve-desktop", "hostagent", "--debug":
+		return cage.ErrContainerOnly
+	}
+	_, err := containerenv.Load(profile)
+	if os.IsNotExist(err) {
+		return cage.ErrContainerOnly
+	}
+	return err
+}

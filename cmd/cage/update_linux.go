@@ -13,10 +13,12 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/appupdate"
-	"github.com/Lee-xeo/Claude-Cage/internal/appupdate/catalog"
 	"golang.org/x/mod/semver"
 	"golang.org/x/sys/unix"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/appupdate"
+	"github.com/Lee-xeo/Claude-Cage/internal/appupdate/catalog"
+	"github.com/Lee-xeo/Claude-Cage/internal/appupdate/managed"
 )
 
 const linuxPackageCLI = "/usr/lib/claude-cage/cage"
@@ -30,7 +32,7 @@ func installHostUpdate(ctx context.Context, config string, release appupdate.Sta
 	if err := checkLinuxInstallation(ctx, executable); err != nil {
 		return err
 	}
-	pkg, err := appupdate.FetchLinuxPackage(ctx, config, release, hostUpdateProgress(stderr))
+	pkg, err := managed.Updater().FetchLinuxPackage(ctx, config, release, hostUpdateProgress(stderr))
 	if err != nil {
 		return err
 	}

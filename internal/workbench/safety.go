@@ -19,14 +19,16 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+	"go.yaml.in/yaml/v3"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
-	"go.yaml.in/yaml/v3"
 )
 
 //go:embed safety_probe.py
@@ -329,7 +331,7 @@ func (s *Server) revokeNetworkNow(reason string, pause bool) error {
 }
 
 // manual marks the user's own pause request, the only caller that may treat a
-// stopped environment without a gate record as already paused.
+// stopped environment without a live controller as already paused.
 func (s *Server) revokeNetwork(reason string, pause, manual bool) error {
 	var intentErr error
 	var generation uint64
@@ -352,42 +354,57 @@ func (s *Server) revokeNetwork(reason string, pause, manual bool) error {
 	s.safetyOp.Lock()
 	defer s.safetyOp.Unlock()
 	client, err := s.gateClient()
-	if err != nil {
-		if manual && pause && intentErr == nil && errors.Is(err, os.ErrNotExist) && s.pausedWithoutEnvironment(generation) {
-			return nil
-		}
-		return errors.Join(intentErr, err)
-	}
-	state, err := client.Close(context.Background(), reason)
 	if err == nil {
-		s.publishGate(state)
+		var state cage.GateStatus
+		state, err = client.Close(context.Background(), reason)
+		if err == nil {
+			s.publishGate(state)
+			return intentErr
+		}
+	}
+	missing := errors.Is(err, os.ErrNotExist) || errors.Is(err, cage.ErrGateNotListening)
+	if manual && pause && intentErr == nil && missing && s.pausedWithoutEnvironment(generation, client) {
+		return nil
 	}
 	return errors.Join(intentErr, err)
 }
 
 // pausedWithoutEnvironment reports whether a saved pause has no gate to close.
 // It requires the pause to be the current intent, no lifecycle operation that
-// could start the environment, an authoritative stopped state and a still
-// absent gate record. A failed status probe is not a stopped environment:
-// vmRunning collapses such failures to false. The caller holds safetyOp.
-func (s *Server) pausedWithoutEnvironment(generation uint64) bool {
+// could start the environment, an authoritative stopped state and no new
+// controller. The caller holds safetyOp.
+func (s *Server) pausedWithoutEnvironment(generation uint64, previous *cage.GateClient) bool {
 	// Jobs take op before safetyOp, so never wait for it here.
 	if !s.op.TryLock() {
 		return false
 	}
 	defer s.op.Unlock()
-	s.mu.Lock()
-	current := !s.closing && s.networkPaused && s.networkIntentError == "" && s.safety.pauseVersion == generation
-	s.mu.Unlock()
 	// An admitted job may not hold op yet.
-	if !current || s.busy() {
+	if s.busy() {
 		return false
 	}
 	if running, err := controllerVMState(s.profile); err != nil || running {
 		return false
 	}
-	_, err := s.gateClient()
-	return errors.Is(err, os.ErrNotExist)
+	client, err := s.gateClient()
+	if err == nil {
+		// A replacement must receive its own close, even during startup.
+		if previous == nil || *client != *previous {
+			return false
+		}
+		if _, err = client.Status(context.Background()); !errors.Is(err, cage.ErrGateNotListening) {
+			return false
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing || !s.networkPaused || s.networkIntentError != "" || s.safety.pauseVersion != generation {
+		return false
+	}
+	s.safety.Gate = nil
+	return true
 }
 
 func (s *Server) safetyExport(w http.ResponseWriter, r *http.Request) {
@@ -883,7 +900,7 @@ func (s *Server) inspectVMLayout() (bool, bool) {
 		}
 		return inspection.FilesystemConfined, inspection.NetworkConfined
 	}
-	workspace, err := validateWorkspace(s.environmentDir(), s.profile)
+	workspace, err := desktopclient.ValidateWorkspace(s.environmentDir(), s.profile)
 	if err != nil {
 		return false, false
 	}
@@ -934,7 +951,7 @@ func (s *Server) locationForIP(ctx context.Context, cfg cage.Config, ip string) 
 	if !ok && s.location != nil && s.location.IP == ip {
 		loc, ok = *s.location, true
 	}
-	options := s.preferences.locationOptions()
+	options := locationOptions(s.preferences)
 	s.mu.Unlock()
 	if ok && time.Since(loc.CheckedAt) < time.Hour && loc.CountryCode != "" {
 		return loc, nil
@@ -1116,7 +1133,7 @@ func (s *Server) runSafetyCheck() (returned error) {
 	if cfg.ExitPolicy.NeedsBinding() {
 		s.setMessage("正在首次绑定此出口节点的 IP 或地区…")
 		s.mu.Lock()
-		options := s.preferences.locationOptions()
+		options := locationOptions(s.preferences)
 		s.mu.Unlock()
 		loc, err := probeLocation(ctx, cfg, options)
 		if err != nil {

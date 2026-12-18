@@ -8,9 +8,9 @@ import {
 } from "./browser-omnibox.mjs";
 import { useTranslation } from "./interface-language.mjs";
 
-export function BrowserAddressBar({ tab, tabs, ready, onNavigate, onSelect }) {
+export function BrowserAddressBar({ tab, tabs, ready, onNavigate, onSelect, accountView }) {
   const tr = useTranslation();
-  const url = tab.url === "about:blank" ? "" : tab.url || "";
+  const url = tab.url === "about:blank" || tab.url === "about:newtab" ? "" : tab.url || "";
   const [address, setAddress] = useState(url);
   const [typed, setTyped] = useState("");
   const [focused, setFocused] = useState(false);
@@ -45,7 +45,7 @@ export function BrowserAddressBar({ tab, tabs, ready, onNavigate, onSelect }) {
   }, []);
 
   const loadHistory = useCallback(async (queryText) => {
-    if (!ready) return;
+    if (!ready || accountView) return;
     const seq = ++historySeq.current;
     try {
       const data = await api("/browser/history", {
@@ -59,7 +59,7 @@ export function BrowserAddressBar({ tab, tabs, ready, onNavigate, onSelect }) {
     } catch {
       /* Older guests without history endpoint degrade gracefully. */
     }
-  }, [ready]);
+  }, [ready, accountView]);
 
   useEffect(() => {
     if (!focused || !ready) return;

@@ -336,9 +336,18 @@ func observeCommandGroup(shell *os.Process) func() bool {
 			Times                                                            [4]int64
 			PageFaults, TotalProcesses, ActiveProcesses, TerminatedProcesses uint32
 		}
-		err := windows.QueryInformationJobObject(job, windows.JobObjectBasicAccountingInformation,
-			uintptr(unsafe.Pointer(&accounting)), uint32(unsafe.Sizeof(accounting)), nil)
-		return err == nil && accounting.ActiveProcesses > 0
+		active := func() bool {
+			err := windows.QueryInformationJobObject(job, windows.JobObjectBasicAccountingInformation,
+				uintptr(unsafe.Pointer(&accounting)), uint32(unsafe.Sizeof(accounting)), nil)
+			return err == nil && accounting.ActiveProcesses > 0
+		}
+		if !active() {
+			return false
+		}
+		// The console host can briefly outlive a finished shell. Recheck the
+		// same job once without inspecting or terminating any of its members.
+		time.Sleep(25 * time.Millisecond)
+		return active()
 	}
 }
 

@@ -21,7 +21,7 @@ if [ "${1:-}" = --stdin ]; then set -- "$(cat)"; fi
 
 # sudo records its arguments in the system journal. Send the URL on stdin.
 browser_request() {
-  # Chromium already runs as cage-browser, whose sudo rules intentionally do
+  # Firefox already runs as cage-browser, whose sudo rules intentionally do
   # not allow running arbitrary commands (even as itself).
   if [ "$(id -un)" = cage-browser ]; then
     /usr/bin/node "$@"
@@ -86,6 +86,11 @@ if [ -z "$route$account$login" ]; then
   esac
 fi
 case "${1:-}" in
+  --account-browser)
+    [ -n "$account" ] && [ -z "$login$route" ] && [ "$#" = 1 ] || exit 2
+    send_browser_request /account-browser "" "" "" "$account"
+    exit $?
+    ;;
   --desktop-update)
     [ -z "$route$account$login" ] && [ "$#" = 1 ] || exit 2
     send_browser_request /desktop-update "" "" "" ""
@@ -123,14 +128,10 @@ case "${1:-}" in
       fi
     fi
     if [ -z "$route$account$login" ] && [ -s "${XDG_RUNTIME_DIR:-/nonexistent}/account-scope" ]; then
-      read -r owner mode _ < "$XDG_RUNTIME_DIR/account-scope"
+      read -r owner _ < "$XDG_RUNTIME_DIR/account-scope"
       case "$owner" in ''|*[!a-f0-9]*) exit 2 ;; esac
       [ "${#owner}" = 24 ] || exit 2
       account=$owner
-      if [ "$mode" = node ]; then
-        printf '%s' "$1" | "/usr/local/lib/account-routes/$owner/open" --account-id "$owner" --stdin
-        exit $?
-      fi
     fi
     if [ -n "$login" ]; then
       set -- /login-open "$1" "$login"

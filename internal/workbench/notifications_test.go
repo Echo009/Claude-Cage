@@ -12,17 +12,19 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestNotificationPreferencesStayOnDesktopProfile(t *testing.T) {
 	s := testServer(t)
-	s.remote = newRemoteGateway(s.profile)
-	s.remote.setRemote(true)
-	t.Cleanup(s.remote.close)
+	s.remote = desktopclient.NewGateway(s.profile)
+	s.remote.SetRemote(true)
+	t.Cleanup(s.remote.Close)
 	desktop := t.TempDir()
 	s.appUpdateConfigPath = filepath.Join(desktop, "config.json")
 	endpoint := "/api/client/notifications"
-	path := filepath.Join(desktop, notificationPreferenceFile)
+	path := filepath.Join(desktop, desktopclient.NotificationPreferenceFile)
 
 	if got := request(s, "GET", endpoint, "", "", false).Code; got != 401 {
 		t.Fatalf("unauthenticated: %d", got)
@@ -38,7 +40,7 @@ func TestNotificationPreferencesStayOnDesktopProfile(t *testing.T) {
 	}
 
 	w := request(s, "GET", endpoint, "", "", true)
-	var pref NotificationPreferences
+	var pref desktopclient.NotificationPreferences
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &pref) != nil {
 		t.Fatalf("GET defaults: %d %s", w.Code, w.Body.String())
 	}
@@ -54,7 +56,7 @@ func TestNotificationPreferencesStayOnDesktopProfile(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("POST notifications: %d %s", w.Code, w.Body.String())
 	}
-	loaded := loadNotificationPreferences(desktop)
+	loaded := desktopclient.LoadNotificationPreferences(desktop)
 	if loaded.TurnCompletion != "always" || loaded.Approval != "off" || loaded.Sound {
 		t.Fatalf("saved preference mismatch: %+v", loaded)
 	}
@@ -62,10 +64,10 @@ func TestNotificationPreferencesStayOnDesktopProfile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"turn_completion":"unfocused","approval":"unfocused","sound":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if loaded = loadNotificationPreferences(desktop); loaded.TurnCompletion != "unfocused" || loaded.Approval != "unfocused" || !loaded.Sound {
+	if loaded = desktopclient.LoadNotificationPreferences(desktop); loaded.TurnCompletion != "unfocused" || loaded.Approval != "unfocused" || !loaded.Sound {
 		t.Fatalf("saved choice was overwritten: %+v", loaded)
 	}
-	if _, err := os.Stat(filepath.Join(s.profile, notificationPreferenceFile)); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(s.profile, desktopclient.NotificationPreferenceFile)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("wrote into the workload profile: %v", err)
 	}
 }
@@ -104,7 +106,7 @@ func TestNotificationDispatchDeduplicatesAndStreamsSSE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: trustedViewProof(s.token)})
+	req.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: desktopclient.TrustedViewProof(s.token)})
 	resp, err := ts.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)

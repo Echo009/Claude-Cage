@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { PhoneBrowser } from "./browser-phone.mjs";
+import { defaultBrowserExecutable } from "./browser-launch.mjs";
 import { webAddress } from "./browser-phone-network.mjs";
 
 test("phone navigation accepts public web URLs", () => {
@@ -19,7 +20,7 @@ test("phone navigation accepts public web URLs", () => {
   assert.equal(webAddress("https://example.org/path"), "https://example.org/path");
 });
 
-test("a failed Chromium launch reports an unavailable browser and releases the session", async t => {
+test("a failed Firefox launch reports an unavailable browser and releases the session", async t => {
   const directory = await mkdtemp(join(tmpdir(), "cage-phone-launch-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const phone = new PhoneBrowser({ binary: join(directory, "missing-browser"), directory });
@@ -30,17 +31,55 @@ test("a failed Chromium launch reports an unavailable browser and releases the s
   await assert.rejects(phone.run("open", { id, profile: "b".repeat(64), width: 390, height: 640 }), { status: 503 });
 });
 
+test("phone startup and cancellation close Firefox without falling back to another engine", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "phone-start-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const mode of ["handshake", "abort", "navigate"]) {
+    const visits = [];
+    const controller = new AbortController();
+    const phone = new PhoneBrowser({
+      directory, binary: defaultBrowserExecutable,
+      pipeFactory(binary) {
+        visits.push(binary);
+        let close;
+        const closed = new Promise(resolve => { close = resolve; });
+        return {
+          closed,
+          async send(method) {
+            if (method === "Target.getTargets") {
+              if (mode === "abort") { controller.abort(); throw new Error("cancelled"); }
+              if (mode === "handshake") throw new Error("no response");
+              return { targetInfos: [{ type: "page", targetId: "test", url: "about:blank" }] };
+            }
+            if (method === "Target.attachToTarget") return { sessionId: "test" };
+            if (method === "Page.navigate" && mode === "navigate") throw new Error("navigation failed");
+            return {};
+          },
+          async close() { await delay(1); visits.push("closed"); close(); },
+        };
+      },
+    });
+    const id = randomUUID();
+    const task = phone.run("open", { id, profile: "e".repeat(64), url: "https://example.org/", width: 390, height: 640 }, controller.signal);
+    try {
+      await assert.rejects(task, {status:503});
+      await assert.rejects(phone.run("frame", {id}), {status:410});
+      assert.deepEqual(visits,[defaultBrowserExecutable,"closed"]);
+    } finally { await phone.dispose(); }
+  }
+});
+
 test("separate paired device profiles run independent concurrent phone browser sessions", async t => {
   const directory = await mkdtemp(join(tmpdir(), "cage-phone-multi-"));
   const launched = [];
   const profile1 = "1".repeat(64);
   const profile2 = "2".repeat(64);
   const phone = new PhoneBrowser({
-    binary: "/fake/chromium",
+    binary: "/fake/firefox-esr",
     directory,
     language: "ja-JP",
     pipeFactory: (_binary, args) => {
-      const userDataArg = args.find(arg => arg.startsWith("--user-data-dir=")) || "";
+      const userDataArg = args[args.indexOf("--profile")+1];
       let currentURL = "about:blank";
       let closedResolve;
       const closed = new Promise(resolve => { closedResolve = resolve; });
@@ -55,7 +94,7 @@ test("separate paired device profiles run independent concurrent phone browser s
             case "Target.attachToTarget":
               return { sessionId: "session-1" };
             case "Browser.getVersion":
-              return { userAgent: "Mozilla/5.0 Chromium/136 Safari/537.36", product: "Chrome/136.0.0.0" };
+              return { userAgent: "Mozilla/5.0 Firefox/136 Safari/537.36", product: "Chrome/136.0.0.0" };
             case "Page.navigate":
               currentURL = params.url;
               return {};
@@ -103,8 +142,10 @@ test("separate paired device profiles run independent concurrent phone browser s
   // Websites are offered the regional tag and its base language, from the
   // profile alone (Issue #1559).
   assert.equal(launched[0].args.some(arg => arg.startsWith("--accept-lang")), false);
-  const saved = JSON.parse(await readFile(join(launched[0].userDataArg.slice("--user-data-dir=".length), "Default", "Preferences"), "utf8"));
-  assert.equal(saved.intl.accept_languages, "ja-JP,ja");
+  const saved = await readFile(join(launched[0].userDataArg,"user.js"),"utf8");
+  assert.ok(saved.includes('user_pref("intl.accept_languages", "ja-JP,ja")'));
+  assert.ok(saved.includes('user_pref("network.proxy.socks_remote_dns", true)'));
+  assert.ok(saved.includes('user_pref("network.proxy.failover_direct", false)'));
 
   const [frame1, frame2] = await Promise.all([
     phone.run("frame", { id: id1 }),
@@ -132,7 +173,7 @@ test("headed phone browser avoids HeadlessChrome, DevTools mobile emulation, and
   let currentURL = "about:blank";
   let loaderSeq = 1;
   const phone = new PhoneBrowser({
-    binary: "/fake/chromium",
+    binary: "/fake/firefox-esr",
     directory,
     displayFactory: async () => ({
       display: ":120",
@@ -184,7 +225,7 @@ test("headed phone browser avoids HeadlessChrome, DevTools mobile emulation, and
   });
   const id = randomUUID();
   await phone.run("open", { id, profile, url: "https://example.org/app", width: 390, height: 750 });
-  assert.equal(launchedArgs.includes("--headless=new"), false);
+  assert.equal(launchedArgs.includes("--headless"), false);
   assert.equal(launchedEnv?.DISPLAY, ":120");
   assert.equal(launchedEnv?.XAUTHORITY, "/tmp/fake-xauth");
   assert.equal(calls.some(c => c.method === "Emulation.setUserAgentOverride"), false);
@@ -211,12 +252,12 @@ test("headed phone browser avoids HeadlessChrome, DevTools mobile emulation, and
   assert.equal(displayClosed, true);
 });
 
-test("headless fallback strips HeadlessChrome without forging Mobile Safari", async t => {
+test("headless Firefox retains native browser identity", async t => {
   const directory = await mkdtemp(join(tmpdir(), "cage-phone-fallback-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const calls = [];
   const phone = new PhoneBrowser({
-    binary: "/fake/chromium",
+    binary: "/fake/firefox-esr",
     directory,
     pipeFactory: () => {
       let closedResolve;
@@ -244,18 +285,14 @@ test("headless fallback strips HeadlessChrome without forging Mobile Safari", as
   const id = randomUUID();
   await phone.run("open", { id, profile: "d".repeat(64), width: 390, height: 750 });
   const uaCall = calls.find(c => c.method === "Emulation.setUserAgentOverride");
-  assert.ok(uaCall);
-  assert.equal(uaCall.params.userAgent.includes("HeadlessChrome"), false);
-  assert.equal(uaCall.params.userAgent.includes("Mobile Safari"), false);
-  assert.equal(uaCall.params.userAgent.includes("Chrome/136.0.0.0"), true);
-  assert.equal(uaCall.params.userAgentMetadata.mobile, false);
+  assert.equal(uaCall,undefined);
 });
 
-// CAGE_TEST_CHROMIUM points at an installed, sandboxed Chromium. Only the
-// fixture hostname is mapped to loopback; Chromium uses the production SOCKS
+// CAGE_TEST_FIREFOX points at an installed, sandboxed Firefox. Only the
+// fixture hostname is mapped to loopback; Firefox uses the production SOCKS
 // listener, including its denial of requests for private literal addresses.
-test("real phone Chromium routes, resizes, types, and keeps paired profiles separate",
-  { skip: !process.env.CAGE_TEST_CHROMIUM }, async t => {
+test("real phone Firefox routes, resizes, types, and keeps paired profiles separate",
+  { skip: !process.env.CAGE_TEST_FIREFOX }, async t => {
     const directory = await mkdtemp(join(tmpdir(), "cage-phone-browser-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
     const seen = [];
@@ -291,7 +328,7 @@ test("real phone Chromium routes, resizes, types, and keeps paired profiles sepa
     await once(site, "listening");
     t.after(() => site.close());
     const browser = new PhoneBrowser({
-      directory, binary: process.env.CAGE_TEST_CHROMIUM, language: "ja-JP",
+      directory, binary: process.env.CAGE_TEST_FIREFOX, language: "ja-JP",
       connect: async (name, port) => {
         if (name !== "phone.example" || port !== site.address().port) throw new Error("fixture denies destination");
         const socket = net.connect({ host: "127.0.0.1", port });
@@ -315,7 +352,7 @@ test("real phone Chromium routes, resizes, types, and keeps paired profiles sepa
       throw new Error("expected frame missing: " + latest?.title);
     }
     async function settled(frame) {
-      // Chromium can paint the page after the DOM already has its new title.
+      // Firefox can paint the page after the DOM already has its new title.
       for (let i = 0; i < 20; i++) {
         const next = await browser.run("frame", { id, after: frame.frame_tag });
         if (next.unchanged) {
@@ -334,7 +371,8 @@ test("real phone Chromium routes, resizes, types, and keeps paired profiles sepa
     assert.equal(parsed[5].includes("Mobile Safari"), false);
     assert.equal(parsed[6], "ja-JP");
     assert.equal(parsed[8], 2);
-    assert.deepEqual(parsed.slice(9), [false, "function get webdriver() { [native code] }"]);
+    assert.match(parsed[5], /Firefox\//);
+    assert.equal(parsed[9],true,"BiDi keeps Firefox’s native automation state");
     assert.match(acceptLanguage, /^ja-JP/i);
     if (process.env.TZ) assert.equal(JSON.parse(page.title)[7], Intl.DateTimeFormat().resolvedOptions().timeZone);
     assert.ok(Buffer.from(page.image, "base64").subarray(0, 2).equals(Buffer.from([255, 216])));
@@ -390,32 +428,11 @@ test("real phone Chromium routes, resizes, types, and keeps paired profiles sepa
     await browser.run("close", { id });
     id = randomUUID(); await open("b".repeat(64));
     await read(([, , , cookie]) => cookie === "");
-    // Verify secure-origin headers stay consistent with real desktop Chromium (no HeadlessChrome or forged mobile UA).
     const s = browser.session;
-    const originalOnEvent = s.pipe.onEvent;
     const { product } = await s.pipe.send("Browser.getVersion");
     const major = product.split("/")[1].split(".")[0];
-    s.pipe.onEvent = event => {
-      originalOnEvent(event);
-      if (event.method !== "Fetch.requestPaused") return;
-      const { request, requestId } = event.params;
-      const headers = Object.fromEntries(Object.entries(request.headers).map(([k, v]) => [k.toLowerCase(), v]));
-      const coherent = headers["sec-ch-ua-mobile"] === "?0" &&
-        !headers["user-agent"].includes("HeadlessChrome") &&
-        !headers["user-agent"].includes(" Mobile ") &&
-        headers["sec-ch-ua"]?.includes(`"Chromium";v="${major}"`);
-      const html = `<meta name="viewport" content="width=device-width,initial-scale=1">
-        <style>body{margin:0} form{width:100%}</style>
-        <form><input></form><script>document.title=JSON.stringify([innerWidth, document.forms[0].offsetWidth,
-          ${JSON.stringify(coherent)}, navigator.userAgentData.mobile, navigator.language]);</script>`;
-      void s.send("Fetch.fulfillRequest", { requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: "text/html" }],
-        body: Buffer.from(html).toString("base64") });
-    };
-    await s.send("Fetch.enable", { patterns: [{ urlPattern: "https://phone.example/*" }] });
-    await action("navigate", { url: "https://phone.example/search" });
-    page = await read(([w, form, coherent, mobile]) => w === 390 && form <= w && coherent === true && mobile === false);
-    assert.equal(JSON.parse(page.title)[4], "fr-FR");
-    page = await settled(page);
+    assert.ok(parsed[5].includes("Firefox/"+major+"."));
+    page = await settled(await read());
     // A change to the title alone must invalidate the conditional frame.
     await s.send("Runtime.evaluate", { expression: 'document.title = "new title"' });
     const renamed = await browser.run("frame", { id, after: page.frame_tag });

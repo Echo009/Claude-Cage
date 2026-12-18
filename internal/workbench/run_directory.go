@@ -9,7 +9,9 @@ import (
 	"strings"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 // RunDirectoryConfirm asks the person at the terminal whether to share
@@ -69,7 +71,7 @@ func runDirectory(ctx context.Context, profile, hostDir string, client runShareC
 	if err != nil {
 		return "", runDirectoryError("无法读取当前目录", false, "无法读取当前目录：%v", err)
 	}
-	if env, err := paths.Resolve(cage.EnvironmentDir(profile)); err == nil && cage.StorageContains(env, dir) {
+	if env, err := paths.Resolve(cage.EnvironmentDir(profile)); err == nil && storagepath.Contains(env, dir) {
 		return guestPath(dir), nil
 	}
 	state, err := client.projects(ctx)
@@ -110,7 +112,7 @@ func runDirectory(ctx context.Context, profile, hostDir string, client runShareC
 // environment only and never contain a host directory.
 func sharedRoot(state runProjects, dir string) (root, workspace string) {
 	consider := func(folder, owner string) {
-		if folder == "" || isClientMountPath(folder) || !filepath.IsAbs(folder) || !cage.StorageContains(folder, dir) {
+		if folder == "" || isClientMountPath(folder) || !filepath.IsAbs(folder) || !storagepath.Contains(folder, dir) {
 			return
 		}
 		if root == "" || len(folder) > len(root) {
@@ -156,7 +158,7 @@ func (c agentShareClient) call(ctx context.Context, operation string, input any)
 		}
 		body = data
 	}
-	result, err := AgentCall(ctx, c.configPath, operation, body)
+	result, err := desktopclient.AgentCall(ctx, c.configPath, operation, body)
 	var agentErr *AgentError
 	if errors.As(err, &agentErr) {
 		return nil, errors.New(strings.TrimSpace(agentErr.Message))

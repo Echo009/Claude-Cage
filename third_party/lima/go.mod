@@ -6,6 +6,7 @@ go 1.26.0
 // Our own packages and golang.org/x packages are trusted
 //gosocialcheck:trusted
 require (
+	github.com/Lee-xeo/Claude-Cage/shared v0.0.0
 	github.com/lima-vm/go-qcow2reader v0.8.0 // gomodjail:unconfined
 	github.com/lima-vm/sshocker v0.3.11 // gomodjail:unconfined
 	golang.org/x/image v0.46.0
@@ -155,3 +156,5 @@ require (
 	github.com/apparentlymart/go-textseg/v17 v17.0.1 // indirect
 	github.com/clipperhouse/uax29/v2 v2.2.0 // indirect
 )
+
+replace github.com/Lee-xeo/Claude-Cage/shared => ../../shared

@@ -91,6 +91,8 @@ func TestShareLinkRejectsAmbiguousEntries(t *testing.T) {
 		{"vless-kcp", "vless://u@h.example.com:443?type=kcp#K", "传输方式暂不支持"},
 		{"vless-encryption", "vless://u@h.example.com:443?encryption=mlkem768x25519plus#E", "encryption"},
 		{"vless-reality-no-key", "vless://u@h.example.com:443?security=reality#R", "公钥"},
+		{"vless-reality-invalid-exchange", "vless://u@h.example.com:443?security=reality&pbk=key&support-x25519mlkem768=maybe#R", "support-x25519mlkem768"},
+		{"vless-reality-duplicate-exchange", "vless://u@h.example.com:443?security=reality&pbk=key&support-x25519mlkem768=0&support-x25519mlkem768=1#R", "support-x25519mlkem768"},
 		{"trojan-http-header", "trojan://p@h.example.com:443?type=tcp&headerType=http#H", "伪装头"},
 		{"vmess-not-json", "vmess://not-base64!!", "v2rayN"},
 		{"vmess-quic", vmessLink(t, map[string]any{"add": "h.example.com", "port": 443, "id": "u", "net": "quic"}), "传输方式暂不支持"},

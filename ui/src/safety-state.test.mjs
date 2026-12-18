@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   networkState,
+  networkLabel,
   exitStatusLabel,
   reportForSharing,
   isGuestLocalURL,
@@ -90,4 +91,18 @@ test("offline browser previews allow guest loopback only", () => {
   assert.equal(isGuestLocalURL("https://localhost.attacker.example"), false);
   assert.equal(isGuestLocalURL("http://192.168.5.2:17777"), false);
   assert.equal(isGuestLocalURL("https://example.com"), false);
+});
+
+test("a DNS outage warns while keeping a valid lease and clears after recovery", () => {
+  const now = Date.now();
+  const gate = { mode: "open", until: new Date(now + 1000).toISOString(), dns_unavailable: true };
+  const status = { vm_running: true, safety: { gate } };
+  const warning = networkState(status, now);
+  assert.equal(warning.mode, "open");
+  assert.equal(warning.healthy, false);
+  assert.equal(networkLabel(warning, s => s), "加密 DNS · 连接失败");
+  assert.equal(networkState(status, now + 2000).mode, "closed");
+  delete gate.dns_unavailable;
+  assert.equal(networkState(status, now).healthy, true);
+  assert.equal(networkState(status, now).label, "外网已放行");
 });

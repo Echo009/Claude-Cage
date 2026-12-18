@@ -6,6 +6,24 @@ import (
 	"time"
 )
 
+// AccountDesktopRunningScript is shared by the status query and installer.
+// Numbered Claude sessions and plugin apps use the same unit name format.
+// Only the latter have an installation record owned by root.
+const AccountDesktopRunningScript = `
+account_desktop_running() (
+  for dir in /run/desktop-*; do
+    [ -d "$dir" ] || continue
+    id=${dir#/run/desktop-}
+    [ "${#id}" = 24 ] || continue
+    case "$id" in *[!0-9a-f]*) continue ;; esac
+    [ -f "$dir/browser-only" ] && continue
+    [ -s "/usr/local/lib/desktop-apps/$id/app.json" ] && continue
+    if systemctl is-active --quiet "desktop-$id.service"; then return 0; fi
+  done
+  return 1
+)
+`
+
 //go:embed claude-desktop-install.sh
 var claudeDesktopInstall string
 
@@ -55,16 +73,21 @@ var desktopHistory string
 //go:embed desktop-auth-browser.py
 var desktopAuthBrowser string
 
+//go:embed account-tabs.mjs
+var accountTabs string
+
 // AccountBrowserSupportScript installs the account Desktop's browser opener.
 func AccountBrowserSupportScript() string {
-	return "sudo tee /usr/local/lib/desktop-finish.sh >/dev/null <<'DESKTOP_FINISH'\n" + desktopFinish + "\nDESKTOP_FINISH\n" +
+	return firefoxSupportScript() +
+		"sudo tee /usr/local/lib/browser-login.mjs >/dev/null <<'CAGE_BROWSER_LOGIN'\n" + browserLogin + "\nCAGE_BROWSER_LOGIN\n" +
+		"sudo tee /usr/local/lib/account-tabs.mjs >/dev/null <<'ACCOUNT_TABS'\n" + accountTabs + "\nACCOUNT_TABS\n" +
+		"sudo tee /usr/local/lib/desktop-finish.sh >/dev/null <<'DESKTOP_FINISH'\n" + desktopFinish + "\nDESKTOP_FINISH\n" +
 		"sudo tee /usr/local/lib/desktop-auth-browser.py >/dev/null <<'DESKTOP_AUTH_BROWSER'\n" + desktopAuthBrowser + "\nDESKTOP_AUTH_BROWSER\nsudo chmod 0755 /usr/local/lib/desktop-auth-browser.py\n"
 }
 
 func guestOpenScript() string {
 	return "sudo tee /usr/local/lib/desktop-identity.py >/dev/null <<'DESKTOP_IDENTITY'\n" + desktopIdentity + "\nDESKTOP_IDENTITY\n" +
 		AccountBrowserSupportScript() +
-		"sudo tee /usr/local/lib/browser-login.mjs >/dev/null <<'CAGE_BROWSER_LOGIN'\n" + browserLogin + "\nCAGE_BROWSER_LOGIN\n" +
 		"sudo tee /usr/local/bin/.xdg-open.new >/dev/null <<'OPEN_URL'\n" + guestOpen + "\nOPEN_URL\n" +
 		// Replace the file in one step: earlier versions installed a link here.
 		"sudo chmod 0755 /usr/local/bin/.xdg-open.new\nsudo mv -f /usr/local/bin/.xdg-open.new /usr/local/bin/xdg-open\n" + `
@@ -75,7 +98,7 @@ sudo -H -u cage xdg-mime default workbench-web.desktop x-scheme-handler/http x-s
 }
 
 func ClaudeDesktopInstallScript() string {
-	return ToolInstallPrelude() + claudeDesktopInstall + "\n" + ClaudeDesktopProvisionScript()
+	return ToolInstallPrelude() + AccountDesktopRunningScript + claudeDesktopInstall + "\n" + ClaudeDesktopProvisionScript()
 }
 
 // DesktopFileSupportScript installs the session FileChooser portal helper and

@@ -22,22 +22,26 @@ const VenusDisplay = "egl-headless-venus"
 const venusDevice = "virtio-gpu-gl-pci,blob=on,hostmem=512M,venus=on"
 
 var errVenusPlatform = errors.New("Venus 仅支持 x86-64 Linux 主机上的 x86-64 Linux QEMU 客机")
+var errVenusQEMUArgs = errors.New("Venus 不支持 QEMU_SYSTEM_X86_64 中的附加参数")
 
 func CheckVenusHost(ctx context.Context, arch limatype.Arch) error {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || arch != limatype.X8664 {
 		return errVenusPlatform
 	}
-	exe, _, err := Exe(arch)
+	exe, args, err := Exe(arch)
 	if err != nil {
 		return fmt.Errorf("无法获取 Venus 所需的 QEMU 命令：%w", err)
 	}
-	_, _, err = checkVenusHost(ctx, exe, arch)
+	_, _, err = checkVenusHost(ctx, exe, args, arch)
 	return err
 }
 
-func checkVenusHost(ctx context.Context, exe string, arch limatype.Arch) (node string, guestPAT bool, err error) {
+func checkVenusHost(ctx context.Context, exe string, args []string, arch limatype.Arch) (node string, guestPAT bool, err error) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || arch != limatype.X8664 {
 		return "", false, errVenusPlatform
+	}
+	if len(args) != 0 {
+		return "", false, errVenusQEMUArgs
 	}
 	cpuInfo, err := os.ReadFile("/proc/cpuinfo")
 	if err != nil {

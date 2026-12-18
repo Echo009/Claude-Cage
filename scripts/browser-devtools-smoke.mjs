@@ -39,7 +39,7 @@ const cdp = (method, params = {}, sessionId) => api("/__devtools-test", { method
 try {
   const sourceDirectory = new URL("../internal/cage/", import.meta.url);
   for (const name of await readdir(sourceDirectory))
-    if ((name.startsWith("browser-") && name.endsWith(".mjs")) || name === "native-input.mjs")
+    if ((name.startsWith("browser-") && name.endsWith(".mjs")) || ["native-input.mjs", "device-observation.mjs", "display-density.mjs"].includes(name))
       await cp(new URL(name, sourceDirectory), join(directory, name));
   await cp(new URL("split-extension", sourceDirectory), join(directory, "extension"), { recursive: true });
   const source = await readFile(new URL("browser-agent.mjs", sourceDirectory), "utf8");

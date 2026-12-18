@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/transfermeta"
 )
 
@@ -52,7 +53,7 @@ func (s *Server) pasteInputStart(w http.ResponseWriter, r *http.Request) {
 		body, _ := json.Marshal(map[string]any{"kind": "image", "window": input.Window, "pid": input.PID, "surface": input.Surface})
 		result, err := s.guestFiles(ctx, "desktop", "POST", "/start", bytes.NewReader(body), "")
 		id, _ := result["id"].(string)
-		if err != nil || !browserFileID.MatchString(id) {
+		if err != nil || !desktopclient.BrowserFileID.MatchString(id) {
 			http.Error(w, "粘贴目标未能绑定，请重新点击输入框。旧客机需要先同步环境组件", http.StatusConflict)
 			return
 		}
@@ -78,7 +79,7 @@ func (s *Server) pasteInputCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	if input.Target == "desktop" && browserFileID.MatchString(input.Transfer) {
+	if input.Target == "desktop" && desktopclient.BrowserFileID.MatchString(input.Transfer) {
 		body, _ := json.Marshal(map[string]string{"id": input.Transfer})
 		_, _ = s.guestFiles(ctx, "desktop", "POST", "/cancel", bytes.NewReader(body), "")
 	}
@@ -203,7 +204,7 @@ func (s *Server) imageInput(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Target == "desktop" {
-		if !browserFileID.MatchString(input.Transfer) {
+		if !desktopclient.BrowserFileID.MatchString(input.Transfer) {
 			http.Error(w, "图片目标尚未绑定，请重新点击输入框后粘贴", http.StatusConflict)
 			return
 		}

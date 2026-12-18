@@ -20,11 +20,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	qrcode "github.com/skip2/go-qrcode"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/keepawake"
 	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotelink"
-	qrcode "github.com/skip2/go-qrcode"
 )
 
 const maxPairedPhones = 8
@@ -107,7 +109,7 @@ func (p *mobilePairing) matchPhoneLocked(r *http.Request) *phoneSlot {
 		return nil
 	}
 	for _, slot := range p.slots {
-		if slot.roomCtx != nil && slot.roomCtx.Err() == nil && slot.roomProof != "" && equalSecret(slot.roomProof, proof) {
+		if slot.roomCtx != nil && slot.roomCtx.Err() == nil && slot.roomProof != "" && desktopclient.EqualSecret(slot.roomProof, proof) {
 			return slot
 		}
 	}

@@ -275,7 +275,10 @@ func TestRateLimitAfterClearFollowsCurrentSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	var probes atomic.Int32
-	s.claudeAccounts.usageProbe = func(context.Context, string, string) (claudeGuestSnapshot, error) {
+	s.claudeAccounts.usageProbe = func(_ context.Context, guest, identity string) (claudeGuestSnapshot, error) {
+		if guest != a || identity != subject {
+			t.Errorf("quota check did not use the archived login of the same account: %q %q", guest, identity)
+		}
 		probes.Add(1)
 		return claudeGuestSnapshot{LoggedIn: true, Email: "a@example.test", UsageStatus: "reported"}, nil
 	}
@@ -307,7 +310,9 @@ sys.stdout.write(open(%q+"/"+cli+".json").read())
 	}
 	connection := uuid.NewString()
 	config := filepath.Join(home, ".claude")
-	selection := claudeSelection{ID: a, GuestID: a, Subject: subject}
+	// After /login the running terminal keeps its original directory. The
+	// same subscription's verified login is archived under the account ID.
+	selection := claudeSelection{ID: a, GuestID: "default", Subject: subject}
 	oldRecord, err := s.mobileCLI.record(s.profile, oldID)
 	if err != nil {
 		t.Fatal(err)
@@ -382,6 +387,18 @@ sys.stdout.write(open(%q+"/"+cli+".json").read())
 		}
 	}
 	setPolicy("allow", "wait")
+	list.Scheduling.ManualUsageOnly = true
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	s.maybeSwitchClaudeAccount(ctx, newID, &lastUsage, nil)
+	if probes.Load() != 0 || !lastUsage.IsZero() {
+		t.Fatal("manual usage mode allowed an automatic rate-limit check")
+	}
+	list.Scheduling.ManualUsageOnly = false
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(logPath, nil, 0600); err != nil {
 		t.Fatal(err)
 	}

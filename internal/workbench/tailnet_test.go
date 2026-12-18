@@ -9,8 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 )
 
 func TestTailnetAuthorizationURL(t *testing.T) {
@@ -108,17 +110,17 @@ func TestTailnetPluginIsRegisteredOnce(t *testing.T) {
 	if err != nil || manifest.Kind != hostbridge.KindGuest || manifest.ServerCommand()[1] != "mcp" {
 		t.Fatalf("manifest %+v: %v", manifest, err)
 	}
-	if !s.hostGrantStore().allowed(hostGrantPlugin+tailnetPlugin, manifest.Permissions) {
+	if !s.hostGrantStore().Allowed(desktopclient.HostGrantPlugin+tailnetPlugin, manifest.Permissions) {
 		t.Fatal("the user's installing it was not remembered")
 	}
 	// Taken back by the user, it stays taken back.
-	if err := s.hostGrantStore().revoke(hostGrantPlugin + tailnetPlugin); err != nil {
+	if err := s.hostGrantStore().Revoke(desktopclient.HostGrantPlugin + tailnetPlugin); err != nil {
 		t.Fatal(err)
 	}
 	if changed, err := s.ensureTailnetPlugin(); err != nil || changed {
 		t.Fatalf("registered again: %t %v", changed, err)
 	}
-	if s.hostGrantStore().allowed(hostGrantPlugin+tailnetPlugin, manifest.Permissions) {
+	if s.hostGrantStore().Allowed(desktopclient.HostGrantPlugin+tailnetPlugin, manifest.Permissions) {
 		t.Fatal("a grant the user took back was given again")
 	}
 	// Installed but not running: the panel says what to do, not "not installed".

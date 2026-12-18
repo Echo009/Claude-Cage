@@ -7,12 +7,13 @@
  */
 
 import * as Log from './util/logging.js';
-import Base64 from "./base64.js";
 import { toSigned32bit } from './util/int.js';
 
 export default class Display {
-    constructor(target, onFirstFrame) {
+    constructor(target, onFirstFrame, onDecodeError) {
         this._onFirstFrame = onFirstFrame;
+        this._onDecodeError = onDecodeError;
+        this._resumeRenderQ = this._scanRenderQ.bind(this);
         this._hasPixels = false;
         this._drawCtx = null;
 
@@ -374,8 +375,10 @@ export default class Display {
             return;
         }
 
+        // Unique data URLs accumulate in WebKit during long sessions. The
+        // queue owns this URL only until the rectangle is drawn or discarded.
         const img = new Image();
-        img.src = "data: " + mime + ";base64," + Base64.encode(arr);
+        img.src = URL.createObjectURL(new Blob([arr], { type: mime }));
 
         this._renderQPush({
             'type': 'img',
@@ -495,11 +498,10 @@ export default class Display {
         }
     }
 
-    _resumeRenderQ() {
-        // "this" is the object that is ready, not the
-        // display object
-        this.removeEventListener('load', this._noVNCDisplay._resumeRenderQ);
-        this._noVNCDisplay._scanRenderQ();
+    _releaseImage(img) {
+        img.removeEventListener('load', this._resumeRenderQ);
+        img.removeEventListener('error', this._resumeRenderQ);
+        URL.revokeObjectURL(img.src);
     }
 
     _scanRenderQ() {
@@ -522,15 +524,20 @@ export default class Display {
                 case 'img':
                     if (a.img.complete) {
                         if (a.img.width !== a.width || a.img.height !== a.height) {
-                            Log.Error("Decoded image has incorrect dimensions. Got " +
-                                      a.img.width + "x" + a.img.height + ". Expected " +
-                                      a.width + "x" + a.height + ".");
-                            return;
+                            // An incremental update cannot repair missing pixels.
+                            // Reconnect for a full frame; dispose releases the queue.
+                            if (this._onDecodeError) {
+                                this._onDecodeError();
+                                return;
+                            }
+                            Log.Error("Decoded image has incorrect dimensions");
+                        } else {
+                            this.drawImage(a.img, a.x, a.y);
                         }
-                        this.drawImage(a.img, a.x, a.y);
+                        this._releaseImage(a.img);
                     } else {
-                        a.img._noVNCDisplay = this;
                         a.img.addEventListener('load', this._resumeRenderQ);
+                        a.img.addEventListener('error', this._resumeRenderQ);
                         // We need to wait for this image to 'load'
                         // to keep things in-order
                         ready = false;

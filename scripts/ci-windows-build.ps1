@@ -87,6 +87,7 @@ try {
     $env:PATH = (Join-Path $env:RUNNER_TEMP 'nsis-3.13') + [IO.Path]::PathSeparator + $env:PATH
     Invoke-BuildTool (Get-BuildCommand @('pwsh.exe', 'pwsh')) @('-NoProfile', '-NonInteractive', '-File', 'scripts/windows-workbench-smoke.test.ps1')
     & (Join-Path $PSScriptRoot 'windows-qemu-cache.test.ps1')
+    & (Join-Path $PSScriptRoot 'windows-build-output.test.ps1')
     & (Join-Path $PSScriptRoot 'windows-repository-links.test.ps1')
     & (Join-Path $PSScriptRoot 'test-windows-installer-options.ps1')
     # NSIS is x86 and resolves $SYSDIR to SysWOW64. Match its real helper host.
@@ -128,7 +129,7 @@ try {
         #   改名被拒（Access is denied），改名时读取也失败，同时编辑不能各自完成。
         $knownWindowsGaps = '^(TestLimaEditConcurrent)$'
         try {
-            Invoke-BuildTool 'go' @('test', '-skip', $knownWindowsGaps, './cmd/...', './internal/...', './packaging/windows')
+            Invoke-BuildTool 'go' @('test', '-skip', $knownWindowsGaps, './cmd/...', './internal/...', './packaging/windows', 'github.com/Lee-xeo/Claude-Cage/shared/...')
         } finally {
             $env:PATH = $testPath
         }

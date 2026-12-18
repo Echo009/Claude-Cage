@@ -64,17 +64,17 @@ fi
 # Exercise the real package transaction without installing on the host.
 # Standalone runs have no build revision and always execute the stage.
 eval "$(awk '/^setup_(done|finished)\(\) \{/,/^}/' "$SETUP_SH")"
-chromium_block="$(awk '/^if \[\[ "\$INSTALL_CHROMIUM" == "1" \]\]/,/^fi$/' "$SETUP_SH")"
-chromium_install="$(
-  INSTALL_CHROMIUM=1 CLAUDE_CAGE=1
+firefox_block="$(awk '/^if \[\[ "\$INSTALL_FIREFOX" == "1" \]\]/,/^fi$/' "$SETUP_SH")"
+firefox_install="$(
+  INSTALL_FIREFOX=1 CLAUDE_CAGE=1
   sudo() { :; }
   apt_get() { printf 'install: %s\n' "$*"; }
-  cage_cache_chromium() { printf 'cache: %s\n' "$*"; }
-  eval "$chromium_block"
+  cage_cache_firefox() { printf 'cache: %s\n' "$*"; }
+  eval "$firefox_block"
 )"
-case "$chromium_install" in
-  *'install: install -y --no-install-recommends chromium chromium-l10n '*) pass "Chromium explicitly installs its language packs";;
-  *) fail "Chromium install omits language packs: $chromium_install";;
+case "$firefox_install" in
+  *'install: install -y --no-install-recommends firefox-esr '*) pass "the browser transaction installs Firefox ESR";;
+  *) fail "Firefox ESR not installed: $firefox_install";;
 esac
 
 # Behind a proxy, sudo must keep the proxy settings Lima puts in the guest's

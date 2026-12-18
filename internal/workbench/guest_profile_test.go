@@ -47,6 +47,30 @@ func TestCreationPreferencesSurviveRetry(t *testing.T) {
 	}
 }
 
+func TestVenusExtraQEMUArgumentsDoNotPersistGuestProfile(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("Venus requires an x86-64 Linux host")
+	}
+	executable := filepath.Join(t.TempDir(), "qemu-fixture")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\nexit 99\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QEMU_SYSTEM_X86_64", `"`+executable+`" -no-reboot`)
+	s := &Server{profile: t.TempDir()}
+	if err := s.prepareGuestProfile(&guestprofile.Options{GPUBackend: "venus"}); err == nil || !strings.Contains(err.Error(), "QEMU_SYSTEM_X86_64") {
+		t.Fatalf("expected an explicit QEMU argument error, got %v", err)
+	}
+	if saved, err := guestprofile.Load(s.profile); err != nil || saved != nil {
+		t.Fatalf("unsupported Venus request persisted a profile: %v, %v", saved, err)
+	}
+	if err := s.prepareGuestProfile(&guestprofile.Options{GPUBackend: "default"}); err != nil {
+		t.Fatalf("default profile rejected after failed Venus request: %v", err)
+	}
+	if saved, err := guestprofile.Load(s.profile); err != nil || saved == nil || saved.GPUBackend != "default" {
+		t.Fatalf("default choice was not saved: %v, %v", saved, err)
+	}
+}
+
 func TestGuestProfilePreviewRequiresTrustedWindow(t *testing.T) {
 	s := &Server{profile: t.TempDir()}
 	w := httptest.NewRecorder()
@@ -74,17 +98,7 @@ func TestLegacyContainerRetainsItsGuestAccounts(t *testing.T) {
 	if err := s.prepareGuestProfile(nil); err == nil {
 		t.Fatal("unreachable engine treated as a new container")
 	}
-	fixture := fmt.Sprintf(`#!/bin/sh
-case "$1 $2" in
-  "container ls") echo existing ;;
-  "container inspect") echo '[{"Id":"existing","Config":{"Labels":{"cn.cage.profile":"%s"}}}]' ;;
-  "info --format") echo /var/lib/containers ;;
-  *) exit 1 ;;
-esac
-`, strings.TrimPrefix(r.Name(), "cage-"))
-	if err := os.WriteFile(engine, []byte(fixture), 0700); err != nil {
-		t.Fatal(err)
-	}
+	installContainerFixture(t, engine, r, false)
 	if err := s.prepareGuestProfile(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -108,5 +122,20 @@ func TestReselectValidatesSavedGraphicsWhenPreferencesOmitted(t *testing.T) {
 	got, err := guestprofile.Load(s.profile)
 	if err != nil || *got != *p {
 		t.Fatal("reselection changed the saved profile")
+	}
+}
+
+func installContainerFixture(t *testing.T, engine string, r *containerenv.Runtime, running bool) {
+	t.Helper()
+	fixture := fmt.Sprintf(`#!/bin/sh
+case "$1 $2" in
+  "container ls") echo existing ;;
+  "container inspect") echo '[{"Id":"existing","State":{"Running":%t},"Config":{"Labels":{"cn.cage.profile":"%s"}}}]' ;;
+  "info --format") echo /var/lib/containers ;;
+  *) exit 1 ;;
+esac
+`, running, strings.TrimPrefix(r.Name(), "cage-"))
+	if err := os.WriteFile(engine, []byte(fixture), 0700); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -65,7 +65,10 @@ if [[ "$phase" == configure ]]; then
     # Offline Python bootstrap: mkvenv finds pip, setuptools and wheel in the
     # verified wheel directory and the source tree's python/wheels.
     export PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1
-    PIP_FIND_LINKS=$(cygpath -m "$6")
+    # pip splits this setting on whitespace. Keep the verified cache as one
+    # escaped file URI, even when its parent contains spaces or a '#'.
+    PIP_FIND_LINKS=$("$MINGW_PREFIX/bin/python.exe" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$(cygpath -m "$6")")
+    export MSYS2_ENV_CONV_EXCL="${MSYS2_ENV_CONV_EXCL};PIP_FIND_LINKS="
     export PIP_FIND_LINKS
     mkdir -p "$source_dir" "$build_dir"
     # Materialize relative links as native-readable copies without privileges.

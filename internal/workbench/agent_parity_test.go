@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func parityJSON(t *testing.T, value any) []byte {
@@ -42,7 +44,7 @@ func parityAgent(t *testing.T, s *Server, method, path string, value any, status
 	if value != nil {
 		input = strings.NewReader(string(parityJSON(t, value)))
 	}
-	response, err := AgentRequest(context.Background(), s.configPath, AgentTarget{Scope: "local"}, method, path, input, "application/json", "")
+	response, err := desktopclient.AgentRequest(context.Background(), s.configPath, desktopclient.AgentTarget{Scope: "local"}, method, path, input, "application/json", "")
 	if response.HTTPStatus != status {
 		t.Fatalf("Agent %s %s: HTTP %d, error %v", method, path, response.HTTPStatus, err)
 	}
@@ -86,7 +88,7 @@ func TestAgentParityAccountProfilePasswordAndLock(t *testing.T) {
 	if view.Username != "From UI" {
 		t.Fatal("Agent did not read UI profile", view.Username)
 	}
-	data, err := AgentCall(context.Background(), s.configPath, "account.profile", parityJSON(t, map[string]any{"username": "From Agent", "avatar": ""}))
+	data, err := desktopclient.AgentCall(context.Background(), s.configPath, "account.profile", parityJSON(t, map[string]any{"username": "From Agent", "avatar": ""}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +161,7 @@ func TestAgentParityAppearanceNestedValuesAndFavorites(t *testing.T) {
 	read.CustomThemes[0].Name = "Renamed by Agent"
 	read.CodeFontSize = 17
 	read.Dark.Fonts.Code = "JetBrains Mono"
-	data, err := AgentCall(context.Background(), s.configPath, "appearance.set", parityJSON(t, read))
+	data, err := desktopclient.AgentCall(context.Background(), s.configPath, "appearance.set", parityJSON(t, read))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +182,7 @@ func TestAgentParityAppearanceNestedValuesAndFavorites(t *testing.T) {
 	if len(folders.Folders) != 1 {
 		t.Fatal("missing saved folder")
 	}
-	data, err = AgentCall(context.Background(), s.configPath, "favorites.change", parityJSON(t, map[string]any{"action": "save", "title": "Agent bookmark", "url": "https://example.test/path?q=one", "folder_id": folders.Folders[0].ID}))
+	data, err = desktopclient.AgentCall(context.Background(), s.configPath, "favorites.change", parityJSON(t, map[string]any{"action": "save", "title": "Agent bookmark", "url": "https://example.test/path?q=one", "folder_id": folders.Folders[0].ID}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +225,7 @@ func TestAgentParityVaultMetadataAndReauthentication(t *testing.T) {
 	}
 	id := list.Entries[0].ID
 	reveal := map[string]any{"action": "reveal", "id": id, "account_password": "parity-old-password"}
-	result, err := AgentCall(context.Background(), s.configPath, "vault.change", parityJSON(t, reveal))
+	result, err := desktopclient.AgentCall(context.Background(), s.configPath, "vault.change", parityJSON(t, reveal))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +287,7 @@ func TestAgentParityBrowserHomeFailureAndLength(t *testing.T) {
 	}))
 	const replacement = "https://new.example.test/"
 	parityUI(t, s, "POST", "/api/browser/preferences", map[string]any{"browser_home_url": replacement}, 400)
-	_, err = AgentCall(context.Background(), s.configPath, "settings.patch", parityJSON(t, map[string]any{"patch": map[string]any{"browser_home_url": replacement}}))
+	_, err = desktopclient.AgentCall(context.Background(), s.configPath, "settings.patch", parityJSON(t, map[string]any{"patch": map[string]any{"browser_home_url": replacement}}))
 	if err == nil {
 		t.Fatal("Agent accepted homepage runtime failure")
 	}
@@ -299,7 +301,7 @@ func TestAgentParityBrowserHomeFailureAndLength(t *testing.T) {
 	tooLong := "https://example.test/" + strings.Repeat("a", 8192)
 	parityUI(t, s, "POST", "/api/browser/preferences", map[string]any{"browser_home_url": tooLong}, 400)
 	parityAgent(t, s, "POST", "/api/browser/preferences", map[string]any{"browser_home_url": tooLong}, 400)
-	_, err = AgentCall(context.Background(), s.configPath, "settings.patch", parityJSON(t, map[string]any{"patch": map[string]any{"browser_home_url": tooLong}}))
+	_, err = desktopclient.AgentCall(context.Background(), s.configPath, "settings.patch", parityJSON(t, map[string]any{"patch": map[string]any{"browser_home_url": tooLong}}))
 	if err == nil {
 		t.Fatal("Agent patch bypassed homepage limit")
 	}
@@ -308,7 +310,7 @@ func TestAgentParityBrowserHomeFailureAndLength(t *testing.T) {
 	}
 	s.ready = false
 	parityUI(t, s, "POST", "/api/browser/preferences", map[string]any{"browser_home_url": replacement}, 200)
-	data, err := AgentCall(context.Background(), s.configPath, "browser.preferences.get", nil)
+	data, err := desktopclient.AgentCall(context.Background(), s.configPath, "browser.preferences.get", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +318,7 @@ func TestAgentParityBrowserHomeFailureAndLength(t *testing.T) {
 		t.Fatal("Agent cannot read UI homepage")
 	}
 	const final = "https://agent.example.test/"
-	_, err = AgentCall(context.Background(), s.configPath, "settings.patch", parityJSON(t, map[string]any{"patch": map[string]any{"browser_home_url": final}}))
+	_, err = desktopclient.AgentCall(context.Background(), s.configPath, "settings.patch", parityJSON(t, map[string]any{"patch": map[string]any{"browser_home_url": final}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +345,7 @@ func TestAgentParityClaudeSchedulingPointerValues(t *testing.T) {
 	}
 	// UI input explicitly sets a pointer bool false and clears a pointer string.
 	parityUI(t, s, "POST", "/api/claude-accounts", map[string]any{"action": "update", "id": firstID, "enabled": false, "handoff_group": ""}, 200)
-	data, err := AgentCall(context.Background(), s.configPath, "claude-accounts.get", nil)
+	data, err := desktopclient.AgentCall(context.Background(), s.configPath, "claude-accounts.get", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +353,7 @@ func TestAgentParityClaudeSchedulingPointerValues(t *testing.T) {
 	if view.Accounts[0].Enabled || view.Accounts[0].HandoffGroup != "" {
 		t.Fatal("Agent lost explicit false/empty UI fields")
 	}
-	data, err = AgentCall(context.Background(), s.configPath, "claude-accounts.change", parityJSON(t, map[string]any{"action": "update", "id": firstID, "enabled": true, "handoff_group": "from-agent"}))
+	data, err = desktopclient.AgentCall(context.Background(), s.configPath, "claude-accounts.change", parityJSON(t, map[string]any{"action": "update", "id": firstID, "enabled": true, "handoff_group": "from-agent"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +361,7 @@ func TestAgentParityClaudeSchedulingPointerValues(t *testing.T) {
 	if !view.Accounts[0].Enabled || view.Accounts[0].HandoffGroup != "from-agent" {
 		t.Fatal("UI missed Agent pointer-field update")
 	}
-	_, err = AgentCall(context.Background(), s.configPath, "claude-accounts.change", parityJSON(t, map[string]any{"action": "scheduling", "scheduling": map[string]any{"mode": "sequential", "switch_policy": "wait"}, "order": []string{secondID, firstID}}))
+	_, err = desktopclient.AgentCall(context.Background(), s.configPath, "claude-accounts.change", parityJSON(t, map[string]any{"action": "scheduling", "scheduling": map[string]any{"mode": "sequential", "switch_policy": "wait"}, "order": []string{secondID, firstID}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +381,7 @@ func TestAgentParityClaudeSchedulingPointerValues(t *testing.T) {
 		{"action": "scheduling", "scheduling": map[string]any{"mode": "sequential", "switch_policy": "wait", "unknown": true}},
 	} {
 		body, _ := os.ReadFile(filepath.Join(s.profile, "claude-accounts.json"))
-		if _, err := AgentCall(context.Background(), s.configPath, "claude-accounts.change", parityJSON(t, input)); err == nil {
+		if _, err := desktopclient.AgentCall(context.Background(), s.configPath, "claude-accounts.change", parityJSON(t, input)); err == nil {
 			t.Fatal("Agent accepted invalid nested/pointer value", input)
 		}
 		parityUI(t, s, "POST", "/api/claude-accounts", input, 400)

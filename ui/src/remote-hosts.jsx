@@ -196,7 +196,7 @@ function Environment({ context, refresh, children }) {
   const ready = (local && !localLost) || active;
   const [expanded, setExpanded] = useState(false);
   const [hosts, setHosts] = useState([]);
-  const [selected, setSelected] = useState(context.host_id || recent());
+  const [chosen, setSelected] = useState(context.host_id || recent());
   const [form, setForm] = useState(null);
   const [importSSH, setImportSSH] = useState(false);
   const [remove, setRemove] = useState(null);
@@ -224,13 +224,15 @@ function Environment({ context, refresh, children }) {
   const defaultLocal = mayEnterLocal && (!context.window_only || (windowOnlyChooser && !context.candidate && existingLocal));
   const showHosts = expanded || (!ready && !defaultLocal && !windowOnlyChooser);
   const candidate = gateway ? context.candidate : null;
-  const verifying = candidate?.connection?.state === "connecting";
   const attempt = candidate?.connection || (!gateway ? context.connection : null);
+  const verifying = attempt?.state === "connecting";
+  const remoteLost = remote && !active && (gateway || !verifying);
   const connection = attempt?.state === "failed" && attempt.connection_id && attempt.connection_id === obsoleteFailure
     ? null : attempt;
+  const connectionHostID = connection?.host_id || candidate?.host_id;
+  const selected = !gateway && verifying && connectionHostID ? connectionHostID : chosen;
   const host = hosts.find((item) => item.id === selected);
   const hostConnected = Boolean(active && host?.id === context.host_id);
-  const connectionHostID = connection?.host_id || candidate?.host_id;
   const pinnedFailure =
     connectionHostID === selected &&
     connection?.host_key &&
@@ -425,6 +427,7 @@ function Environment({ context, refresh, children }) {
     setPassword("");
     if (!gateway) {
       const old = context.connection;
+      if (old?.state === "connecting") return;
       if (mode === "local")
         await api("/client/local", { connection_id: old?.connection_id || "" });
       else {
@@ -668,7 +671,7 @@ function Environment({ context, refresh, children }) {
                   className="icon-button"
                   aria-label={tr("添加远程主机")}
                   title={tr("添加远程主机")}
-                  disabled={Boolean(busy)}
+                  disabled={Boolean(busy) || (!gateway && verifying)}
                   onClick={() => setForm({ host: null })}
                 >
                   <Plus size={16} />
@@ -822,14 +825,14 @@ function Environment({ context, refresh, children }) {
                     )}
                   </div>
                 )}
-              {remote && !active && !connection?.message && (
+              {remoteLost && !connection?.message && (
                 <p className="ssh-help" role="status">
                   {tr("连接已断开。请重新连接并核对云端任务。")}
                 </p>
               )}
-              {gateway && candidate && !decision && (
+              {!decision && (candidate || (!gateway && verifying)) && (
                 <>
-                  {candidate.connection?.state === "connected" && !busy && (
+                  {candidate?.connection?.state === "connected" && !busy && (
                     <button
                       onClick={() => act("verify", () => verified(candidate))}
                     >
@@ -837,8 +840,10 @@ function Environment({ context, refresh, children }) {
                     </button>
                   )}
                   <button
-                    disabled={decisionBusy}
-                    onClick={() => cancel().catch((e) => setError(e.message))}
+                    disabled={gateway ? decisionBusy : Boolean(busy)}
+                    onClick={() => gateway
+                      ? cancel().catch((e) => setError(e.message))
+                      : act("disconnect", disconnect)}
                   >
                     {tr("取消此次连接")}
                   </button>
@@ -861,7 +866,7 @@ function Environment({ context, refresh, children }) {
               <h1>
                 {localLost
                   ? tr("重新连接本机工作台")
-                  : remote && !active
+                  : remoteLost
                     ? tr("重新连接 SSH 主机")
                     : defaultLocal ? tr("本机工作台连接未完成") : windowOnlyChooser ? tr("选择工作环境") : tr("连接 SSH 主机")}
               </h1>

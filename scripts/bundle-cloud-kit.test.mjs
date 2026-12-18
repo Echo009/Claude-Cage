@@ -73,3 +73,16 @@ test("Windows 预取依赖只列出需要在线构建的架构", t => {
   assert.match(amd.file, /linux-amd64/);
   assert.deepEqual(second, arm);
 });
+
+test("轻量客户端拒绝摘要正确但无法验证服务程序的离线包", t => {
+  const { root, env, files } = offlineKits(t);
+  // An empty tar must reach the executable check, even when the checksum matches.
+  const empty = Buffer.alloc(1024);
+  writeFileSync(files.amd64, empty);
+  writeFileSync(files.amd64 + ".sha256", createHash("sha256").update(empty).digest("hex") + "\n");
+  const dest = path.join(root, "client");
+  const result = spawnSync(process.execPath, [script, "--container-only", dest], { env, encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /cloud kit has no matching server binary/);
+  assert.deepEqual(readdirSync(dest), []);
+});

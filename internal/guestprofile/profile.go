@@ -13,32 +13,14 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 const Filename = "guest-profile.json"
 
-// Empty fields request a random value; WebGL defaults to native behavior.
-type Options struct {
-	Hostname         string `json:"hostname"`
-	Username         string `json:"username"`
-	WorkHome         string `json:"work_home,omitempty"`
-	BrowserHome      string `json:"browser_home,omitempty"`
-	GraphicsBackend  string `json:"graphics_backend,omitempty"`
-	GPUBackend       string `json:"gpu_backend,omitempty"`
-	AudioModel       string `json:"audio_model,omitempty"`
-	BrowserUsername  string `json:"browser_username"`
-	AudioName        string `json:"audio_name"`
-	AudioDescription string `json:"audio_description"`
-	DisplayWidth     int    `json:"display_width"`
-	DisplayHeight    int    `json:"display_height"`
-	BrowserWidth     int    `json:"browser_width"`
-	BrowserHeight    int    `json:"browser_height"`
-	ExtensionName    string `json:"extension_name"`
-	WebGL            string `json:"webgl"`
-	Canvas           string `json:"canvas"`
-}
+type Options controlapi.GuestOptions
 
 type Profile struct {
 	Version int `json:"version"`

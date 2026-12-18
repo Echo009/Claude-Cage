@@ -124,7 +124,7 @@ test("container desktops remain visible but cannot open or poll, while ordinary 
   const app = { key: "app:editor/ui", kind: "desktop-app" };
   const view = { key: "editor/docs" };
   const pages = [app, view];
-  const remote = pluginNavigation(pages, app.key, { account_desktops_supported: false });
+  const remote = pluginNavigation(pages, app.key, { account_desktops_supported: true, plugin_desktops_supported: false });
   assert.equal(remote.pages[0].unsupported, true);
   assert.equal(remote.openPage, undefined);
   assert.deepEqual(remote.desktopAppPages, []);

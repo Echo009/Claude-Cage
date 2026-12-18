@@ -22,7 +22,7 @@ Windows ARM64 暂不支持。Windows 家庭版同样可用：在“启用或关�
 ## 环境里有什么
 
 - **终端与 Claude Code。** 终端使用 Linux 工具链，随环境安装 Git、Python、Node.js、编译工具、GitHub CLI 和 mise。
-- **浏览器。** Chromium 运行在环境内，用于登录、授权和预览开发服务，见[浏览器与网站数据](browser.md)。
+- **浏览器。** Firefox 运行在环境内，用于登录、授权和预览开发服务，见[浏览器与网站数据](browser.md)。
 - **编辑器。** code-server 在工作台标签页中打开项目文件。
 - **Claude Desktop。** 需要时在工作台安装官方 Linux 版，见[Claude Desktop](desktop.md)。需要额外虚拟机的 Cowork 暂不支持。
 - **插件与插件市场。** 通过侧栏「插件」打开开放插件市场（`cage-plugins`），按需安装主机或环境内插件（**插件 = MCP + 扩展**），让环境里的 Claude 安全、受控地调用本机能力（如屏幕键鼠、Office 文档、Blender、命令执行等），或为工作台增加自定义沙箱页面。主机插件默认受权限声明与确认弹窗保护，见[插件与插件市场](plugins.md)与[插件开发规范](https://github.com/Lee-xeo/Claude-Cage/blob/main/docs/plugins.md)。

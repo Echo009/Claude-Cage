@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestBrowserPreferencesPatchAndFailure(t *testing.T) {
@@ -88,7 +90,7 @@ func TestLocalExtensionImportCopiesProgramOnly(t *testing.T) {
 	write(filepath.Join(directory, "main.js"), `globalThis.testExtension=true`)
 	write(filepath.Join(profile, "Cookies"), "PRIVATE_COOKIE_FIXTURE")
 	write(filepath.Join(profile, "Preferences"), `{"unrelated_secret":"PRIVATE_PROFILE_FIXTURE"}`)
-	profiles := scanLocalBrowserProfiles([]localBrowserRoot{{"Edge", root}})
+	profiles := desktopclient.ScanLocalBrowserProfiles([]desktopclient.LocalBrowserRoot{{Name: "Edge", Path: root}})
 	if len(profiles) != 1 || profiles[0].Name != "工作配置" || len(profiles[0].Extensions) != 1 {
 		t.Fatalf("scan: %+v", profiles)
 	}
@@ -100,7 +102,7 @@ func TestLocalExtensionImportCopiesProgramOnly(t *testing.T) {
 	if bytes.Contains(encoded, []byte(root)) || bytes.Contains(encoded, []byte("PRIVATE_")) {
 		t.Fatal("inventory exposed filesystem path or profile data")
 	}
-	data, err := packageLocalExtension(extension)
+	data, err := desktopclient.PackageLocalExtension(extension)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +130,7 @@ func TestImportedExtensionStates(t *testing.T) {
 		{nil, `[]`, true, true}, {nil, `["1"]`, false, true}, {nil, `0`, true, true}, {nil, `8`, false, true},
 		{&enabled, ``, true, true}, {&disabled, ``, false, true}, {nil, ``, false, false}, {&disabled, `[]`, false, true},
 	} {
-		actual, known := importedExtensionState(tc.state, json.RawMessage(tc.reasons))
+		actual, known := desktopclient.ImportedExtensionState(tc.state, json.RawMessage(tc.reasons))
 		if actual != tc.enabled || known != tc.known {
 			t.Fatalf("state %v reasons %q = %v,%v", tc.state, tc.reasons, actual, known)
 		}

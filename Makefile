@@ -114,7 +114,7 @@ assets:
 test: test-go
 
 test-go:
-	$(GO) test -tags $(TAGS) . ./cmd/... ./internal/...
+	$(GO) test -tags $(TAGS) . ./cmd/... ./internal/... github.com/Lee-xeo/Claude-Cage/shared/...
 ifeq ($(GOOS)-$(CGO_ENABLED),darwin-1)
 	$(GO) test github.com/Code-Hex/vz/v3
 endif

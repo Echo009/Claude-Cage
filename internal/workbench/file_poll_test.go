@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 )
 
@@ -259,7 +260,7 @@ func TestOpenDownloadedFileAcceptsCaseInsensitiveParentOnNoCaseFS(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := openDownloadedFile(filepath.Join(realDir, "report.txt"))
+	f, err := desktopclient.OpenDownloadedFile(filepath.Join(realDir, "report.txt"))
 	if err != nil {
 		t.Fatalf("openDownloadedFile failed on real path: %v", err)
 	}
@@ -268,7 +269,7 @@ func TestOpenDownloadedFileAcceptsCaseInsensitiveParentOnNoCaseFS(t *testing.T) 
 	// On case-insensitive filesystems (macOS/Windows), differing case in parent path must still succeed.
 	if paths.NoCase() {
 		altDir := filepath.Join(filepath.Dir(realDir), strings.ToLower(filepath.Base(realDir)))
-		f, err := openDownloadedFile(filepath.Join(altDir, "report.txt"))
+		f, err := desktopclient.OpenDownloadedFile(filepath.Join(altDir, "report.txt"))
 		if err != nil {
 			t.Fatalf("openDownloadedFile rejected case-different parent on NoCase FS: %v", err)
 		}

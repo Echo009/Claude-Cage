@@ -7,14 +7,15 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/uilocale"
 )
 
 func TestInterfaceLanguageStaysOnDesktopProfile(t *testing.T) {
 	s := testServer(t)
-	s.remote = newRemoteGateway(s.profile)
-	s.remote.setRemote(true)
-	t.Cleanup(s.remote.close)
+	s.remote = desktopclient.NewGateway(s.profile)
+	s.remote.SetRemote(true)
+	t.Cleanup(s.remote.Close)
 	desktop := t.TempDir()
 	s.appUpdateConfigPath = filepath.Join(desktop, "config.json")
 	endpoint := "/api/client/language"

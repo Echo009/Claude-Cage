@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestDesktopLocalProbeLeavesColdProfileUntouched(t *testing.T) {
@@ -24,7 +26,7 @@ func TestDesktopLocalProbeLeavesColdProfileUntouched(t *testing.T) {
 	if err != nil || !st.Available || !st.Known || st.Running || st.ServiceRunning {
 		t.Fatalf("cold probe: %+v %v", st, err)
 	}
-	if _, err = d.Attach(context.Background(), "departed-controller"); !errors.Is(err, errControllerUnavailable) {
+	if _, err = d.Attach(context.Background(), "departed-controller"); !errors.Is(err, desktopclient.ErrControllerUnavailable) {
 		t.Fatalf("window-only attach to a stopped service: %v", err)
 	}
 	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
@@ -411,21 +413,21 @@ func TestDesktopLocalReleaseStaleSessionPreservesRunningVM(t *testing.T) {
 }
 
 func TestSessionChangedHelper(t *testing.T) {
-	orig := desktopSessionID
-	t.Cleanup(func() { desktopSessionID = orig })
+	orig := desktopclient.DesktopSessionID
+	t.Cleanup(func() { desktopclient.DesktopSessionID = orig })
 
-	desktopSessionID = func() string { return "darwin-gui:111303" }
-	if sessionChanged("") {
+	desktopclient.DesktopSessionID = func() string { return "darwin-gui:111303" }
+	if desktopclient.SessionChanged("") {
 		t.Fatal("empty controller session should not trigger handoff")
 	}
-	if sessionChanged("darwin-gui:111303") {
+	if desktopclient.SessionChanged("darwin-gui:111303") {
 		t.Fatal("matching session should not trigger handoff")
 	}
-	if !sessionChanged("darwin-gui:100002") {
+	if !desktopclient.SessionChanged("darwin-gui:100002") {
 		t.Fatal("mismatched session should trigger handoff")
 	}
-	desktopSessionID = func() string { return "" }
-	if sessionChanged("darwin-gui:100002") {
+	desktopclient.DesktopSessionID = func() string { return "" }
+	if desktopclient.SessionChanged("darwin-gui:100002") {
 		t.Fatal("empty current session should not trigger handoff")
 	}
 }

@@ -328,10 +328,12 @@ func execute(ctx context.Context, command, shell, dir, stdin string, extraEnv ma
 	}
 
 	result := commandOutput{Output: output.String(), Truncated: output.truncated()}
+	// Freeze the command outcome before checking for surviving processes.
 	// Checking also releases the Windows accounting handle, even on timeout.
+	ctxErr := ctx.Err()
 	remaining := checkGroup != nil && checkGroup()
-	if ctx.Err() != nil {
-		result.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+	if ctxErr != nil {
+		result.TimedOut = errors.Is(ctxErr, context.DeadlineExceeded)
 		result.ExitCode = -1
 		return result, nil
 	}

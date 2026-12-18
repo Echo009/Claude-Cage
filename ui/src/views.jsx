@@ -1,5 +1,5 @@
 import { isMac, terminalModifier, shortcutKey } from "./platform.mjs";
-import { terminalZoomAction } from "./workbench-shortcuts.mjs";
+import { macTerminalEditingInput, terminalZoomAction } from "./workbench-shortcuts.mjs";
 import React, {
   useEffect,
   useRef,
@@ -22,6 +22,7 @@ import { terminalClipboardText } from "./terminal-clipboard.mjs";
 import { openTerminalStream } from "./terminal-stream.mjs";
 import { sendFiles, shellFilePaths } from "./file-transfer";
 import { installRemoteInput } from "./remote-input";
+import { desktopInputChannel } from "./desktop-input-channel.mjs";
 import { desktopTextInput } from "./desktop-text-input.mjs";
 import { useWindowVisibility } from "./window-visibility";
 import { followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
@@ -100,6 +101,10 @@ export const RemoteView = forwardRef(function RemoteView(
     };
     const desktopPrefix = desktop ? "/claude-desktop" : "";
     const credentials = new AbortController();
+    const desktopChannel = desktop ? desktopInputChannel(
+      () => new WebSocket(runtimeSocketURL("/claude-desktop/input")),
+      { legacyRequest: value => api("/input", { target: "desktop", id: "desktop", ...value }, "POST", {}, { signal: credentials.signal }) },
+    ) : null;
     api(`${desktopPrefix}/vnc-credentials`, undefined, "GET", {}, { signal: credentials.signal })
       .then(({ password, display_scale, dynamic_scale, pixel_wheel }) => {
         if (disposed) return;
@@ -142,7 +147,7 @@ export const RemoteView = forwardRef(function RemoteView(
           });
           displayResize.current = sizing;
           const desktopText = desktop && desktopTextInput(
-            client, value => api("/input", { target: "desktop", id: "desktop", ...value }),
+            client, desktopChannel?.request,
             committed => !disposed && (committed || current.current.visible),
             () => window.cageSharedClipboardActive,
           );
@@ -208,7 +213,8 @@ export const RemoteView = forwardRef(function RemoteView(
               if (value.mode !== "cancel" && (disposed || !current.current.visible ||
                   (desktop ? "desktop" : current.current.tabId) !== id))
                 throw new Error("输入位置已切换，请重新输入");
-              const result = await api("/input", { target: desktop ? "desktop" : "browser", id, ...value });
+              const result = desktop ? await desktopChannel.request(value)
+                : await api("/input", { target: "browser", id, ...value });
               if (value.mode !== "cancel" && !result.available)
                 throw new Error("输入位置已失去焦点，请重新输入");
               return result;
@@ -229,6 +235,7 @@ export const RemoteView = forwardRef(function RemoteView(
           if (current.current.visible && !document.activeElement?.closest(".chrome")) client.focus();
         });
         client.addEventListener("disconnect", () => {
+          desktopChannel?.dispose();
           keys?.stop();
           if (disposed) return;
           input.current?.dispose();
@@ -247,6 +254,7 @@ export const RemoteView = forwardRef(function RemoteView(
     return () => {
       disposed = true;
       credentials.abort();
+      desktopChannel?.dispose();
       sizing?.dispose();
       displayResize.current = null;
       clearTimeout(reconnectTimer);
@@ -629,6 +637,11 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       },
     });
     terminal.attachCustomKeyEventHandler((event) => {
+      // macOS can emit this keydown when switching input sources. Let the
+      // following compositionend commit the text once, without an early flush.
+      if (isMac && event.type === "keydown" && event.isComposing && event.key === "Unidentified" && event.keyCode === 0) {
+        return false;
+      }
       if (event.key === "Enter" && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey &&
           !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
@@ -641,6 +654,12 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
         return false;
       }
       if (event.type !== "keydown") return true;
+      const editingInput = macTerminalEditingInput(event, terminal.buffer.active.type);
+      if (editingInput !== null) {
+        event.preventDefault();
+        terminal.input(editingInput, true);
+        return false;
+      }
       const key = shortcutKey(event);
       const claudeImagePaste = ((session.terminalKind || session.kind) === "claude" || session.cli_session_id) &&
         event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && key === "v";
@@ -733,7 +752,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       {(!connected || (!screenReady && !preparing)) && (
         <div className="terminal-note">
           {session.closed
-            ? session.login_notice || tr("终端会话已结束。可点击项目右侧的终端图标新建终端。")
+            ? session.login_notice ? tr(session.login_notice) : tr("终端会话已结束。可点击项目右侧的终端图标新建终端。")
             : tr("正在连接终端…")}
           {!session.closed && !connected && (
             <button onClick={() => { setScreenReady(false); socket.current?.reconnect(); }}>

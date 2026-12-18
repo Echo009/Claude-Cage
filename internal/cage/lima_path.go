@@ -6,9 +6,9 @@ import (
 	"path/filepath"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
-	"github.com/lima-vm/lima/v2/pkg/limatype/filenames"
-	"github.com/lima-vm/lima/v2/pkg/osutil"
+	"github.com/Lee-xeo/Claude-Cage/shared/socketpath"
 )
 
 const (
@@ -30,7 +30,7 @@ func ProfileLimaHome(profile string, custom bool) (string, error) {
 	}
 	// Resolve junctions and symlinks, including the existing prefix before
 	// the first create, so Lima sees the same home before and after creation.
-	real, err := StoragePhysicalPath(filepath.Join(profile, "state", "lima"))
+	real, err := storagepath.Physical(filepath.Join(profile, "state", "lima"))
 	if err != nil {
 		return "", errors.New("无法解析 Lima 存储目录，请检查环境存储及其链接。")
 	}
@@ -40,17 +40,17 @@ func ProfileLimaHome(profile string, custom bool) (string, error) {
 // ValidateLimaSocketPath takes an instance directory as seen by Lima. The
 // trailing NUL must fit as well. Report lengths without exposing the path.
 func ValidateLimaSocketPath(instanceDir string) error {
-	n := len(filepath.Join(instanceDir, filenames.LongestSock))
-	if n < osutil.UnixPathMax {
+	n := len(filepath.Join(instanceDir, socketpath.LongestSock))
+	if n < socketpath.UnixPathMax {
 		return nil
 	}
-	return fmt.Errorf("%w（需要 %d 字节，最多 %d 字节）。%s", ErrLimaSocketPathTooLong, n, osutil.UnixPathMax-1, LimaSocketPathHelp)
+	return fmt.Errorf("%w（需要 %d 字节，最多 %d 字节）。%s", ErrLimaSocketPathTooLong, n, socketpath.UnixPathMax-1, LimaSocketPathHelp)
 }
 
 // ValidateProfileLimaSocketPaths checks all the instances this profile needs
 // to create an environment. It reads the storage record without modifying it.
 func ValidateProfileLimaSocketPaths(profile string) error {
-	record, err := readStorageRecord(profile)
+	record, err := storagepath.ReadRecord(profile)
 	if err != nil {
 		return errors.New("无法读取 Cage 环境存储配置，请在设置中检查环境存储。")
 	}

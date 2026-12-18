@@ -34,6 +34,7 @@ func TestProxyImportAPIReportsPartialSuccessAndProtectsRefresh(t *testing.T) {
 	content := `proxies:
  - {name: hopping, type: hysteria2, server: example.com, port: 35000, password: private-node-password, mport: 35000-39000, pinSHA256: "` + pin + `"}
  - {name: unsupported, type: socks5, server: example.com, port: 1080, INTERFACE_NAME: private-field-value}
+ - {name: invalid, type: http, server: "https://private-endpoint/", port: 80}
 `
 	mutate := func(action string, input proxyInput) Job {
 		t.Helper()
@@ -67,10 +68,10 @@ func TestProxyImportAPIReportsPartialSuccessAndProtectsRefresh(t *testing.T) {
 			Skipped  int    `json:"skipped"`
 		} `json:"proxy_import"`
 	}
-	if json.Unmarshal(wJob.Body.Bytes(), &result) != nil || result.Import.ID != src.ID || result.Import.Imported != 1 || result.Import.Skipped != 1 || !strings.Contains(job.Message, "已导入 1 个节点，跳过 1 个") || strings.Contains(wJob.Body.String(), "private-") {
+	if json.Unmarshal(wJob.Body.Bytes(), &result) != nil || result.Import.ID != src.ID || result.Import.Imported != 1 || result.Import.Skipped != 2 || !strings.Contains(job.Message, "已导入 1 个节点，跳过 2 个") || strings.Contains(wJob.Body.String(), "private-") {
 		t.Fatalf("missing or unsafe import result: %s", wJob.Body.String())
 	}
-	if len(src.Nodes) != 1 || len(src.Skipped) != 1 || src.Nodes[0].Config["fingerprint"] != pin {
+	if len(src.Nodes) != 1 || len(src.Skipped) != 2 || src.Nodes[0].Config["fingerprint"] != pin {
 		t.Fatal("API import lost the valid node, certificate pin or skipped-node report")
 	}
 	w := request(s, "GET", "/api/proxy", s.origin, "", true)
@@ -82,10 +83,10 @@ func TestProxyImportAPIReportsPartialSuccessAndProtectsRefresh(t *testing.T) {
 			Skipped []managedproxy.NodeIssue `json:"skipped"`
 		}
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || len(view.Sources[1].Skipped) != 1 || view.Sources[1].Skipped[0].Index != 2 {
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || len(view.Sources[1].Skipped) != 2 || view.Sources[1].Skipped[0].Index != 2 || view.Sources[1].Skipped[1].Index != 3 {
 		t.Fatal("status lost node import diagnostics", err, w.Body.String())
 	}
-	for _, secret := range []string{"private-node-password", "private-field-value", pin, p.Auth} {
+	for _, secret := range []string{"private-node-password", "private-field-value", "private-endpoint", pin, p.Auth} {
 		if strings.Contains(w.Body.String(), secret) {
 			t.Fatal("status leaked subscription credentials or field values")
 		}

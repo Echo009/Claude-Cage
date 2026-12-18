@@ -90,15 +90,22 @@ func (o Options) ValidatePlatform(platform string) error {
 	return nil
 }
 
+// EffectiveGraphicsBackend resolves the graphics backend requested by the profile.
+func (p *Profile) EffectiveGraphicsBackend() string {
+	if p == nil || p.WebGL == "disabled" {
+		return "auto"
+	}
+	if p.GraphicsBackend != "" && p.GraphicsBackend != "auto" {
+		return p.GraphicsBackend
+	}
+	if p.GPUBackend == "venus" {
+		return "vulkan"
+	}
+	return "auto"
+}
+
 func (p *Profile) GraphicsFlags() []string {
-	if p == nil {
-		return nil
-	}
-	backend := p.GraphicsBackend
-	if p.GPUBackend == "venus" && p.WebGL != "disabled" && (backend == "" || backend == "auto") {
-		backend = "vulkan"
-	}
-	switch backend {
+	switch backend := p.EffectiveGraphicsBackend(); backend {
 	case "metal", "d3d11", "vulkan":
 		return []string{"--use-gl=angle", "--use-angle=" + backend, "--enable-zero-copy"}
 	case "opengl":

@@ -3,7 +3,12 @@ package qemu
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lima-vm/lima/v2/pkg/limatype"
@@ -23,8 +28,35 @@ func TestVenusHostKernel(t *testing.T) {
 			t.Errorf("kernel %q with minimum 6.%d: got %v, want %v", tc.release, tc.minor, got, tc.want)
 		}
 	}
-	if _, _, err := checkVenusHost(context.Background(), "", limatype.AARCH64); err == nil {
+	if _, _, err := checkVenusHost(context.Background(), "", nil, limatype.AARCH64); err == nil {
 		t.Fatal("accepted an unsupported Venus guest architecture")
+	}
+}
+
+func TestVenusRejectsQEMUExtraArgumentsBeforeProbing(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("Venus requires an x86-64 Linux host")
+	}
+	executable := filepath.Join(t.TempDir(), "qemu-fixture")
+	if err := os.WriteFile(executable, []byte("#!/bin/sh\necho fixture-reached >&2\nexit 99\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QEMU_SYSTEM_X86_64", `"`+executable+`" -no-reboot`)
+	arch, system, display := limatype.X8664, limatype.LINUX, VenusDisplay
+	config := Config{LimaYAML: &limatype.LimaYAML{Arch: &arch, OS: &system}}
+	config.LimaYAML.Video.Display = &display
+	if err := CheckVenusHost(t.Context(), arch); !errors.Is(err, errVenusQEMUArgs) {
+		t.Fatalf("preflight returned %v", err)
+	}
+	if _, _, err := Cmdline(t.Context(), config); !errors.Is(err, errVenusQEMUArgs) {
+		t.Fatalf("launch returned %v", err)
+	}
+	if exe, args, err := Exe(arch); err != nil || exe != executable || !slices.Equal(args, []string{"-no-reboot"}) {
+		t.Fatalf("default QEMU command resolution changed: %q %v %v", exe, args, err)
+	}
+	display = "none"
+	if _, _, err := Cmdline(t.Context(), config); err == nil || !strings.Contains(err.Error(), "fixture-reached") {
+		t.Fatalf("default launch did not reach the configured QEMU executable: %v", err)
 	}
 }
 

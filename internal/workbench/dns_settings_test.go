@@ -147,17 +147,6 @@ func TestSettingsDNSCheckRouteAndAgentCapabilityAreReadOnly(t *testing.T) {
 		t.Fatalf("invalid DoH URL not rejected: %d %s", w.Code, w.Body.String())
 	}
 
-	// Verify settings.dns_check is registered in agent operations.
-	var found bool
-	for _, op := range AgentOperations() {
-		if op.Name == "settings.dns_check" && op.path == "/api/settings/dns-check" && op.method == "POST" {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatal("settings.dns_check missing from AgentOperations")
-	}
 }
 
 func TestBootstrapDNSReplacementPreflightsCandidateCoreAndPreservesIsolation(t *testing.T) {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { collectDeviceObservation } from "./device-observation.mjs";
 
-// A settings sample shares Chromium with tab creation. Give it longer than the
+// A settings sample shares Firefox with tab creation. Give it longer than the
 // 4.5s command default so a tab that just finished opening can still be read
 // inside the host's audit budget, without holding the sample open indefinitely.
 export const settingsReadTimeout = 8000;
@@ -14,7 +14,7 @@ async function openSettingsTarget(cdp, url, timeout = settingsReadTimeout) {
   } catch (error) {
     if (!/no browser is open/i.test(error?.message || "")) throw error;
     // When all normal tabs are closed (or only private/login windows remain),
-    // open a minimized default-profile window so Chromium still applies the
+    // open a minimized default-profile window so Firefox still applies the
     // profile's renderer preferences without flashing over the workspace.
     return cdp("Target.createTarget", {
       url, background: true, newWindow: true, windowState: "minimized",
@@ -23,10 +23,9 @@ async function openSettingsTarget(cdp, url, timeout = settingsReadTimeout) {
 }
 
 // Read settings in a background blank page in the user profile, excluded from
-// Cage's tab strip. Chromium's hidden-target path skips the profile's renderer
-// preferences and reads UI-locale defaults even in the default context.
+// Cage's tab strip. Keep the network probe in its own user context.
 async function readBrowserSettings(cdp, exclusions, expectedTimezone, device) {
-  const url = `about:blank#cage-settings-${randomUUID()}`;
+  const url = `about:blank#settings-${randomUUID()}`;
   // Target events can arrive before the createTarget reply.
   exclusions.add(url);
   let targetId;
@@ -64,7 +63,7 @@ async function readBrowserSettings(cdp, exclusions, expectedTimezone, device) {
   }
 }
 
-// Record the command at the call site. Chromium's error text may contain a
+// Record the command at the call site. Firefox error text may contain a
 // URL or local path and cannot be used as the failure stage.
 class AuditCommandError extends Error {
   constructor(method, cause) {
@@ -107,7 +106,7 @@ export async function auditBrowser(
     if (network) {
       const navigation = await cdp(
         "Page.navigate",
-        { url: "http://198.18.0.254/" },
+        { url: "http://198.18.0.254/browser-check" },
         sessionId,
         15000,
       );

@@ -6,6 +6,7 @@
 <script>
 (async () => {
   const args = new URLSearchParams(location.hash.slice(1));
+  if (!args.has("report")) return;
   const report = new URL(args.get("report"));
   if (report.protocol !== "http:" || report.hostname !== "127.0.0.1" || !report.port ||
       report.username || report.password || report.search || report.hash || !/^\/[0-9a-f]{48}$/.test(report.pathname)) return;

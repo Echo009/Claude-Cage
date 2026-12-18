@@ -4,56 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
-	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
-	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
-const (
-	jobInitiatorHeader  = "X-Cage-Initiator"
-	jobInitiatorAgent   = "agent"
-	jobInitiatorDesktop = "desktop"
-	jobInitiatorSetup   = "setup"
-)
+type ProxyImportResult = controlapi.ProxyImportResult
 
-// Detailed node diagnostics stay in proxy.status, out of every status poll.
-type ProxyImportResult struct {
-	SourceID string `json:"source_id"`
-	Imported int    `json:"imported"`
-	Skipped  int    `json:"skipped"`
-}
-
-type Job struct {
-	ProxyImport        *ProxyImportResult `json:"proxy_import,omitempty"`
-	ProxyCheckPending  bool               `json:"proxy_check_pending,omitempty"`
-	Canceled           bool               `json:"canceled,omitempty"`
-	NetworkCheckFailed bool               `json:"network_check_failed,omitempty"`
-	SettingsSaved      bool               `json:"settings_saved,omitempty"`
-	SetupProgress      *SetupProgress     `json:"setup_progress,omitempty"`
-	ID                 string             `json:"id"`
-	Kind               string             `json:"kind"`
-	Target             string             `json:"target,omitempty"`
-	Initiator          string             `json:"initiator,omitempty"`
-	Running            bool               `json:"running"`
-	Message            string             `json:"message"`
-	Error              string             `json:"error,omitempty"`
-	Recovery           string             `json:"recovery,omitempty"`
-	Workspace          string             `json:"workspace,omitempty"`
-	Log                string             `json:"log,omitempty"`
-	// SupersededBy names the job that replaced this one; a running job
-	// replaced by a stop is recorded as canceled.
-	SupersededBy string `json:"superseded_by,omitempty"`
-	// CanceledBy names the initiator ("agent", "desktop", "setup") that
-	// canceled or superseded this job.
-	CanceledBy string `json:"canceled_by,omitempty"`
-	// A failed core start rolls back to this revision. Only its stopped
-	// proxy may use this job's error to explain why it is offline.
-	stoppedProxyRevision string
-}
+type Job = controlapi.Job
 
 var (
 	errJobBusy    = errors.New("另一个操作仍在进行，请稍候")
@@ -240,7 +205,7 @@ func (m *jobManager) finishLocked(execution *jobExecution, err error) {
 			diagnostics.Log("info", "task", m.state.Kind+" canceled")
 		}
 	case err != nil:
-		m.state.stoppedProxyRevision = execution.stoppedProxyRevision
+		m.state.StoppedProxyRevision = execution.stoppedProxyRevision
 		m.state.Error = usererror.Display(jobName(m.state.Kind), err, "打开“操作详情”查看失败记录；仍无法处理时，"+failureHelp).Error()
 		var projectFailure *projectShareError
 		if errors.As(err, &projectFailure) {
@@ -381,7 +346,7 @@ func (m *jobManager) close() {
 	m.closed = true
 	if m.cancel != nil {
 		if m.cancelBy == "" {
-			m.cancelBy = jobInitiatorDesktop
+			m.cancelBy = desktopclient.JobInitiatorDesktop
 		}
 		m.cancel()
 	}

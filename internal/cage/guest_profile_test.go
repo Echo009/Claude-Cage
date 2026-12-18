@@ -23,7 +23,7 @@ func TestConfiguredGuestScripts(t *testing.T) {
 				t.Fatalf("%s retains %q", name, bad)
 			}
 		}
-		for _, want := range []string{`"-u", "alex", "/usr/local/libexec/native-input"`, "sudo -H -u web xdg-mime", "User=web\n", "/home/alex", "--window-size=1280,720", "--disable-reading-from-canvas", "--disable-webgl", "browser-panes-" + p.ExtensionSuffix, `"name": "My Tab Layout"`, "source_name=speaker123_input", `source_properties="device.description='USB Speakers'"`, "set-default-source speaker123_input", "/usr/local/libexec/audio-input", "1920x1080"} {
+		for _, want := range []string{`"-u", "alex", "/usr/local/libexec/native-input"`, "sudo -H -u web xdg-mime", "User=web\n", "/home/alex", `"webgl.disabled": true`, "/home/web/.mozilla/firefox/default", "uid=$(id -u web)", "source_name=speaker123_input", `source_properties="device.description='USB Speakers'"`, "set-default-source speaker123_input", "/usr/local/libexec/audio-input", "1920x1080"} {
 			if !strings.Contains(script, want) {
 				t.Fatalf("%s misses %q", name, want)
 			}
@@ -66,7 +66,7 @@ func TestVirGLProvisioningAndCustomHomes(t *testing.T) {
 		if !installed {
 			t.Fatalf("%s has no TigerVNC installation before the DRI3 check", name)
 		}
-		for _, want := range []string{"/home/projects", "/home/browsing", "--use-angle=gl", "/usr/bin/Xtigervnc :77 -rendernode /dev/dri/renderD128"} {
+		for _, want := range []string{"/home/projects", "/home/browsing", "/home/browsing/.mozilla/firefox/default", "/usr/bin/Xtigervnc :77 -rendernode /dev/dri/renderD128"} {
 			if !strings.Contains(script, want) {
 				t.Fatalf("%s misses the configured graphics/home path %q", name, want)
 			}
@@ -108,7 +108,7 @@ func TestVenusProvisioningGrantsBrowserRenderAccess(t *testing.T) {
 		if helper < 0 || helper >= strings.Index(script, "# CAGE_VENUS_SETUP") || strings.Count(script, "cage_apt_get() {") != 1 {
 			t.Fatalf("%s must define the shared APT helper once before configuring Venus", name)
 		}
-		for _, want := range []string{`usermod -a -G "$cage_render_group" web`, `"--use-angle=vulkan"`} {
+		for _, want := range []string{`usermod -a -G "$cage_render_group" web`, `/usr/local/lib/firefox.mjs`} {
 			if !strings.Contains(script, want) {
 				t.Fatalf("%s misses %q", name, want)
 			}

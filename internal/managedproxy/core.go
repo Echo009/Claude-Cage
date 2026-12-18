@@ -152,7 +152,18 @@ func validateCoreConfig(parent context.Context, profile, core, dir, config strin
 	host.HideCommandWindow(cmd)
 	cmd.Env = coreEnvironment(dir)
 	log := diagnostics.New(profile)
-	output := log.Stream("proxy-validation", "error")
+	// Mihomo also prints "test failed" on file I/O errors. Require a proxy
+	// parser diagnostic for this candidate before suggesting a node edit.
+	var proxyError, rejected bool
+	output := diagnostics.NewStreamWithConsumer(log, "proxy-validation", "error", nil, func(line string) bool {
+		if strings.Contains(line, ` level=error msg="proxy `) {
+			proxyError = true
+		}
+		if line == "configuration file "+config+" test failed" {
+			rejected = true
+		}
+		return false
+	})
 	cmd.Stdout, cmd.Stderr = output, output
 	err := cmd.Run()
 	_ = output.Close()
@@ -169,10 +180,10 @@ func validateCoreConfig(parent context.Context, profile, core, dir, config strin
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
 		_ = log.Record("error", "proxy-validation", fmt.Sprintf("exit_code=%d %s", exit.ExitCode(), exit.ProcessState))
-		if exit.Exited() {
+		if exit.Exited() && rejected && proxyError {
 			return &validationFailure{"随附的 Mihomo 核心未通过配置校验，请核对节点协议和参数；可在设置的“日志与诊断”中导出诊断包查看校验记录；原配置已保留", exit}
 		}
-		return &validationFailure{"代理核心启动失败，请查看私有代理日志", exit}
+		return &validationFailure{"代理核心未能完成配置校验，请重试或查看“日志与诊断”。", exit}
 	}
 	cause := &coreError{stage: "启动配置校验", err: err}
 	_ = log.Record("error", "proxy-validation", cause.Error())
@@ -525,6 +536,37 @@ func launchdStartArgs(uid int, label, plist string) (bootstrap, kickstart []stri
 	domain := "gui/" + strconv.Itoa(uid)
 	return []string{"bootstrap", domain, plist}, []string{"kickstart", domain + "/" + label}
 }
+
+// TN3179: tell macOS which app owns this per-user launch agent. A
+// standalone CLI has no enclosing bundle. Read the actual identifier so
+// the Intel test build is associated with its own app.
+func launchdBundleID(executable string) string {
+	resources := filepath.Dir(executable)
+	contents := filepath.Dir(resources)
+	if filepath.Base(resources) != "Resources" || filepath.Base(contents) != "Contents" ||
+		!strings.EqualFold(filepath.Ext(filepath.Dir(contents)), ".app") {
+		return ""
+	}
+	path := filepath.Join(contents, "Info.plist")
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	out, err := exec.Command("/usr/bin/plutil", "-extract", "CFBundleIdentifier", "raw", "-expect", "string", path).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func launchdServicePlist(profile, executable, configPath string) string {
+	escape := func(s string) string { var b bytes.Buffer; _ = xml.EscapeText(&b, []byte(s)); return b.String() }
+	association := ""
+	if id := launchdBundleID(executable); id != "" {
+		association = `<key>AssociatedBundleIdentifiers</key><array><string>` + escape(id) + `</string></array>`
+	}
+	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>%s</string><string>log-relay</string><string>proxy</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>%s</string><key>PATH</key><string>/usr/bin:/bin</string><key>CLAUDE_CAGE_CONFIG</key><string>%s</string></dict>%s<key>RunAtLoad</key><true/></dict></plist>`, escape(label(profile)), escape(executable), escape(Dir(profile)), escape(configPath), association)
+}
+
 func servicePath(profile string) string { return filepath.Join(Dir(profile), "managed-service.plist") }
 func Stop(profile string) error {
 	if runtime.GOOS == "windows" {
@@ -613,8 +655,7 @@ func Start(ctx context.Context, profile string, s Store) error {
 	if configPath == "" {
 		configPath = filepath.Join(profile, "config.json")
 	}
-	escape := func(s string) string { var b bytes.Buffer; _ = xml.EscapeText(&b, []byte(s)); return b.String() }
-	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>%s</string><string>log-relay</string><string>proxy</string></array><key>EnvironmentVariables</key><dict><key>HOME</key><string>%s</string><key>PATH</key><string>/usr/bin:/bin</string><key>CLAUDE_CAGE_CONFIG</key><string>%s</string></dict><key>RunAtLoad</key><true/></dict></plist>`, escape(label(profile)), escape(executable), escape(Dir(profile)), escape(configPath))
+	plist := launchdServicePlist(profile, executable, configPath)
 
 	if err = Write(servicePath(profile), []byte(plist)); err != nil {
 		return err

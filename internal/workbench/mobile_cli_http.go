@@ -7,9 +7,12 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
-func (s *Server) mobileCLIRoutes(mux routeRegistrar) {
+func (s *Server) mobileCLIRoutes(mux desktopclient.RouteRegistrar) {
 	// Desktop history follows the selected local or SSH host. Mobile routes
 	// remain pinned to the paired computer by the remote gateway.
 	mux.HandleFunc("GET /api/cli/sessions", s.mobileSessions)
@@ -118,6 +121,9 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 			mode = "handoff"
 		}
 		query := map[string]any{"cli_id": record.CLIID, "config": record.GuestConfig, "workspace": record.GuestWorkspace}
+		if automatic {
+			record.bindTerminalWorktree(query)
+		}
 		if err := s.runCLIChannel(r.Context(), mode, query, &state); err != nil {
 			http.Error(w, err.Error(), 503)
 			return
@@ -157,7 +163,7 @@ func (s *Server) connectTerminal(w http.ResponseWriter, r *http.Request, automat
 			return
 		}
 	}
-	terminal, err := s.createTerminal(terminalRequest{Workspace: view.Workspace, Kind: "claude", sharedID: view.ID, requestContext: r.Context()})
+	terminal, err := s.createTerminal(terminalRequest{TerminalRequest: controlapi.TerminalRequest{Workspace: view.Workspace, Kind: "claude"}, sharedID: view.ID, requestContext: r.Context()})
 	if err != nil {
 		http.Error(w, err.Error(), 409)
 		return
@@ -372,7 +378,7 @@ func (s *Server) mobileNewSession(w http.ResponseWriter, r *http.Request) {
 	// Older phones do not send shared. The host chooses the common session
 	// implementation, so updating only the computer still fixes new sessions.
 	if len(view.Turns) == 0 {
-		if _, err := s.createTerminal(terminalRequest{Workspace: workspace, Kind: "claude", sharedID: view.ID, requestContext: r.Context()}); err != nil {
+		if _, err := s.createTerminal(terminalRequest{TerminalRequest: controlapi.TerminalRequest{Workspace: workspace, Kind: "claude"}, sharedID: view.ID, requestContext: r.Context()}); err != nil {
 			http.Error(w, err.Error(), 409)
 			return
 		}

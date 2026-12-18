@@ -122,7 +122,7 @@ func (s *Server) prepareGuestProfile(options *guestprofile.Options) error {
 	if options != nil {
 		o = *options
 		if o.GPUBackend == "virgl" {
-			if err := vm.CheckVirGLHost(); err != nil {
+			if err := checkVirGLHost(); err != nil {
 				return err
 			}
 		}

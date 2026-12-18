@@ -186,6 +186,46 @@ try {
   );
   assert.equal(await target.inputValue(), "");
   await clear();
+  // Check the actual keysyms on the wire. On macOS noVNC maps Option to
+  // Mode_switch / ISO_Level3_Shift instead of Alt_L / Alt_R.
+  for (const side of ["AltLeft", "AltRight"]) {
+    await page.keyboard.down(side);
+    const [option] = await keys();
+    assert.equal(option.down, 1);
+    const ctrl = 0xffe3;
+    const shift = 0xffe1;
+    const packet = (sym, down) => ({ sym, down });
+    const press = sym => [packet(sym, 1), packet(sym, 0)];
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("Shift+ArrowRight");
+    await page.keyboard.press("Backspace");
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.up(side);
+    assert.deepEqual(await keys(), [
+      option, packet(ctrl, 1), packet(option.sym, 0), ...press(0xff51), packet(ctrl, 0),
+      packet(shift, 1), packet(ctrl, 1), ...press(0xff53), packet(ctrl, 0), packet(shift, 0),
+      packet(ctrl, 1), ...press(0xff08), packet(ctrl, 0),
+      packet(ctrl, 1), ...press(0xffff), packet(ctrl, 0),
+      option, ...press(0xff54), packet(option.sym, 0),
+    ], side + " is suspended for word editing and restored for the next chord");
+    await clear();
+    // A failed paste cancels queued keystrokes. It must still release an
+    // Option press that reached the server before the transfer.
+    await page.keyboard.down(side);
+    await page.evaluate(() => {
+      const pending = new Promise((_, reject) => { probe.fail = reject; });
+      probe.rfb._cageQueueInput(() => pending);
+    });
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.up(side);
+    await page.evaluate(async () => {
+      probe.fail(new Error("interrupted"));
+      await probe.rfb._cageInputChain.catch(() => {});
+    });
+    assert.deepEqual(await keys(), [option, packet(option.sym, 0)], side + " must be released on failure");
+    await clear();
+  }
   // Windows may switch virtual desktops without sending WebView2 a blur
   // or keyup. Ctrl is tracked by noVNC, Shift by the workbench.
   for (const signal of ["blur", "cage-window-deactivated", "hidden", "view-only", "failed-transfer"]) {
@@ -455,7 +495,8 @@ try {
       {
         passed: true,
         checks: [
-          "real noVNC keyboard and RFB encoding",
+      "real noVNC keyboard and RFB encoding",
+      "left and right Option word editing, selection, held chords and interrupted paste",
           "modifier release on blur, native deactivation, hide and queued transfer failure",
           "Shift+Enter and native modifier recovery",
           "English input",

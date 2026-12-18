@@ -6,7 +6,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
@@ -34,76 +34,6 @@ var cliEventsWatchSource = sync.OnceValue(func() string {
 // Guest events older than this are a backlog from before the stream started
 // (app launch, environment reconnect) and are not shown as new banners.
 const notificationMaxAge = 60 * time.Second
-
-const notificationPreferenceFile = "notifications.json"
-
-type NotificationPreferences struct {
-	TurnCompletion string `json:"turn_completion"`
-	Approval       string `json:"approval"`
-	Sound          bool   `json:"sound"`
-}
-
-// Notifications stay off until the user enables them in Settings, so a fresh
-// install never triggers a system permission prompt. A saved file is an
-// explicit choice and is always honored as written.
-func defaultNotificationPreferences() NotificationPreferences {
-	return NotificationPreferences{
-		TurnCompletion: "off",
-		Approval:       "off",
-		Sound:          true,
-	}
-}
-
-func validNotificationMode(mode string) bool {
-	return mode == "unfocused" || mode == "always" || mode == "off"
-}
-
-func loadNotificationPreferences(profile string) NotificationPreferences {
-	pref := defaultNotificationPreferences()
-	data, err := os.ReadFile(filepath.Join(profile, notificationPreferenceFile))
-	if err != nil {
-		return pref
-	}
-	if json.Unmarshal(data, &pref) != nil {
-		return defaultNotificationPreferences()
-	}
-	if !validNotificationMode(pref.TurnCompletion) {
-		pref.TurnCompletion = "off"
-	}
-	if !validNotificationMode(pref.Approval) {
-		pref.Approval = "off"
-	}
-	return pref
-}
-
-func (s *Server) notificationProfileDir() string {
-	if s.appUpdateConfigPath != "" {
-		return filepath.Dir(s.appUpdateConfigPath)
-	}
-	return s.profile
-}
-
-func (s *Server) notificationPreferences(w http.ResponseWriter, r *http.Request) {
-	profile := s.notificationProfileDir()
-	path := filepath.Join(profile, notificationPreferenceFile)
-	if r.Method == http.MethodPost {
-		pref := loadNotificationPreferences(profile)
-		if !readJSON(w, r, &pref, 2048) {
-			return
-		}
-		if !validNotificationMode(pref.TurnCompletion) || !validNotificationMode(pref.Approval) {
-			http.Error(w, "请选择有效的通知方式。", http.StatusBadRequest)
-			return
-		}
-		if err := writePrivate(path, pref); err != nil {
-			http.Error(w, "无法保存通知设置，请重试。", http.StatusInternalServerError)
-			return
-		}
-		jsonReply(w, pref)
-		return
-	}
-	jsonReply(w, loadNotificationPreferences(profile))
-}
 
 type notificationEvent struct {
 	ID            string `json:"id"`

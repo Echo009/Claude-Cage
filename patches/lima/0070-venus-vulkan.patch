@@ -1,7 +1,7 @@
 Subject: [PATCH] qemu: add opt-in Venus Vulkan for Linux guests
 
 diff --git a/pkg/driver/qemu/qemu.go b/pkg/driver/qemu/qemu.go
-index f57ff2a5..688170ac 100644
+index 982ab671..d0762060 100644
 --- a/pkg/driver/qemu/qemu.go
 +++ b/pkg/driver/qemu/qemu.go
 @@ -495,6 +495,18 @@ func cmdline(ctx context.Context, cfg Config, workingDir *string) (exe string, a
@@ -12,10 +12,10 @@ index f57ff2a5..688170ac 100644
 +	var venusNode string
 +	var guestPAT bool
 +	if venus {
-+		if *y.OS != limatype.LINUX || len(args) != 0 {
-+			return "", nil, errors.New("Venus 需要 Linux 客机，且不能覆盖 QEMU 默认参数")
++		if *y.OS != limatype.LINUX {
++			return "", nil, errVenusPlatform
 +		}
-+		venusNode, guestPAT, err = checkVenusHost(ctx, exe, *y.Arch)
++		venusNode, guestPAT, err = checkVenusHost(ctx, exe, args, *y.Arch)
 +		if err != nil {
 +			return "", nil, err
 +		}
@@ -70,10 +70,10 @@ index f57ff2a5..688170ac 100644
  	} else {
 diff --git a/pkg/driver/qemu/venus.go b/pkg/driver/qemu/venus.go
 new file mode 100644
-index 00000000..db83a628
+index 00000000..8464bc08
 --- /dev/null
 +++ b/pkg/driver/qemu/venus.go
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,137 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package qemu
 +
@@ -98,22 +98,26 @@ index 00000000..db83a628
 +const venusDevice = "virtio-gpu-gl-pci,blob=on,hostmem=512M,venus=on"
 +
 +var errVenusPlatform = errors.New("Venus 仅支持 x86-64 Linux 主机上的 x86-64 Linux QEMU 客机")
++var errVenusQEMUArgs = errors.New("Venus 不支持 QEMU_SYSTEM_X86_64 中的附加参数")
 +
 +func CheckVenusHost(ctx context.Context, arch limatype.Arch) error {
 +	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || arch != limatype.X8664 {
 +		return errVenusPlatform
 +	}
-+	exe, _, err := Exe(arch)
++	exe, args, err := Exe(arch)
 +	if err != nil {
 +		return fmt.Errorf("无法获取 Venus 所需的 QEMU 命令：%w", err)
 +	}
-+	_, _, err = checkVenusHost(ctx, exe, arch)
++	_, _, err = checkVenusHost(ctx, exe, args, arch)
 +	return err
 +}
 +
-+func checkVenusHost(ctx context.Context, exe string, arch limatype.Arch) (node string, guestPAT bool, err error) {
++func checkVenusHost(ctx context.Context, exe string, args []string, arch limatype.Arch) (node string, guestPAT bool, err error) {
 +	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || arch != limatype.X8664 {
 +		return "", false, errVenusPlatform
++	}
++	if len(args) != 0 {
++		return "", false, errVenusQEMUArgs
 +	}
 +	cpuInfo, err := os.ReadFile("/proc/cpuinfo")
 +	if err != nil {
@@ -209,16 +213,21 @@ index 00000000..db83a628
 +}
 diff --git a/pkg/driver/qemu/venus_test.go b/pkg/driver/qemu/venus_test.go
 new file mode 100644
-index 00000000..37cad622
+index 00000000..a23f3531
 --- /dev/null
 +++ b/pkg/driver/qemu/venus_test.go
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,80 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package qemu
 +
 +import (
 +	"context"
++	"errors"
++	"os"
++	"path/filepath"
++	"runtime"
 +	"slices"
++	"strings"
 +	"testing"
 +
 +	"github.com/lima-vm/lima/v2/pkg/limatype"
@@ -238,8 +247,35 @@ index 00000000..37cad622
 +			t.Errorf("kernel %q with minimum 6.%d: got %v, want %v", tc.release, tc.minor, got, tc.want)
 +		}
 +	}
-+	if _, _, err := checkVenusHost(context.Background(), "", limatype.AARCH64); err == nil {
++	if _, _, err := checkVenusHost(context.Background(), "", nil, limatype.AARCH64); err == nil {
 +		t.Fatal("accepted an unsupported Venus guest architecture")
++	}
++}
++
++func TestVenusRejectsQEMUExtraArgumentsBeforeProbing(t *testing.T) {
++	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
++		t.Skip("Venus requires an x86-64 Linux host")
++	}
++	executable := filepath.Join(t.TempDir(), "qemu-fixture")
++	if err := os.WriteFile(executable, []byte("#!/bin/sh\necho fixture-reached >&2\nexit 99\n"), 0755); err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("QEMU_SYSTEM_X86_64", `"`+executable+`" -no-reboot`)
++	arch, system, display := limatype.X8664, limatype.LINUX, VenusDisplay
++	config := Config{LimaYAML: &limatype.LimaYAML{Arch: &arch, OS: &system}}
++	config.LimaYAML.Video.Display = &display
++	if err := CheckVenusHost(t.Context(), arch); !errors.Is(err, errVenusQEMUArgs) {
++		t.Fatalf("preflight returned %v", err)
++	}
++	if _, _, err := Cmdline(t.Context(), config); !errors.Is(err, errVenusQEMUArgs) {
++		t.Fatalf("launch returned %v", err)
++	}
++	if exe, args, err := Exe(arch); err != nil || exe != executable || !slices.Equal(args, []string{"-no-reboot"}) {
++		t.Fatalf("default QEMU command resolution changed: %q %v %v", exe, args, err)
++	}
++	display = "none"
++	if _, _, err := Cmdline(t.Context(), config); err == nil || !strings.Contains(err.Error(), "fixture-reached") {
++		t.Fatalf("default launch did not reach the configured QEMU executable: %v", err)
 +	}
 +}
 +

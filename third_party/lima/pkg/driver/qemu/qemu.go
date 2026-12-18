@@ -25,11 +25,7 @@ import (
 	"github.com/digitalocean/go-qemu/qmp"
 	"github.com/digitalocean/go-qemu/qmp/raw"
 	"github.com/docker/go-units"
-	"github.com/mattn/go-shellwords"
-	"github.com/sirupsen/logrus"
-
 	"github.com/lima-vm/lima/v2/pkg/fileutils"
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
 	"github.com/lima-vm/lima/v2/pkg/iso9660util"
 	"github.com/lima-vm/lima/v2/pkg/limatype"
 	"github.com/lima-vm/lima/v2/pkg/limatype/filenames"
@@ -39,6 +35,10 @@ import (
 	"github.com/lima-vm/lima/v2/pkg/osutil"
 	"github.com/lima-vm/lima/v2/pkg/qemuimgutil"
 	"github.com/lima-vm/lima/v2/pkg/store"
+	"github.com/mattn/go-shellwords"
+	"github.com/sirupsen/logrus"
+
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 type Config struct {
@@ -499,10 +499,10 @@ func cmdline(ctx context.Context, cfg Config, workingDir *string) (exe string, a
 	var venusNode string
 	var guestPAT bool
 	if venus {
-		if *y.OS != limatype.LINUX || len(args) != 0 {
-			return "", nil, errors.New("Venus 需要 Linux 客机，且不能覆盖 QEMU 默认参数")
+		if *y.OS != limatype.LINUX {
+			return "", nil, errVenusPlatform
 		}
-		venusNode, guestPAT, err = checkVenusHost(ctx, exe, *y.Arch)
+		venusNode, guestPAT, err = checkVenusHost(ctx, exe, args, *y.Arch)
 		if err != nil {
 			return "", nil, err
 		}

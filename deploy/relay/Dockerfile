@@ -3,6 +3,7 @@
 FROM golang:1.26.10-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
+COPY shared/go.mod ./shared/
 COPY third_party ./third_party
 COPY internal/relay ./internal/relay
 COPY cmd/cage-relay ./cmd/cage-relay

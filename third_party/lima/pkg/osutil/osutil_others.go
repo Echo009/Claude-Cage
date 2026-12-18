@@ -8,10 +8,12 @@ package osutil
 import (
 	"io/fs"
 	"syscall"
+
+	"github.com/Lee-xeo/Claude-Cage/shared/socketpath"
 )
 
 // UnixPathMax is the value of UNIX_PATH_MAX.
-const UnixPathMax = 104
+const UnixPathMax = socketpath.UnixPathMax
 
 // Stat is a selection of syscall.Stat_t.
 type Stat struct {

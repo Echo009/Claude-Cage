@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestBrowserPrivacyHTTPContract(t *testing.T) {
@@ -169,7 +171,7 @@ func TestBrowserCookieSetContract(t *testing.T) {
 	if !strings.Contains(response.Body.String(), "分区") {
 		t.Fatalf("partitioned cookie refusal is not explicit: %s", response.Body.String())
 	}
-	for _, operation := range AgentOperations() {
+	for _, operation := range desktopclient.AgentOperations() {
 		if operation.Name == "browser.cookies" {
 			properties := operation.InputSchema["properties"].(map[string]any)["cookie"].(map[string]any)["properties"].(map[string]any)
 			for _, field := range []string{"name", "value", "domain", "path", "secure", "httpOnly", "sameSite", "expires", "partitioned"} {

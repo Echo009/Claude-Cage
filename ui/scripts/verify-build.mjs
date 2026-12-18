@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
-const defaultDirectory = fileURLToPath(new URL("../../internal/workbench/web/", import.meta.url));
+const defaultDirectory = fileURLToPath(new URL("../../internal/desktopclient/web/", import.meta.url));
 export async function verifyBuild(directory = defaultDirectory) {
   const files = {};
   async function inspect(relative = "") {

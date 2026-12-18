@@ -27,6 +27,7 @@ function browser(failMethod, failStage = "network") {
       case "Target.attachToTarget":
         return { sessionId: params.targetId + "-session" };
       case "Page.navigate":
+        assert.equal(params.url,"http://198.18.0.254/browser-check","Firefox JSON viewer blocks the same-origin egress request");
         assert.equal(sessionId, "network-page-session", "only isolated pages navigate");
         return {};
       case "Runtime.evaluate":

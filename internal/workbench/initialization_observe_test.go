@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 // initializationAs sends a trusted local initialization request with the
@@ -20,9 +22,9 @@ func initializationAs(s *Server, initiator, action string) *httptest.ResponseRec
 	r := httptest.NewRequest(method, s.origin+"/api/environment/initialization", strings.NewReader(body))
 	r.Header.Set("Origin", s.origin)
 	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set(jobInitiatorHeader, initiator)
+	r.Header.Set(desktopclient.JobInitiatorHeader, initiator)
 	r.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
-	r.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: trustedViewProof(s.token)})
+	r.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: desktopclient.TrustedViewProof(s.token)})
 	w := httptest.NewRecorder()
 	s.handler().ServeHTTP(w, r)
 	return w
@@ -41,7 +43,7 @@ func initializationViewAs(t *testing.T, s *Server, initiator string) initializat
 func runAgentJob(t *testing.T, s *Server, kind string) (Job, func()) {
 	t.Helper()
 	running, release := make(chan struct{}), make(chan struct{})
-	job, err := s.jobs.submitWithInitiator(&s.op, kind, jobInitiatorAgent, 0, nil, nil, func() error {
+	job, err := s.jobs.submitWithInitiator(&s.op, kind, desktopclient.JobInitiatorAgent, 0, nil, nil, func() error {
 		close(running)
 		<-release
 		return nil
@@ -77,12 +79,12 @@ func TestInitializationStatusShowsAgentFirstInstallWithoutWriting(t *testing.T) 
 	job, finish := runAgentJob(t, s, "start")
 
 	// The window's single read already shows the install; it sends no begin.
-	if view := initializationViewAs(t, s, jobInitiatorSetup); !view.Required || !view.Started || view.Tracked || view.Prepared {
+	if view := initializationViewAs(t, s, desktopclient.JobInitiatorSetup); !view.Required || !view.Started || view.Tracked || view.Prepared {
 		t.Fatalf("status during agent install: %+v", view)
 	}
 	// Mutations keep the operation lock, including the agent's own begin.
-	for _, initiator := range []string{jobInitiatorAgent, jobInitiatorSetup} {
-		action := map[string]string{jobInitiatorAgent: "begin", jobInitiatorSetup: "install"}[initiator]
+	for _, initiator := range []string{desktopclient.JobInitiatorAgent, desktopclient.JobInitiatorSetup} {
+		action := map[string]string{desktopclient.JobInitiatorAgent: "begin", desktopclient.JobInitiatorSetup: "install"}[initiator]
 		if w := initializationAs(s, initiator, action); w.Code != http.StatusConflict {
 			t.Fatalf("%s %s during install: %d %s", initiator, action, w.Code, w.Body.String())
 		}
@@ -93,16 +95,16 @@ func TestInitializationStatusShowsAgentFirstInstallWithoutWriting(t *testing.T) 
 	s.mu.Lock()
 	released := s.desktopOnboardingReleased
 	s.mu.Unlock()
-	if current := s.jobs.snapshot(); !released || current.ID != job.ID || current.Initiator != jobInitiatorAgent || !current.Running || current.CanceledBy != "" {
+	if current := s.jobs.snapshot(); !released || current.ID != job.ID || current.Initiator != desktopclient.JobInitiatorAgent || !current.Running || current.CanceledBy != "" {
 		t.Fatalf("observing changed ownership: released=%v job=%+v", released, current)
 	}
 
 	// Idle: the ordinary first-run flow is unchanged.
 	finish()
-	if view := initializationViewAs(t, s, jobInitiatorSetup); !view.Required || view.Started {
+	if view := initializationViewAs(t, s, desktopclient.JobInitiatorSetup); !view.Required || view.Started {
 		t.Fatalf("idle fresh profile: %+v", view)
 	}
-	if w := initializationAs(s, jobInitiatorSetup, "begin"); w.Code != http.StatusOK {
+	if w := initializationAs(s, desktopclient.JobInitiatorSetup, "begin"); w.Code != http.StatusOK {
 		t.Fatalf("idle begin: %d %s", w.Code, w.Body.String())
 	}
 	data, err := os.ReadFile(filepath.Join(s.profile, "initialization.json"))
@@ -120,20 +122,20 @@ func TestInitializationStatusShowsAgentFirstInstallWithoutWriting(t *testing.T) 
 // s.op or is still waiting for it.
 func TestInitializationSetupBeginRacingAgentInstallIsReadOnly(t *testing.T) {
 	s := testServer(t)
-	if view := initializationViewAs(t, s, jobInitiatorSetup); view.Started {
+	if view := initializationViewAs(t, s, desktopclient.JobInitiatorSetup); view.Started {
 		t.Fatalf("idle status reported started: %+v", view)
 	}
 	_, finish := runAgentJob(t, s, "start")
-	if w := initializationAs(s, jobInitiatorSetup, "begin"); w.Code != http.StatusOK || w.Body.String() != "{\"completed\":false}\n" {
+	if w := initializationAs(s, desktopclient.JobInitiatorSetup, "begin"); w.Code != http.StatusOK || w.Body.String() != "{\"completed\":false}\n" {
 		t.Fatalf("setup begin while install holds s.op: %d %q", w.Code, w.Body.String())
 	}
 	finish()
 
-	s.setJobForTest(Job{ID: "admitted", Kind: "guest-install", Initiator: jobInitiatorAgent, Running: true})
-	if w := initializationAs(s, jobInitiatorSetup, "begin"); w.Code != http.StatusOK {
+	s.setJobForTest(Job{ID: "admitted", Kind: "guest-install", Initiator: desktopclient.JobInitiatorAgent, Running: true})
+	if w := initializationAs(s, desktopclient.JobInitiatorSetup, "begin"); w.Code != http.StatusOK {
 		t.Fatalf("setup begin before the worker runs: %d %s", w.Code, w.Body.String())
 	}
-	if w := initializationAs(s, jobInitiatorAgent, "begin"); w.Code != http.StatusConflict {
+	if w := initializationAs(s, desktopclient.JobInitiatorAgent, "begin"); w.Code != http.StatusConflict {
 		t.Fatalf("agent begin was answered as an observer: %d %s", w.Code, w.Body.String())
 	}
 	if initializationRecordExists(t, s) {
@@ -148,10 +150,10 @@ func TestInitializationSetupBeginRacingAgentInstallIsReadOnly(t *testing.T) {
 func TestInitializationIgnoresUnrelatedJobsAndReadyEnvironments(t *testing.T) {
 	s := testServer(t)
 	_, finish := runAgentJob(t, s, "proxy")
-	if view := initializationViewAs(t, s, jobInitiatorSetup); !view.Required || view.Started {
+	if view := initializationViewAs(t, s, desktopclient.JobInitiatorSetup); !view.Required || view.Started {
 		t.Fatalf("unrelated job reported as an install: %+v", view)
 	}
-	if w := initializationAs(s, jobInitiatorSetup, "begin"); w.Code != http.StatusConflict {
+	if w := initializationAs(s, desktopclient.JobInitiatorSetup, "begin"); w.Code != http.StatusConflict {
 		t.Fatalf("begin during unrelated job: %d %s", w.Code, w.Body.String())
 	}
 	finish()
@@ -168,10 +170,10 @@ func TestInitializationIgnoresUnrelatedJobsAndReadyEnvironments(t *testing.T) {
 		}
 	}
 	runAgentJob(t, s, "start")
-	if view := initializationViewAs(t, s, jobInitiatorSetup); view.Required || view.Started || !view.Prepared {
+	if view := initializationViewAs(t, s, desktopclient.JobInitiatorSetup); view.Required || view.Started || !view.Prepared {
 		t.Fatalf("start of prepared environment: %+v", view)
 	}
-	if w := initializationAs(s, jobInitiatorSetup, "begin"); w.Code != http.StatusOK || w.Body.String() != "{\"completed\":true}\n" {
+	if w := initializationAs(s, desktopclient.JobInitiatorSetup, "begin"); w.Code != http.StatusOK || w.Body.String() != "{\"completed\":true}\n" {
 		t.Fatalf("setup begin after setup finished: %d %q", w.Code, w.Body.String())
 	}
 	if initializationRecordExists(t, s) {
@@ -188,7 +190,7 @@ func TestInitializationBeginObservationKeepsAccountGate(t *testing.T) {
 	s.account = account
 	t.Cleanup(account.lock)
 	runAgentJob(t, s, "start")
-	if w := initializationAs(s, jobInitiatorSetup, "begin"); w.Code != http.StatusLocked {
+	if w := initializationAs(s, desktopclient.JobInitiatorSetup, "begin"); w.Code != http.StatusLocked {
 		t.Fatalf("begin without an account: %d %s", w.Code, w.Body.String())
 	}
 }
@@ -204,7 +206,7 @@ func TestOpeningFreshWindowLeavesAgentInstallInControl(t *testing.T) {
 			s.op.Unlock()
 		}
 	}()
-	data, err := AgentCall(t.Context(), s.configPath, "environment.start", json.RawMessage(`{"guest_system":"debian-13"}`))
+	data, err := desktopclient.AgentCall(t.Context(), s.configPath, "environment.start", json.RawMessage(`{"guest_system":"debian-13"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,22 +215,22 @@ func TestOpeningFreshWindowLeavesAgentInstallInControl(t *testing.T) {
 		t.Fatalf("agent start: %+v %v", original, err)
 	}
 	for i := 0; i < 2; i++ {
-		view := initializationViewAs(t, s, jobInitiatorSetup)
+		view := initializationViewAs(t, s, desktopclient.JobInitiatorSetup)
 		if !view.Required || !view.Started || view.DesktopActive || view.Tracked {
 			t.Fatalf("opening or reopening claimed first-run setup: %+v", view)
 		}
-		w := requestWithHeader(s, "GET", "/api/status", "", jobInitiatorHeader, jobInitiatorSetup)
+		w := requestWithHeader(s, "GET", "/api/status", "", desktopclient.JobInitiatorHeader, desktopclient.JobInitiatorSetup)
 		var status struct {
 			Job Job `json:"job"`
 		}
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &status) != nil || status.Job.ID != original.ID || !status.Job.Running || status.Job.Initiator != jobInitiatorAgent {
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &status) != nil || status.Job.ID != original.ID || !status.Job.Running || status.Job.Initiator != desktopclient.JobInitiatorAgent {
 			t.Fatalf("setup poll did not follow the Agent job: %+v (HTTP %d)", status.Job, w.Code)
 		}
 	}
 	s.op.Unlock()
 	unlocked = true
 	finished := awaitJobIdle(t, &s.jobs)
-	if finished.ID != original.ID || finished.Canceled || finished.CanceledBy != "" || finished.Initiator != jobInitiatorAgent {
+	if finished.ID != original.ID || finished.Canceled || finished.CanceledBy != "" || finished.Initiator != desktopclient.JobInitiatorAgent {
 		t.Fatalf("opening the window altered the running job: %+v", finished)
 	}
 	if s.desktopOnboardingActive() || initializationRecordExists(t, s) {
@@ -251,7 +253,7 @@ func TestReopenDuringFirstInstallWithPreparedDisk(t *testing.T) {
 		}
 	}
 	s.jobs.execution().setSetupProgress(&SetupProgress{Phase: "services", Label: "正在启动本机环境"})
-	view := initializationViewAs(t, s, jobInitiatorSetup)
+	view := initializationViewAs(t, s, desktopclient.JobInitiatorSetup)
 	if !view.Required || !view.Started || !view.Prepared || s.jobs.snapshot().ID != job.ID {
 		t.Fatalf("reopening the desktop lost late installation progress: %+v", view)
 	}

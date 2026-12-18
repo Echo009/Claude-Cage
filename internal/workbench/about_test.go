@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/appupdate"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
@@ -18,9 +19,9 @@ func TestAboutUsesLocalBuildAndAuthenticatedUpdateEgress(t *testing.T) {
 	t.Setenv("no_proxy", "")
 	s := testServer(t)
 	// A selected remote host must never own this software's build information.
-	s.remote = newRemoteGateway(s.profile)
-	s.remote.setRemote(true)
-	t.Cleanup(s.remote.close)
+	s.remote = desktopclient.NewGateway(s.profile)
+	s.remote.SetRemote(true)
+	t.Cleanup(s.remote.Close)
 	if got := request(s, "GET", "/api/client/about", "", "", false).Code; got != 401 {
 		t.Fatalf("unauthenticated: %d", got)
 	}

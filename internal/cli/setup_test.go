@@ -106,8 +106,8 @@ func TestSetupPreinstall(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"--preinstall=default"}, "python,node,docker,chromium,gh,claude,opencode,codex,vibe,mcp-chrome"},
-		{[]string{"--preinstall", "--disk", "20"}, "python,node,docker,chromium,gh,claude,opencode,codex,vibe,mcp-chrome"},
+		{[]string{"--preinstall=default"}, "python,node,docker,firefox,gh,claude,opencode,codex,vibe"},
+		{[]string{"--preinstall", "--disk", "20"}, "python,node,docker,firefox,gh,claude,opencode,codex,vibe"},
 		{[]string{"--preinstall=none"}, ""},
 		{[]string{"--preinstall=all"}, strings.Join(software, ",")},
 		{[]string{"--preinstall=python, docker,claude"}, "python,docker,claude"},
@@ -177,22 +177,22 @@ func TestSetupWizard(t *testing.T) {
 		t.Errorf("resources not shown: %s", te.out())
 	}
 
-	// Each component: Claude and Codex as extensions only, whose Chrome
-	// DevTools MCP needs Node.js; code-server makes the default memory 4.
+	// Each component: Claude and Codex as extensions only, whose Playwright
+	// MCP needs Node.js; code-server makes the default memory 4.
 	te, stdin = wizardRun(t,
 		"n",                   // the default set
 		"", "n", "y", "n", "", // Claude, OpenCode, Codex, Vibe, Pi
 		"y", "2", // code-server, extension only
-		"n", "y", "n", "y", "", // Docker, Chromium, gh, Chrome MCP, Playwright MCP
+		"n", "y", "n", "y", // Docker, Firefox, gh, Playwright MCP
 		"n", "y", "", "", // Python, Ruby, Rust, Go
 		"n", "15", "", "3") // resources
-	if got := on(exportsOf(t, stdin)); got != "node,ruby,chromium,code-server,code-claude,code-codex,mcp-chrome" {
+	if got := on(exportsOf(t, stdin)); got != "node,ruby,firefox,code-server,code-claude,code-codex,mcp-playwright" {
 		t.Errorf("picked: %s", got)
 	}
 	if b := te.fake.VMs[vmname.Template]; b.CPUs != 3 || b.Memory != 4<<30 || b.Disk != 15<<30 {
 		t.Errorf("resources: %+v", b)
 	}
-	if !strings.Contains(te.out(), "Node.js 24: yes (Chrome DevTools MCP uses npx)") || !strings.Contains(te.out(), "  agent-vm code\n") ||
+	if !strings.Contains(te.out(), "Node.js 24: yes (Playwright MCP uses npx)") || !strings.Contains(te.out(), "  agent-vm code\n") ||
 		strings.Contains(te.out(), "  agent-vm claude\n") {
 		t.Errorf("output: %s", te.out())
 	}
@@ -202,7 +202,7 @@ func TestSetupWizard(t *testing.T) {
 		"n",                    // the default set
 		"n", "y", "n", "n", "", // Claude, OpenCode, Codex, Vibe, Pi
 		"y", "2", // code-server, extension only
-		"n", "n", "n", // Docker, Chromium, gh
+		"n", "n", "n", // Docker, Firefox, gh
 		"n", "n", "", "", "", // Python, Node, Ruby, Rust, Go
 		"", // resources
 	)

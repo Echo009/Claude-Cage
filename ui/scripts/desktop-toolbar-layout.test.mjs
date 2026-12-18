@@ -11,9 +11,8 @@ const pane = (collapsed, rtl = false) => `
   <div dir="${rtl ? "rtl" : "ltr"}" class="account-desktop-shell">
     <div class="account-desktop-panes">
       <section class="account-desktop-pane ${collapsed ? "desktop-toolbar-collapsed" : ""}">
-        ${collapsed ? "" : `<header class="account-browser-header desktop-toolbar-collapsible">
+        ${collapsed ? "" : `<header class="desktop-toolbar-collapsible">
           <strong class="account-desktop-title">#01 Work</strong>
-          <span class="account-browser-actions"><button>Browser</button></span>
           <button>Close</button>
           <button class="icon-button desktop-toolbar-toggle" aria-label="Collapse">^</button>
         </header>`}

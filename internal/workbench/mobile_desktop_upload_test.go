@@ -15,10 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 	"github.com/Lee-xeo/Claude-Cage/internal/relay"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotelink"
-	"github.com/google/uuid"
 )
 
 func TestMobileDesktopPhotoUploadLifecycle(t *testing.T) {
@@ -107,7 +109,7 @@ func TestMobileDesktopPhotoUploadLifecycle(t *testing.T) {
 	pairReq.Header.Set("Origin", s.origin)
 	pairReq.Header.Set("Content-Type", "application/json")
 	pairReq.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
-	pairReq.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: trustedViewProof(s.token)})
+	pairReq.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: desktopclient.TrustedViewProof(s.token)})
 	pairW := httptest.NewRecorder()
 	s.handler().ServeHTTP(pairW, pairReq)
 	var code struct{ Manual string }

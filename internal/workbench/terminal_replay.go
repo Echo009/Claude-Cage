@@ -127,6 +127,17 @@ func (t *terminalSession) parkView(epoch context.Context, view terminalViewRepla
 
 func (t *terminalSession) recordOutputLocked(data []byte) {
 	t.outputEnd += uint64(len(data))
+	// Keep the tail contiguous for startup parsing and reconnects. Only
+	// long sessions need spare space for several more PTY reads. By the
+	// time we slide back, save and subscribeLocked have copied their bytes.
+	const slack = terminalHistorySize / 4
+	size := len(t.history) + len(data)
+	if size > terminalHistorySize && size > cap(t.history) && len(data) <= slack {
+		if t.historyStorage == nil {
+			t.historyStorage = make([]byte, terminalHistorySize+slack)
+		}
+		t.history = t.historyStorage[:copy(t.historyStorage, t.history)]
+	}
 	t.history = append(t.history, data...)
 	excess := len(t.history) - terminalHistorySize
 	if excess <= 0 {

@@ -21,13 +21,23 @@ export function networkState(status, now = Date.now()) {
   const gate = status.safety?.gate;
   if (!gate) return { mode: "unknown", label: "外网状态待确认" };
   const until = Date.parse(gate.until);
-  if (gate.mode === "open" && Number.isFinite(until) && until > now)
-    return { mode: "open", label: "外网已放行" };
+  if (gate.mode === "open" && Number.isFinite(until) && until > now) {
+    // DNS availability affects the health display, not the exit permission.
+    if (gate.dns_unavailable)
+      return { mode: "open", healthy: false, dnsUnavailable: true, label: "连接失败" };
+    return { mode: "open", healthy: true, label: "外网已放行" };
+  }
   if (gate.mode === "checking" && Number.isFinite(until) && until > now)
     return { mode: "checking", label: "正在检查" };
   if (gate.mode === "closed" || (Number.isFinite(until) && until <= now))
     return { mode: "closed", label: "外网已关闭" };
   return { mode: "unknown", label: "外网状态待确认" };
+}
+
+export function networkLabel(network, tr) {
+  return network.dnsUnavailable
+    ? `${tr("加密 DNS")} · ${tr(network.label)}`
+    : tr(network.label);
 }
 
 export function canonicalExitPolicy(value = {}) {

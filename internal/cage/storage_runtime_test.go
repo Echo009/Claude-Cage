@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 type storageRuntimeFixture struct {
@@ -55,7 +57,7 @@ func TestStorageRuntimeUsesVerifiedCopyAndRetainsOriginal(t *testing.T) {
 	runtime.switchVM = func(move StorageTransition) error {
 		assertStorageFile(t, filepath.Join(move.Source, file), payload)
 		assertStorageFile(t, filepath.Join(move.Destination, file), payload)
-		if _, err := os.Readlink(storageAnchor(profile)); err == nil {
+		if _, err := os.Readlink(storagepath.Anchor(profile)); err == nil {
 			t.Fatal("stable path changed before the runtime accepted its new data")
 		}
 		return nil
@@ -65,7 +67,7 @@ func TestStorageRuntimeUsesVerifiedCopyAndRetainsOriginal(t *testing.T) {
 			t.Fatal("successful move rolled back")
 		}
 		assertStorageFile(t, filepath.Join(move.Backup, file), payload)
-		actual, err := os.Stat(storageAnchor(profile))
+		actual, err := os.Stat(storagepath.Anchor(profile))
 		destination, targetErr := os.Stat(move.Destination)
 		if err != nil || targetErr != nil || !os.SameFile(actual, destination) {
 			t.Fatalf("runtime committed before directory: anchor %v, destination %v", err, targetErr)
@@ -94,7 +96,7 @@ func TestStorageRuntimeFailureRetainsBothCopiesUntilRecovery(t *testing.T) {
 		if committed {
 			t.Fatal("failed runtime attached as committed")
 		}
-		assertStorageFile(t, filepath.Join(storageAnchor(profile), file), payload)
+		assertStorageFile(t, filepath.Join(storagepath.Anchor(profile), file), payload)
 		assertStorageFile(t, filepath.Join(move.Destination, file), payload)
 		return errors.New("helper disconnected")
 	}
@@ -109,7 +111,7 @@ func TestStorageRuntimeFailureRetainsBothCopiesUntilRecovery(t *testing.T) {
 	}
 	assertStorageFile(t, filepath.Join(transition.Destination, file), payload)
 	runtime.finish = func(move StorageTransition, committed bool) error {
-		assertStorageFile(t, filepath.Join(storageAnchor(profile), file), payload)
+		assertStorageFile(t, filepath.Join(storagepath.Anchor(profile), file), payload)
 		assertStorageFile(t, filepath.Join(move.Destination, file), payload)
 		return nil
 	}
@@ -119,7 +121,7 @@ func TestStorageRuntimeFailureRetainsBothCopiesUntilRecovery(t *testing.T) {
 	if _, err := os.Stat(transition.Destination); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("recovered failed copy retained", err)
 	}
-	assertStorageFile(t, filepath.Join(storageAnchor(profile), file), payload)
+	assertStorageFile(t, filepath.Join(storagepath.Anchor(profile), file), payload)
 }
 
 func TestStorageRuntimeCrashRecoveryUsesDurableCommit(t *testing.T) {
@@ -133,7 +135,7 @@ func TestStorageRuntimeCrashRecoveryUsesDurableCommit(t *testing.T) {
 			id := "0123456789abcdef0123456789abcdef"
 			target := filepath.Join(root, "new")
 			payload := []byte("disk data")
-			writeStorageFixture(t, filepath.Join(storageAnchor(profile), "system.vhdx"), payload)
+			writeStorageFixture(t, filepath.Join(storagepath.Anchor(profile), "system.vhdx"), payload)
 			writeStorageFixture(t, filepath.Join(target, "state", "system.vhdx"), payload)
 			if err := claimStorageTarget(target, id); err != nil {
 				t.Fatal(err)
@@ -142,18 +144,18 @@ func TestStorageRuntimeCrashRecoveryUsesDurableCommit(t *testing.T) {
 				t.Fatal(err)
 			}
 			backup := filepath.Join(profile, "state-backup-"+id)
-			move := storageMove{Next: storageRecord{Directory: target, ID: id, Backups: []string{backup}}, Runtime: "test-native-vm", Transition: StorageTransition{ID: id, Source: storageAnchor(profile), Destination: filepath.Join(target, "state"), Backup: backup, State: []byte(`{"vm":"original"}`)}}
-			if err := writeStorageJSON(filepath.Join(profile, pendingFile), move); err != nil {
+			move := storagepath.Move{Next: storagepath.Record{Directory: target, ID: id, Backups: []string{backup}}, Runtime: "test-native-vm", Transition: StorageTransition{ID: id, Source: storagepath.Anchor(profile), Destination: filepath.Join(target, "state"), Backup: backup, State: []byte(`{"vm":"original"}`)}}
+			if err := writeStorageJSON(filepath.Join(profile, storagepath.PendingFile), move); err != nil {
 				t.Fatal(err)
 			}
-			if err := renameStorage(storageAnchor(profile), backup); err != nil {
+			if err := renameStorage(storagepath.Anchor(profile), backup); err != nil {
 				t.Fatal(err)
 			}
-			if err := linkStorage(storageAnchor(profile), move.Transition.Destination); err != nil {
+			if err := linkStorage(storagepath.Anchor(profile), move.Transition.Destination); err != nil {
 				t.Fatal(err)
 			}
 			if committed {
-				if err := writeStorageJSON(filepath.Join(profile, locationFile), move.Next); err != nil {
+				if err := writeStorageJSON(filepath.Join(profile, storagepath.LocationFile), move.Next); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -161,9 +163,9 @@ func TestStorageRuntimeCrashRecoveryUsesDurableCommit(t *testing.T) {
 				if actual != committed {
 					t.Fatal("runtime used a different commit decision")
 				}
-				assertStorageFile(t, filepath.Join(storageAnchor(profile), "system.vhdx"), payload)
+				assertStorageFile(t, filepath.Join(storagepath.Anchor(profile), "system.vhdx"), payload)
 				assertStorageFile(t, filepath.Join(transition.Destination, "system.vhdx"), payload)
-				_, linkErr := os.Readlink(storageAnchor(profile))
+				_, linkErr := os.Readlink(storagepath.Anchor(profile))
 				if committed != (linkErr == nil) {
 					t.Fatal("directory rollback happened after runtime recovery")
 				}

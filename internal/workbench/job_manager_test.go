@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
@@ -350,7 +351,7 @@ func TestJobManagerRecordsInitiatorAndCancellationSource(t *testing.T) {
 		var operation sync.Mutex
 		defer manager.close()
 		started, canceled := make(chan struct{}), make(chan struct{})
-		first, err := manager.submitWithInitiator(&operation, "start", jobInitiatorAgent, 0, nil, nil, func() error {
+		first, err := manager.submitWithInitiator(&operation, "start", desktopclient.JobInitiatorAgent, 0, nil, nil, func() error {
 			close(started)
 			<-manager.execution().ctx.Done()
 			close(canceled)
@@ -359,11 +360,11 @@ func TestJobManagerRecordsInitiatorAndCancellationSource(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if first.Initiator != jobInitiatorAgent {
+		if first.Initiator != desktopclient.JobInitiatorAgent {
 			t.Fatalf("expected agent initiator, got %+v", first)
 		}
 		awaitJobSignal(t, started)
-		stop, err := manager.submitWithInitiator(&operation, "stop", jobInitiatorDesktop, 0, nil, nil, func() error {
+		stop, err := manager.submitWithInitiator(&operation, "stop", desktopclient.JobInitiatorDesktop, 0, nil, nil, func() error {
 			return nil
 		})
 		if err != nil {
@@ -371,11 +372,11 @@ func TestJobManagerRecordsInitiatorAndCancellationSource(t *testing.T) {
 		}
 		awaitJobSignal(t, canceled)
 		state := awaitJobIdle(t, &manager)
-		if state.ID != stop.ID || state.Initiator != jobInitiatorDesktop {
+		if state.ID != stop.ID || state.Initiator != desktopclient.JobInitiatorDesktop {
 			t.Fatalf("stop job lost initiator: %+v", state)
 		}
 		replaced, ok := manager.find(first.ID)
-		if !ok || replaced.Initiator != jobInitiatorAgent || !replaced.Canceled || replaced.CanceledBy != jobInitiatorDesktop || replaced.SupersededBy != stop.ID {
+		if !ok || replaced.Initiator != desktopclient.JobInitiatorAgent || !replaced.Canceled || replaced.CanceledBy != desktopclient.JobInitiatorDesktop || replaced.SupersededBy != stop.ID {
 			t.Fatalf("superseded job missing initiator or cancellation source: %+v %v", replaced, ok)
 		}
 	})
@@ -385,7 +386,7 @@ func TestJobManagerRecordsInitiatorAndCancellationSource(t *testing.T) {
 		var operation sync.Mutex
 		defer manager.close()
 		started := make(chan struct{})
-		first, err := manager.submitWithInitiator(&operation, "start", jobInitiatorAgent, 0, nil, nil, func() error {
+		first, err := manager.submitWithInitiator(&operation, "start", desktopclient.JobInitiatorAgent, 0, nil, nil, func() error {
 			close(started)
 			<-manager.execution().ctx.Done()
 			return context.Canceled
@@ -394,12 +395,12 @@ func TestJobManagerRecordsInitiatorAndCancellationSource(t *testing.T) {
 			t.Fatal(err)
 		}
 		awaitJobSignal(t, started)
-		manager.cancelRunningBy(jobInitiatorSetup)
+		manager.cancelRunningBy(desktopclient.JobInitiatorSetup)
 		canceledState := awaitJobIdle(t, &manager)
-		if !canceledState.Canceled || canceledState.CanceledBy != jobInitiatorSetup || canceledState.Initiator != jobInitiatorAgent {
+		if !canceledState.Canceled || canceledState.CanceledBy != desktopclient.JobInitiatorSetup || canceledState.Initiator != desktopclient.JobInitiatorAgent {
 			t.Fatalf("fast-canceled job lost cancellation source: %+v", canceledState)
 		}
-		stop, err := manager.submitWithInitiator(&operation, "stop", jobInitiatorSetup, 0, nil, nil, func() error {
+		stop, err := manager.submitWithInitiator(&operation, "stop", desktopclient.JobInitiatorSetup, 0, nil, nil, func() error {
 			return nil
 		})
 		if err != nil {
@@ -407,7 +408,7 @@ func TestJobManagerRecordsInitiatorAndCancellationSource(t *testing.T) {
 		}
 		awaitJobIdle(t, &manager)
 		replaced, ok := manager.find(first.ID)
-		if !ok || !replaced.Canceled || replaced.CanceledBy != jobInitiatorSetup || replaced.SupersededBy != stop.ID {
+		if !ok || !replaced.Canceled || replaced.CanceledBy != desktopclient.JobInitiatorSetup || replaced.SupersededBy != stop.ID {
 			t.Fatalf("replaced fast-canceled job lost metadata: %+v %v", replaced, ok)
 		}
 	})

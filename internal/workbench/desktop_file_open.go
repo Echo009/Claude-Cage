@@ -5,26 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"net/url"
 	"os"
-	"os/exec"
 	pathpkg "path"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 )
-
-type desktopFileOpen struct {
-	ID      string `json:"id,omitempty"`
-	Path    string `json:"path,omitempty"`
-	Action  string `json:"action,omitempty"`
-	Handled bool   `json:"handled,omitempty"`
-}
 
 // Resolve a guest path against one host root, never against the host filesystem root.
 // Both lexical traversal and a host-side symlink/junction out of the root are denied.
@@ -123,11 +113,11 @@ func safeOpenTarget(target string) (string, string, error) {
 }
 
 func (s *Server) resolveDesktopDownloadOpen(downloadID, guest string, directory bool) (string, string, error) {
-	if !browserFileID.MatchString(downloadID) {
+	if !desktopclient.BrowserFileID.MatchString(downloadID) {
 		return "", "", errors.New("下载标识无效")
 	}
-	if saved, err := readSavedDownload(s.profile, downloadID); err == nil {
-		if file, openErr := openDownloadedFile(saved.Path); openErr == nil {
+	if saved, err := desktopclient.ReadSavedDownload(s.profile, downloadID); err == nil {
+		if file, openErr := desktopclient.OpenDownloadedFile(saved.Path); openErr == nil {
 			file.Close()
 			return saved.Path, "reveal", nil
 		}
@@ -188,7 +178,7 @@ func (s *Server) desktopFileOpenAction(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input) {
 		return
 	}
-	if !browserFileID.MatchString(input.ID) || (input.Stage != "claim" && input.Stage != "complete") {
+	if !desktopclient.BrowserFileID.MatchString(input.ID) || (input.Stage != "claim" && input.Stage != "complete") {
 		http.Error(w, "文件打开请求无效", 400)
 		return
 	}
@@ -233,134 +223,5 @@ func (s *Server) desktopFileOpenAction(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	jsonReply(w, desktopFileOpen{ID: input.ID, Path: target, Action: action})
-}
-
-// DesktopFileForConnection consumes one pending app request. The web bridge
-// supplies only an opaque ID; the authenticated local controller owns its path.
-func DesktopFileForConnection(configPath, connectionID, id string) (map[string]any, error) {
-	if !browserFileID.MatchString(id) {
-		return nil, errors.New("文件打开标识无效")
-	}
-	client, err := connectController(filepath.Dir(configPath))
-	if err != nil {
-		return nil, err
-	}
-	defer client.close()
-	entry, _ := url.Parse(client.launch.URL)
-	status, err := client.call("POST", "/api/session", map[string]string{"token": entry.Fragment}, nil)
-	if err != nil || status != 200 {
-		return nil, errors.New("无法连接文件操作会话")
-	}
-	connection, err := client.bindConnection(connectionID)
-	if err != nil {
-		return nil, err
-	}
-	var request desktopFileOpen
-	err = desktopOpenCall(client, map[string]string{"id": id, "stage": "claim"}, &request)
-	if err != nil {
-		return nil, err
-	}
-	if request.Handled {
-		return map[string]any{"handled": true}, nil
-	}
-	if connection.Mode == "remote" {
-		err = errors.New("此文件位于远程环境，请先在下载列表中保存到本机")
-	} else if request.ID != id || !filepath.IsAbs(request.Path) || (request.Action != "open" && request.Action != "reveal") {
-		err = errors.New("文件打开响应无效")
-	} else {
-		err = openHostFile(request.Path, request.Action)
-	}
-	message := ""
-	if err != nil {
-		message = err.Error()
-	}
-	completeErr := desktopOpenCall(client, map[string]string{"id": id, "stage": "complete", "error": message}, nil)
-	if err != nil {
-		return nil, err
-	}
-	if completeErr != nil {
-		return nil, completeErr
-	}
-	return map[string]any{"ok": true}, nil
-}
-
-func desktopOpenCall(client *controllerClient, input map[string]string, output any) error {
-	body, _ := json.Marshal(input)
-	request, _ := http.NewRequest("POST", client.origin+"/api/input/files/desktop/open", bytes.NewReader(body))
-	request.Header.Set("Origin", client.origin)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := client.client.Do(request)
-	if err != nil {
-		return errors.New("文件操作连接已中断，请重新打开")
-	}
-	defer response.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(response.Body, 65537))
-	if err != nil || len(data) > 65536 {
-		return errors.New("文件操作响应无效")
-	}
-	if response.StatusCode != http.StatusOK {
-		message := strings.TrimSpace(string(data))
-		if message == "" {
-			message = "文件打开请求已失效，请重新操作"
-		}
-		return errors.New(message)
-	}
-	if output != nil && json.Unmarshal(data, output) != nil {
-		return errors.New("文件操作响应无效")
-	}
-	return nil
-}
-
-func hostOpenCommand(ctx context.Context, platform, path string, directory bool) *exec.Cmd {
-	switch platform {
-	case "darwin":
-		return exec.CommandContext(ctx, "/usr/bin/open", "--", path)
-	case "windows":
-		if directory {
-			return exec.CommandContext(ctx, "explorer.exe", path)
-		}
-		return exec.CommandContext(ctx, "rundll32.exe", "url.dll,FileProtocolHandler", path)
-	default:
-		return exec.CommandContext(ctx, "gio", "open", path)
-	}
-}
-
-// hostOpenAction revalidates the target at the point of use. The controller
-// decided the action earlier, but a shared project directory is guest-writable:
-// the path can become a symlink or a script between that decision and here.
-func hostOpenAction(path, action, platform string) (string, error) {
-	info, err := os.Lstat(path)
-	if err != nil || (!info.Mode().IsRegular() && !info.IsDir()) {
-		return "", errors.New("文件已移动、删除或无法访问")
-	}
-	if action == "reveal" {
-		return "reveal", nil
-	}
-	// Only a real directory may be opened, never a symlink or a regular file.
-	// os.Stat would follow the symlink and could launch a script substituted
-	// after safeOpenTarget classified the path as a directory.
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return "", errors.New("只能打开 Cage 项目中的文件夹")
-	}
-	// On macOS a directory with an extension is a bundle (for example .app).
-	// /usr/bin/open would launch its Contents/MacOS executable; files copied
-	// through the guest share have no quarantine attribute to stop it.
-	if platform == "darwin" && filepath.Ext(path) != "" {
-		return "reveal", nil
-	}
-	return "open", nil
-}
-
-func openHostFile(path, action string) error {
-	effective, err := hostOpenAction(path, action, runtime.GOOS)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if effective == "reveal" {
-		return revealHostFile(ctx, path)
-	}
-	return launchHostFile(ctx, path, true)
+	jsonReply(w, desktopclient.DesktopFileOpen{ID: input.ID, Path: target, Action: action})
 }

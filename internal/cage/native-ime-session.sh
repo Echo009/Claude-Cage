@@ -17,7 +17,7 @@ bus_pid='' bridge_pid='' app_pid='' session_pid=''
 cleanup() {
   if [ -n "$app_pid" ]; then
     kill -TERM "$app_pid" 2>/dev/null || true
-    # Let Node close Chromium and flush its profile before closing the buses.
+    # Let Node close Firefox and flush its profile before closing the buses.
     wait "$app_pid" 2>/dev/null || true
   fi
   for pid in "$bridge_pid" "$bus_pid" "$session_pid"; do

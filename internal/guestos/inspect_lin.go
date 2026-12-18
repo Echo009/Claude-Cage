@@ -1,3 +1,5 @@
+//go:build !cage_cloud
+
 package guestos
 
 import (
@@ -8,8 +10,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 	"github.com/lima-vm/lima/v2/pkg/limatype"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 // linuxInspection reports the local Debian workbench prerequisites of a Linux
