@@ -14,9 +14,10 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
-func workloadChildEnv() []string { return vm.ChildEnv() }
-func workloadEnv() []string      { return vm.Environ() }
-func checkVirGLHost() error      { return vm.CheckVirGLHost() }
+func workloadChildEnv() []string               { return vm.ChildEnv() }
+func workloadEnv() []string                    { return vm.Environ() }
+func checkVirGLHost() error                    { return vm.CheckVirGLHost() }
+func checkVenusHost(ctx context.Context) error { return vm.CheckVenusHost(ctx) }
 
 // withEnvironmentLima runs fn with the Lima home and state directory that
 // cmd/cage uses for this profile. With moved storage (the packaged Windows

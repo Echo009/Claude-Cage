@@ -11,7 +11,6 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
-	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 func (s *Server) linuxTemplate(script string) (string, error) {
@@ -127,7 +126,7 @@ func (s *Server) prepareGuestProfile(options *guestprofile.Options) error {
 			}
 		}
 		if o.GPUBackend == "venus" {
-			if err := vm.CheckVenusHost(s.operationContext()); err != nil {
+			if err := checkVenusHost(s.operationContext()); err != nil {
 				return err
 			}
 		}

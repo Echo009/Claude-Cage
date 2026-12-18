@@ -16,7 +16,8 @@ func workloadChildEnv() []string { return os.Environ() }
 func workloadEnv() []string      { return os.Environ() }
 
 // Reject VM operations even when an old profile contains VM metadata.
-func checkVirGLHost() error { return cage.ErrContainerOnly }
+func checkVirGLHost() error                { return cage.ErrContainerOnly }
+func checkVenusHost(context.Context) error { return cage.ErrContainerOnly }
 func (*Server) abandonedVMRunning(context.Context, string) (bool, error) {
 	return false, cage.ErrContainerOnly
 }

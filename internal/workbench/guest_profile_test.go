@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 )
@@ -48,7 +49,7 @@ func TestCreationPreferencesSurviveRetry(t *testing.T) {
 }
 
 func TestVenusExtraQEMUArgumentsDoNotPersistGuestProfile(t *testing.T) {
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+	if cage.ContainerOnly || runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("Venus requires an x86-64 Linux host")
 	}
 	executable := filepath.Join(t.TempDir(), "qemu-fixture")
