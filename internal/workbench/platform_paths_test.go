@@ -55,3 +55,22 @@ func TestBoundaryProbeUsesGuestFilePaths(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsUNCSessionProjectBoundary(t *testing.T) {
+	previous := paths.Windows
+	paths.Windows = func() bool { return true }
+	t.Cleanup(func() { paths.Windows = previous })
+	root := guestPath(`\\wsl.localhost\Ubuntu-24.04\home\coding`)
+	const cwd = "/wsl.localhost/Ubuntu-24.04/home/coding"
+	if !cliWorkspaceWithin(cwd, root) || !cliWorkspaceWithin(root+"/src", cwd) {
+		t.Fatal("UNC spelling lost the session")
+	}
+	for _, other := range []string{cwd + "-other", cwd + "/../other", "/wsl.localhost/Ubuntu-24.04/home/Coding", ""} {
+		if cliWorkspaceWithin(other, root) {
+			t.Fatalf("matched another project %q", other)
+		}
+	}
+	if got := discoveredTerminalWorktree(cwd+"/.claude/worktrees/task/src", root); got != "task" {
+		t.Fatalf("lost worktree: %q", got)
+	}
+}

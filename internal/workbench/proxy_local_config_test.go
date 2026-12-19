@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -46,7 +47,7 @@ func TestImportLocalConfigTrustStalenessValidationAndIdempotency(t *testing.T) {
 	oldDiscover, oldValidate := discoverProxyConfigs, validateProxyCore
 	t.Cleanup(func() { discoverProxyConfigs, validateProxyCore = oldDiscover, oldValidate })
 	discoveryCalls, validationCalls := 0, 0
-	discoverProxyConfigs = func(key []byte) ([]proxyimport.Config, error) {
+	discoverProxyConfigs = func(key []byte, _ bool) ([]proxyimport.Config, error) {
 		discoveryCalls++
 		return proxyimport.Scan([]proxyimport.Location{{Client: "Clash", Directory: root}}, key), nil
 	}
@@ -144,7 +145,7 @@ func TestImportLocalConfigSurfacesAndRejectsEncryptedClient(t *testing.T) {
 	}
 	oldDiscover := discoverProxyConfigs
 	t.Cleanup(func() { discoverProxyConfigs = oldDiscover })
-	discoverProxyConfigs = func(key []byte) ([]proxyimport.Config, error) {
+	discoverProxyConfigs = func(key []byte, _ bool) ([]proxyimport.Config, error) {
 		return proxyimport.Scan([]proxyimport.Location{{Client: "FlClash for oixCloud", Directory: oixRoot, Layout: proxyimport.OixCloud}}, key), nil
 	}
 	w := configImportRequest(s, "GET", "/api/proxy/local-configs", "", true)
@@ -189,7 +190,7 @@ func TestImportLocalRenamedExitIsVisibleAndConfirmable(t *testing.T) {
 	write("HK-Old", "203.0.113.10")
 	oldDiscover, oldValidate, oldStart := discoverProxyConfigs, validateProxyCore, startProxyCore
 	t.Cleanup(func() { discoverProxyConfigs, validateProxyCore, startProxyCore = oldDiscover, oldValidate, oldStart })
-	discoverProxyConfigs = func(key []byte) ([]proxyimport.Config, error) {
+	discoverProxyConfigs = func(key []byte, _ bool) ([]proxyimport.Config, error) {
 		return proxyimport.Scan([]proxyimport.Location{{Client: "Clash", Directory: root}}, key), nil
 	}
 	validateProxyCore = func(_ context.Context, profile string, p managedproxy.Store) error {
@@ -270,5 +271,47 @@ func TestImportLocalRenamedExitIsVisibleAndConfirmable(t *testing.T) {
 	last = status.Sources[len(status.Sources)-1]
 	if status.Selected != "" || last.ID != source.ID || last.Error != "" || len(last.Nodes) != 1 || last.Nodes[0].Name != "HK-New" {
 		t.Fatalf("confirmed update did not replace the source: %+v", status)
+	}
+}
+
+func TestSharedConfigRequiresExplicitLocalCheck(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only macOS clients share the Vortex configuration directory")
+	}
+	s := testServer(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	dir := filepath.Join(home, ".config", "com.vortex.helper")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data := "proxies: [{name: plain, type: socks5, server: proxy.example, port: 1080, password: private-node-secret}]"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "/api/proxy/local-configs"
+	if w := configImportRequest(s, "GET", endpoint+"?shared=1", "", false); w.Code != http.StatusForbidden {
+		t.Fatal("untrusted client requested a shared preview", w.Code)
+	}
+	preview := func(query string) proxyimport.Config {
+		t.Helper()
+		w := configImportRequest(s, "GET", endpoint+query, "", true)
+		var result struct{ Configs []proxyimport.Config }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Configs) != 1 || strings.Contains(w.Body.String(), "private-node-secret") {
+			t.Fatalf("invalid local preview: status %d, %d entries", w.Code, len(result.Configs))
+		}
+		return result.Configs[0]
+	}
+	if initial := preview(""); !initial.CheckRequired || initial.Nodes != 0 {
+		t.Fatal("shared nodes exposed on page load")
+	}
+	checked := preview("?shared=1")
+	if checked.Nodes != 1 || checked.Error != "" {
+		t.Fatal("explicit check failed")
+	}
+	in, err := s.localProxyConfig(checked.ID)
+	if err != nil || !strings.Contains(in.Content, "private-node-secret") || in.URL != "" {
+		t.Fatal("selected preview did not resolve to the local node")
 	}
 }

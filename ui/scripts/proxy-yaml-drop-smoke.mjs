@@ -26,12 +26,12 @@ try {
     await page.getByRole("button", { name: "网络与代理", exact: true }).click();
     await page.getByRole("tab", { name: "订阅", exact: true }).click();
     await page.getByRole("button", { name: "添加来源", exact: true }).click();
-    await page.getByRole("button", { name: "本地 YAML", exact: true }).click();
+    await page.getByRole("button", { name: "节点配置", exact: true }).click();
   };
   await open();
   const region = page.locator(".proxy-yaml-input");
-  const dropzone = page.locator(".proxy-yaml-dropzone");
-  const editor = page.getByRole("textbox", { name: "节点 YAML", exact: true });
+  const dropzone = region.getByRole("button", { name: /^(选择文件|更换文件)$/ });
+  const editor = page.getByRole("textbox", { name: "节点配置", exact: true });
   const name = page.getByLabel("来源名称", { exact: true });
   const submit = page.getByRole("button", { name: "导入并验证", exact: true });
   const expectText = async (locator, value) => {
@@ -55,6 +55,13 @@ try {
   await dropzone.scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(output, "empty.png"), fullPage: true });
 
+  const quantumult = "[server_local]\nvless=edge.example:443, method=none, password=00000000-0000-4000-8000-000000000001, obfs=wss, tag=Example";
+  await drop([{ name: "Example.conf", content: quantumult }]);
+  await expectText(dropzone, "Example.conf");
+  assert.equal(await editor.inputValue(), quantumult);
+  assert.equal(await name.inputValue(), "Example");
+  await name.fill("");
+
   // Keyboard activation reaches the actual file input, including same-file reselection.
   await dropzone.focus();
   const firstChooser = page.waitForEvent("filechooser");
@@ -70,7 +77,7 @@ try {
   const secondChooser = page.waitForEvent("filechooser");
   await dropzone.press("Space");
   await (await secondChooser).setFiles(payload());
-  await page.waitForFunction((expected) => document.querySelector('[aria-label="节点 YAML"]').value === expected, yaml);
+  await page.waitForFunction((expected) => document.querySelector('[aria-label="节点配置"]').value === expected, yaml);
   await name.fill("我的来源");
 
   // Nested drag events must keep the highlight until the pointer leaves the region.
@@ -90,7 +97,7 @@ try {
 
   const preserved = await editor.inputValue();
   for (const [files, message] of [
-    [[{ name: "image.png", content: "image" }], ".yaml、.yml 或 .json"],
+    [[{ name: "image.png", content: "image" }], ".yaml、.yml、.conf 或 .json"],
     [[{ name: "a.yaml", content: yaml }, { name: "b.yml", content: yaml }], "一次只能导入一个"],
     [[{ name: "empty.yaml", content: "  " }], "文件内容为空"],
   ]) {
@@ -129,7 +136,7 @@ try {
   await expectText(region.getByRole("status"), "正在读取");
   await page.getByRole("button", { name: "订阅链接", exact: true }).click();
   await page.evaluate(() => window.finishSlowRead("stale content"));
-  await page.getByRole("button", { name: "本地 YAML", exact: true }).click();
+  await page.getByRole("button", { name: "节点配置", exact: true }).click();
   assert.equal(await editor.inputValue(), "");
   await page.evaluate(() => { File.prototype.text = window.originalFileText; });
 

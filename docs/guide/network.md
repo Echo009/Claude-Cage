@@ -12,7 +12,15 @@ keywords: Clash Mihomo YAML VLESS REALITY ML-KEM SOCKS5 SSH 私钥 住宅 IP DNS
 
 ## 从本机代理软件导入
 
-首次安装的代理页，以及本机“设置 → 网络与代理”，会自动查找当前用户配置目录里的 Clash Verge Rev、Clash Neo、Clash Party（原 Mihomo Party）、Clash Nyanpasu、Clash Verge、Clash/ClashX、Mihomo、FlClash、SS/SSR 配置，Windows 上的 Clash Mi（`%APPDATA%\clashmi\clashmi`），以及 macOS 上的 ClashX Meta（`~/.config/clash.meta`）、飞鸟加速（`~/Library/Application Support/com.fnjs.clash/clash/config.yaml`）与 Surge 配置。找到后会显示软件名称、配置名称和可导入节点数。点击“导入此配置”，再在下方选出口、点击“应用代理”。无需启动原软件，也无需填写它的本地端口。
+**升级后看到“代理链需要迁移”时**，请保留原配置和环境，无需重装。旧的本机端口（例如 `127.0.0.1:1080`）只指向原客户端，Cage 无法从中确认实际出口。根据能拿到的资料选择下一步。
+
+| 手头的资料 | 下一步 |
+| --- | --- |
+| 本机列表已显示可导入节点 | 点击“导入此配置”，再[按原顺序设置代理链](#把原客户端的代理链迁到-cage)。 |
+| 只有专用客户端的私有配置 | 以灯塔等加速器为例，如果无法导出节点，请向服务商索取 Clash/Mihomo 订阅、明文 YAML、节点分享链接或远程代理地址、端口和认证信息，再通过“添加来源”导入。文件名以 `.json` 结尾也可能是私有格式。 |
+| 只能使用客户端或本机端口，服务商不提供节点参数 | 这条线路暂时无法迁移。旧端口会保持停用，请改用能提供兼容节点的服务。 |
+
+首次安装的代理页，以及本机“设置 → 网络与代理”，会自动查找当前用户配置目录里的 Clash Verge Rev、Clash Neo、Clash Party（原 Mihomo Party）、Clash Nyanpasu、Clash Verge、Clash/ClashX、Mihomo、FlClash、SS/SSR 配置，Windows 上的 Clash Mi（`%APPDATA%\clashmi\clashmi`），以及 macOS 上的 ClashX Meta（`~/.config/clash.meta`）、飞鸟加速（`~/Library/Application Support/com.fnjs.clash/clash/config.yaml`）、FlclashCClient（`~/Library/Application Support/com.cordc.client.cclient/profiles`）与 Surge 配置。找到后会显示软件名称、配置名称和可导入节点数。点击“导入此配置”，再在下方选出口、点击“应用代理”。无需启动原软件，也无需填写它的本地端口。
 
 Clash/ClashX 的自动查找只覆盖传统配置目录（`~/.config/clash`）。macOS 上从 App Store 安装的 Clash（应用标识 `com.hako.network`，在访达中同样显示为 Clash）不在查找范围内：请在它的“配置库”中打开要使用的配置，用“导出…”保存为 YAML，再在 Cage 中通过“添加来源 → 节点配置”选择这个文件。若导出的文件只引用远程 provider、不含具体节点，请改用包含节点的配置，例如服务商提供的订阅。导出方法见 [Clash Mac 使用指南](https://clash.md/zh/guide/macos#%E7%AE%A1%E7%90%86-profile)。
 
@@ -22,16 +30,22 @@ Cage 会复制节点及认证参数，由内置核心独立连接；原软件的
 
 Surge 配置读取 `[Proxy]` 和 `[Proxy Group]` 中的节点，跟随同目录下的本地 `#!include`，`underlying-proxy` 会转成代理链。VLESS（含 REALITY 与 `flow`）会转换为对应节点。远程 `#!include` 不会下载，相关节点需在 Surge 中导出完整配置后再导入；WireGuard、Snell v4 及以上、使用钥匙串私钥的 SSH、非 Shadowsocks 的 ShadowTLS、`encryption` 不是 `none` 的 VLESS，以及链到多成员分组的节点，会在预览中列为未导入。Clash/Mihomo YAML 里的 `type: wireguard`（含 `amnezia-wg-option`）可以导入，`private-key` 须是内联的 32 字节标准 Base64。
 
-自动查找限于软件常用的数据目录。如果检测到 `FlClash for oixCloud` 等使用 `age` 加密保存的配置文件，Cage 不会解密私有配置，会在列表中标出客户端名称及不可直接导入的原因；请先从原软件或服务商导出含节点的明文 Clash/Mihomo 配置，再通过“添加来源”导入或手动添加节点。Windows 上的 FlClash for oixCloud 也可能装在 `%APPDATA%\com.follow\FlClash for oixCloud`，配置以 `FLEN` 开头的私有加密格式保存，Cage 同样只标出不可直接导入的原因，请从服务商用户中心或客户端的导出入口取得兼容的 Clash/Mihomo 订阅或 YAML。macOS 上，蓝天云和 SakuraCat 可能共用 `~/.config/com.vortex.helper/config.yaml`。Cage 仅检查该文件是否存在，并显示共享目录提示。私有缓存不能直接导入；如服务商提供兼容的明文配置或订阅，请参见[把原客户端的代理链迁到 Cage](#把原客户端的代理链迁到-cage)。Windows 上的 SakuraCat（`%APPDATA%\SakuraCat\SakuraCat`）以私有格式保存配置，Cage 只会在列表中标出它并说明迁移方法：通过 SakuraCat 支持的导出入口或服务商用户中心取得个人 Clash/Mihomo 订阅、YAML 或节点分享链接，再通过“添加来源”导入；它的本机代理端口不能直接作为节点。便携版、自定义目录或其他格式同样可通过“添加来源”导入。远程连接不读取服务器上的代理软件配置；请手动上传要使用的配置。
+自动查找限于软件常用的数据目录。如果检测到 `FlClash for oixCloud` 等使用 `age` 加密保存的配置文件，Cage 不会解密私有配置，会在列表中标出客户端名称及不可直接导入的原因；请先从原软件或服务商导出含节点的明文 Clash/Mihomo 配置，再通过“添加来源”导入或手动添加节点。Windows 上的 FlClash for oixCloud 也可能装在 `%APPDATA%\com.follow\FlClash for oixCloud`，配置以 `FLEN` 开头的私有加密格式保存，Cage 同样只标出不可直接导入的原因，请从服务商用户中心或客户端的导出入口取得兼容的 Clash/Mihomo 订阅或 YAML。
+
+macOS 上，蓝天云和 SakuraCat 可能共用 `~/.config/com.vortex.helper/config.yaml`。打开代理页时，Cage 只检查文件是否存在。点击该行的“检查状态”或列表上方的“重新检测”后，Cage 才会在本机读取配置。能解析出标准节点时，列表会显示可导入数量。点击“导入此配置”时会重新核对内容。Cage 不会解密私有缓存，无法导入时可向服务商索取明文 YAML 或订阅链接。
+
+Windows 上的 SakuraCat（`%APPDATA%\SakuraCat\SakuraCat`）以私有格式保存配置，Cage 只会在列表中标出它并说明迁移方法：通过 SakuraCat 支持的导出入口或服务商用户中心取得个人 Clash/Mihomo 订阅、YAML 或节点分享链接，再通过“添加来源”导入；它的本机代理端口不能直接作为节点。便携版、自定义目录或其他格式同样可通过“添加来源”导入。远程连接不读取服务器上的代理软件配置；请手动上传要使用的配置。
 
 ## 导入自己的代理
+
+从 Quantumult X 迁移时，在“节点配置”里粘贴 VLESS 节点行，或选择含 `[server_local]` 的明文 `.conf` 文件。支持 `method=none` 且传输为 WS 或 WSS 的节点。WSS 使用 `obfs-host` 作为 WebSocket Host 和 TLS 服务器名，默认校验证书。Cage 保留路径和标签，跳过参数不兼容的节点，不执行脚本、不读取远程列表或分流规则。
 
 入口是首页“配置网络与代理”，或“设置 → 网络与代理”。点击“添加来源”，选择导入方式：
 
 | 来源 | 怎么填 |
 | --- | --- |
 | 订阅链接 | 输入名称和 HTTPS 节点订阅地址。首次没有可用节点时，可明确勾选“通过主机网络下载这份订阅”。 |
-| 节点配置 | 拖入或点击选择导出的 YAML、YML、JSON 文件（单个不超过 8 MiB），也可粘贴 Clash/Mihomo YAML 或每行一个的节点分享链接。读取后可编辑，点击“导入并验证”完成导入。 |
+| 节点配置 | 拖入或点击选择导出的 YAML、YML、JSON 或 Quantumult X 的 CONF 文件（单个不超过 8 MiB），也可粘贴 Clash/Mihomo YAML 或每行一个的节点分享链接。读取后可编辑，点击“导入并验证”完成导入。 |
 | 手动节点 | 选择 HTTP、SOCKS5 或 SSH，填写服务器、端口和认证信息。SSH 默认端口为 22，用户名必填；可选择密码或私钥认证。私钥认证须粘贴完整私钥内容，加密私钥还需填写私钥口令。 |
 
 点击“导入并验证”，进入“节点”，选最终出口，再点“应用代理”。本地导入的来源（本地 YAML、粘贴内容、手动节点）可在“订阅”页点编辑：粘贴或选择新的 YAML 后保存会原地更新这个来源，名称不变的节点保留节点选择、代理链与逐节点出口规则；更新会移除当前出口或中转时拒绝更新并保留原配置。同一编辑页可修改某个节点的服务器和端口，认证信息与协议参数不变，修改后仍需重新通过出口检查。订阅链接来源的节点由服务商决定，不能在 Cage 中改地址，请更新订阅。“节点”页的“测速”会对当前列表每次并发 4 个节点测量延迟，失败的节点悬停可查看原因（未载入核心、测速超时或上游失败）。测速默认请求 `https://www.gstatic.com/generate_204`，超时后再经同一节点请求一次 `https://cp.cloudflare.com/generate_204`；两个地址都超时才显示“测速超时”，未载入核心或上游失败时不再重试；测完后出现“选用最快”，它只把最快节点设为待应用的出口，仍需点“应用代理”才会切换并重新检查网络。“保存设置”用于其他设置，不能替代应用代理。未应用的选择只是草稿。
@@ -45,6 +59,7 @@ Surge 配置读取 `[Proxy]` 和 `[Proxy Group]` 中的节点，跟随同目录�
 
 | 协议 | 链接格式 | 说明 |
 | --- | --- | --- |
+| SOCKS5 | Shadowrocket 的 `socks://Base64(用户名:密码@服务器:端口)?remarks=名称&udp=1` | 仅支持整段编码的远程节点。可省略 `remarks` 和 `udp`。即使链接指定 `udp=1`，导入后仍只转发 TCP。 |
 | Trojan | `trojan://密码@服务器:端口?sni=…#名称` | 支持 `sni`/`peer`、`allowInsecure`、`alpn`、`fp`，传输 `tcp`、`ws`、`grpc`、`h2` |
 | VLESS | `vless://UUID@服务器:端口?security=tls\|reality…#名称`，或 Shadowrocket 的 `vless://Base64(auto:UUID@服务器:端口)?remarks=…` | 支持 `flow`、`sni`、`fp`、`pbk`/`sid`（Reality）及同上传输；`encryption` 非 `none`、`xhttp`、`kcp`、`quic` 暂不支持 |
 | VMess | `vmess://Base64(v2rayN JSON)`，或 Shadowrocket 的 `vmess://Base64(加密方式:UUID@服务器:端口)?remarks=…` | 支持 `tcp`、`ws`、`grpc`、`h2` 与 TLS；Shadowrocket 链接另支持 `obfs=http` |
@@ -57,7 +72,7 @@ Shadowrocket 导出的 VLESS 与 VMess 链接以 `remarks` 作为节点名称，
 
 有些订阅把剩余流量、重置时间、套餐到期、客户端推荐或官网链接写成代理节点。名称符合这些提示格式、且地址为 `8.8.8.8:8` 时，Cage 会在导入和刷新时跳过该条目，并在来源的“查看原因”中标为“订阅信息占位节点”。
 
-无法无歧义转换的链接（其他协议、未支持的传输方式或伪装头、缺少端口或凭据等）不会被静默丢弃，会和名称一起列在来源的跳过原因中；跳过原因不包含链接内容或凭据。Xray/v2rayN 原生 JSON 与只引用远程 provider 的配置仍不支持。导入采用支持的节点、代理链及节点域名解析设置，不采用订阅中的主机系统代理、TUN、监听端口或直连规则。配置中的 `type: inline` 节点会一并导入。若 `override` 只指定了名称前缀 `additional-prefix` 或后缀 `additional-suffix`，导入时会保留前后缀。含其他覆盖项或过滤规则的 inline provider 会列在跳过原因中。
+无法无歧义转换的链接（其他协议、未支持的传输方式或伪装头、缺少端口或凭据等）不会被静默丢弃，会和名称一起列在来源的跳过原因中；跳过原因不包含链接内容或凭据。JSON 文件也需使用 Clash/Mihomo 的节点格式。若导入时提示含有 `outbounds`，请在 v2rayN 中选中节点，导出分享链接并逐行粘贴。只引用远程 provider 的配置仍不支持。导入采用支持的节点、代理链及节点域名解析设置，不采用订阅中的主机系统代理、TUN、监听端口或直连规则。配置中的 `type: inline` 节点会一并导入。若 `override` 只指定了名称前缀 `additional-prefix` 或后缀 `additional-suffix`，导入时会保留前后缀。含其他覆盖项或过滤规则的 inline provider 会列在跳过原因中。
 
 Clash/Mihomo 节点通过 `dialer-proxy` 指定中转。分组只有一个本来源节点时，Cage 使用该节点中转。如果 `url-test` 或 `fallback` 明确列出多个可直接连接的本来源节点，选择出口即可使用整组中转。Cage 使用内置探测设置，按最低延迟选择节点或按原顺序故障转移。
 

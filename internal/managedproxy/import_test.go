@@ -733,3 +733,43 @@ proxy-providers:
 		t.Fatalf("unexpected skips %v", skipped)
 	}
 }
+
+func TestImportCloudflareSubscriptionNotices(t *testing.T) {
+	const data = `proxies:
+ - {name: '当前入口：示例', type: vless, server: 1.1.1.1, port: 443, tls: false, network: tcp}
+ - {name: '官网:example.invalid/private-token', type: vless, server: 1.1.1.1, port: '443', tls: false}
+ - {name: '当前入口：旧版', type: http, server: 8.8.8.8, port: 8}
+ - {name: '当前入口：CDN', type: vless, server: 1.1.1.1, port: 443, tls: true}
+ - {name: '普通节点', type: vless, server: 1.1.1.1, port: 443, tls: false}
+ - {name: '官网：备用', type: vless, server: 1.1.1.1, port: 443}
+ - {name: '套餐到期：备用', type: http, server: 1.1.1.1, port: 443, tls: false}
+`
+	var store Store
+	for _, stage := range []string{"import", "refresh"} {
+		if err := store.Import("fixture", "", []byte(data), "fixture", 0, ""); err != nil {
+			t.Fatal(err)
+		}
+		src := store.Sources[0]
+		if len(src.Nodes) != 4 || len(src.Skipped) != 3 {
+			t.Fatalf("%s: %d selectable, %d skipped", stage, len(src.Nodes), len(src.Skipped))
+		}
+		for i, label := range []string{"当前入口", "官网", "当前入口"} {
+			if issue := src.Skipped[i]; issue.Name != label || issue.Reason != "订阅信息占位节点" {
+				t.Fatalf("%s: incorrect notice %d", stage, i)
+			}
+		}
+	}
+}
+
+func TestNativeOutboundImportGuidance(t *testing.T) {
+	const out = `"outbounds":[{"protocol":"hysteria","settings":{"auth":"private-value"}}]`
+	var s Store
+	err := s.Import("sample", "", []byte("{"+out+"}"), "", 0, "")
+	if err == nil || !strings.Contains(err.Error(), "outbounds") || !strings.Contains(err.Error(), "分享链接") || strings.Contains(err.Error(), "private-value") {
+		t.Fatalf("missing safe migration advice: %v", err)
+	}
+	// Existing Clash JSON is still importable even with unrelated metadata.
+	if err := s.Import("sample", "", []byte(`{"proxies":[{"name":"ok","type":"http","server":"edge.example","port":80}],`+out+"}"), "", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+}

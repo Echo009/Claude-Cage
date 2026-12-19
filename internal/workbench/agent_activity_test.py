@@ -39,13 +39,13 @@ class GuestActivityTests(unittest.TestCase):
         (proc / "environ").write_bytes(b"TERM_SESSION_ID=" + b"c" * 32 + b"\0")
         return proc
 
-    def claude(self, registry, session, pid, status, reason=None):
+    def claude(self, registry, session, pid, status, reason=None, entrypoint="cli"):
         registry.mkdir(parents=True, exist_ok=True)
         exe = self.proc / str(pid) / "exe"
         if not exe.is_symlink():
             exe.symlink_to("/usr/local/bin/claude")
         row = {"sessionId": session, "pid": pid, "procStart": "1000", "kind": "interactive",
-               "entrypoint": "cli", "status": status, "waitingFor": reason,
+               "entrypoint": entrypoint, "status": status, "waitingFor": reason,
                "statusUpdatedAt": int((self.now - 300) * 1000), "name": "private prompt"}
         (registry / (str(pid) + ".json")).write_text(json.dumps(row))
 
@@ -76,6 +76,31 @@ class GuestActivityTests(unittest.TestCase):
         self.assertEqual([], self.claude_snapshot(self.now)["tasks"])
         (owner / "stat").unlink()
         self.assertEqual([], self.claude_snapshot(self.now)["tasks"])
+
+    def test_desktop_code_follows_live_task_not_open_window(self):
+        account = self.root / ".local/share/workbench/claude-accounts" / ("b" * 24) / "config/sessions"
+        session = str(uuid.uuid4())
+        proc = self.process(320)
+        for pid, entry in enumerate(("claude-desktop-3p", "local-agent", "local_agent", "remote_desktop"), 321):
+            self.process(pid)
+            self.claude(self.registry, str(uuid.uuid4()), pid, "busy", entrypoint=entry)
+        for status, reason, states in (("busy", None, ["running"]),
+                                       ("waiting", "permission prompt", ["approval"]),
+                                       ("waiting", "input needed", []), ("idle", None, [])):
+            self.claude(account, session, 320, status, reason, "claude-desktop")
+            snap = self.claude_snapshot(self.now)
+            self.assertFalse(snap["unknown"])
+            self.assertEqual(states, [task["state"] for task in snap["tasks"]])
+            if states == ["approval"]:
+                self.assertEqual(300, snap["tasks"][0]["ageSeconds"])
+        self.claude(account, session, 320, "busy", entrypoint="claude-desktop")
+        (proc / "exe").unlink()
+        (proc / "exe").symlink_to("/usr/lib/claude-desktop/claude-desktop")
+        self.assertEqual({"tasks": [], "unknown": False}, self.claude_snapshot(self.now))
+        (proc / "exe").unlink()
+        (proc / "exe").symlink_to("/usr/local/bin/claude")
+        (proc / "stat").unlink()
+        self.assertEqual({"tasks": [], "unknown": False}, self.claude_snapshot(self.now))
 
     def test_managed_account_in_a_fresh_environment(self):
         registry = self.root / ".local/share/workbench/claude-accounts" / ("a" * 24) / "config/sessions"

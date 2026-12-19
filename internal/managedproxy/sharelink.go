@@ -115,6 +115,8 @@ var errShareLinkMASQUE = errors.New("MASQUE 分享链接暂不支持：随附 Mi
 
 func parseShareLink(line string) (map[string]any, error) {
 	switch shareLinkScheme(line) {
+	case "socks":
+		return parseShadowrocketSOCKS(line)
 	case "trojan":
 		return parseTrojanLink(line)
 	case "vless":
@@ -396,7 +398,7 @@ var shadowrocketParams = map[string]bool{
 }
 
 // shadowrocketLink is the scheme://Base64(method:id@server:port)?params form
-// Shadowrocket exports for VLESS and VMess. The name is in remarks, not in
+// Shadowrocket exports for VLESS, VMess and SOCKS5. The name is in remarks, not in
 // the fragment.
 type shadowrocketLink struct {
 	method, id string
@@ -425,7 +427,7 @@ func parseShadowrocketLink(line, typ string, extra ...string) (*shadowrocketLink
 	host, portText, err := net.SplitHostPort(decoded[at+1:])
 	port, portErr := strconv.Atoi(portText)
 	if err != nil || portErr != nil || port < 1 || port > 65535 || method == "" || id == "" || host == "" ||
-		strings.ContainsAny(id, ":@/?# \t\r\n") || strings.ContainsAny(host, "@/?# \t\r\n") {
+		(typ != "socks5" && strings.ContainsAny(id, ":@/?# \t\r\n")) || strings.ContainsAny(host, "@/?# \t\r\n") {
 		return nil, true, errShareLinkInvalid
 	}
 	q, err := url.ParseQuery(rawQuery)
@@ -550,6 +552,29 @@ func (l *shadowrocketLink) apply(allowHTTP bool) error {
 		return nil
 	}
 	return errShareLinkTransport
+}
+
+// Only the full Base64(username:password@host:port) form identifies the
+// supported Shadowrocket format. Do not guess the meaning of other socks URLs.
+func parseShadowrocketSOCKS(line string) (map[string]any, error) {
+	l, ok, err := parseShadowrocketLink(line, "socks5")
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errShareLinkUnsupported
+	}
+	for key := range l.q {
+		if key != "remarks" && key != "udp" {
+			return nil, errShadowrocketParam
+		}
+	}
+	udp, valid := linkBool(l.q.Get("udp"))
+	if !valid {
+		return nil, errShadowrocketParam
+	}
+	l.p["username"], l.p["password"], l.p["udp"] = l.method, l.id, udp
+	return l.p, nil
 }
 
 func parseShadowrocketVLESS(line string) (map[string]any, error) {

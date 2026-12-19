@@ -714,6 +714,14 @@ export function installRemoteInput(
       acted();
       if ((event.isTrusted || event.cageNativeInput) && (!copyContext || ["Enter", " ", "Tab"].includes(event.key) ||
           event.ctrlKey || event.metaKey || event.altKey)) prepareCopy();
+      // A system shortcut such as Win+Space can consume Meta keyup without
+      // a blur. Release only the stale key, before forwarding the next chord
+      // or AltGr text.
+      if (event.key !== "Meta" && !event.metaKey && mode() !== "mac") {
+        for (const code of ["MetaLeft", "MetaRight"]) {
+          if (physical.delete(code)) releaseKeyboardKey?.(code);
+        }
+      }
       // Windows sends AltGr as a synthetic left Control followed at once by
       // right Alt. That pair is only evidence: the keys keep their usual path.
       const pressed = getKeycode(event);

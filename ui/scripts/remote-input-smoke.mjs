@@ -101,6 +101,19 @@ try {
       compositions: [],
       input: install(),
       install,
+      installWindowsDesktop() {
+        // The Windows shell is WebView2 without a native input control.
+        Object.defineProperty(navigator, "platform", { configurable: true, value: "Win32" });
+        delete window.cageNativeIMEAvailable;
+        window.chrome = { webview: {} };
+        this.syncs = 0;
+        Object.assign(options, {
+          mode: () => "native", caretRect: undefined,
+          clipboardActive: () => true, syncClipboard: async () => { this.syncs++; },
+        });
+        this.input = install();
+        rfb.focus();
+      },
       installComposition() {
         this.input.dispose();
         options.tabId = () => "tab-1";
@@ -489,6 +502,46 @@ try {
     "CANVAS",
   );
   assert.deepEqual(await keys(), []);
+  await page.evaluate(() => probe.installWindowsDesktop());
+  // Desktop receives Cyrillic key values with Latin physical codes (#1829).
+  for (const [key, code, sym] of [["с", "KeyC", 0x63], ["м", "KeyV", 0x76]]) {
+    await page.keyboard.down("Control");
+    await target.evaluate((node, { key, code }) => {
+      for (const type of ["keydown", "keyup"])
+        node.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ctrlKey: true, key, code }));
+    }, { key, code });
+    await page.keyboard.up("Control");
+    const events = await keys();
+    assert.deepEqual(events.filter(k => k.sym !== 0xffe3), [{ sym, down: 1 }, { sym, down: 0 }]);
+    assert.equal(events[0].sym, 0xffe3);
+    assert.deepEqual(events.at(-1), { sym: 0xffe3, down: 0 });
+    await clear();
+  }
+  assert.equal(await page.evaluate(() => probe.syncs), 1);
+  // The layout picker can consume Space and the Windows key release without
+  // blurring the page. The next key carries the actual modifier state (#1830).
+  for (const side of ["MetaLeft", "MetaRight"]) {
+    await target.evaluate((node, code) => {
+      node.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Meta", code,
+        location: code === "MetaLeft" ? 1 : 2, metaKey: true }));
+    }, side);
+    const [win] = await keys();
+    assert.equal(win.down, 1);
+    await target.evaluate(node => {
+      for (const type of ["keydown", "keyup"])
+        node.dispatchEvent(new KeyboardEvent(type, { bubbles: true, key: "ArrowLeft", code: "ArrowLeft", metaKey: true }));
+    });
+    assert.deepEqual(await keys(), [
+      win, { sym: 0xff51, down: 1 }, { sym: 0xff51, down: 0 },
+    ], side + " must stay held for a real shortcut");
+    await clear();
+    await page.keyboard.press("Backspace");
+    assert.deepEqual(await keys(), [
+      { sym: win.sym, down: 0 }, { sym: 0xff08, down: 1 }, { sym: 0xff08, down: 0 },
+    ], side + " must be released before plain Backspace");
+    await clear();
+  }
+  await page.evaluate(() => probe.input.dispose());
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify(
@@ -498,6 +551,7 @@ try {
       "real noVNC keyboard and RFB encoding",
       "left and right Option word editing, selection, held chords and interrupted paste",
           "modifier release on blur, native deactivation, hide and queued transfer failure",
+          "Desktop Cyrillic clipboard shortcuts and a lost Windows key release",
           "Shift+Enter and native modifier recovery",
           "English input",
           "fullwidth question mark and punctuation",

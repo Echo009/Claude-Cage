@@ -217,9 +217,21 @@ def config_directory(account):
     return root / account / "config"
 
 
+def workspace_path(path):
+    # Linux getcwd collapses the leading // of a Windows UNC mount.
+    path = os.fspath(path)
+    if os.name != "nt" and path.startswith("//"):
+        return "/" + path.lstrip("/")
+    return path
+
+
 def workspace_within(path, root):
     if os.name == "nt":
         path, root = path.replace("\\", "/").lower(), root.replace("\\", "/").lower()
+    else:
+        path, root = workspace_path(path), workspace_path(root)
+    if not root or "/../" in path or path.endswith("/.."):
+        return False
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
@@ -1236,12 +1248,12 @@ def checked_worktree_directory(expected, workspace):
     # A path saved before a restart can now be a link, a plain directory,
     # or a checkout of another repository. Check both directions of Git's
     # registration. The user may have switched branches or detached HEAD.
-    root = Path(expected)
+    root = Path(workspace_path(expected))
     try:
         directory = Path(workspace).resolve(strict=True)
         if (not valid_worktree_name(root.name) or
                 root.parts[-3:-1] != (".claude", "worktrees") or root.resolve(strict=True) != root or
-                not Path(os.path.normpath(workspace)).is_relative_to(root) or
+                not Path(os.path.normpath(workspace_path(workspace))).is_relative_to(root) or
                 not directory.is_relative_to(root) or not (root / ".git").is_file()):
             raise ValueError
         info = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--show-toplevel",
@@ -1279,7 +1291,7 @@ def worktree_arguments(request):
     if not git_directory.is_dir() or git_directory.is_symlink():
         raise ValueError("独立工作树需要在 Git 仓库根目录打开的项目中使用；当前项目不是 Git 仓库根目录，未启动 Claude Code")
     parent = root / ".claude" / "worktrees"
-    if request.get("worktree_root") and parent / name != Path(request["worktree_root"]):
+    if request.get("worktree_root") and parent / name != Path(workspace_path(request["worktree_root"])):
         raise ValueError("工作树所属项目已变化，未启动 Claude Code")
     if parent.resolve() != parent:
         raise ValueError("独立工作树目录通过链接指向其他位置，未启动 Claude Code")

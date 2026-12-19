@@ -66,7 +66,7 @@ import {
 } from "./proxy-route.mjs";
 import { RelayHopField } from "./relay-hop-field";
 import { ProxyYAMLInput } from "./proxy-yaml-input";
-import { LocalConfigImport } from "./local-config-import";
+import { LocalConfigImport, ProxyMigrationGuide } from "./local-config-import";
 import { getClientContext } from "./client-context.mjs";
 import { useWindowVisibility } from "./window-visibility";
 import "./proxy.css";
@@ -1214,7 +1214,7 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                   ? tr("Cage 自带核心运行中")
                   : tr("核心未就绪")
                 : tr("请选择节点后应用，未配置时无法联网")}{" "}
-              {!needsMigration && "· " + tr("独立端口 {0}", proxy.port)}
+              {needsMigration ? <ProxyMigrationGuide onError={setError} /> : "· " + tr("独立端口 {0}", proxy.port)}
             </span>
           </div>
           {needsMigration ? (

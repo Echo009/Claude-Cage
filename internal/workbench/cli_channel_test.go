@@ -1605,3 +1605,55 @@ func TestCLIChannelInstallsHelperOverStandardInput(t *testing.T) {
 		}
 	}
 }
+
+// #1816: a UNC share is registered with two leading slashes, while the
+// Linux CLI saves its physical cwd with one. Use the real guest reader.
+func TestStoppedUNCSessionHistory(t *testing.T) {
+	s, id, project := metadataFixture(t)
+	// POSIX hosts require the canonical spelling for project authorization.
+	// Exercise the reverse mismatch here, with the double slash in history.
+	cwd := "/" + project
+	s.ready = true
+	if err := writePrivate(filepath.Join(s.profile, "environment.json"), map[string]string{"directory": project}); err != nil {
+		t.Fatal(err)
+	}
+	home := startTestAgentRegistry(t, s)
+	record, err := s.mobileCLI.record(s.profile, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.GuestWorkspace, record.TerminalID = project, ""
+	record.GuestConfig, record.Resume = filepath.Join(home, ".claude"), true
+	if err := writePrivate(mobileRecordPath(s.profile, id), record); err != nil {
+		t.Fatal(err)
+	}
+	history := filepath.Join(record.GuestConfig, "projects", "fixture", record.CLIID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(history), 0700); err != nil {
+		t.Fatal(err)
+	}
+	row, _ := json.Marshal(map[string]any{"cwd": cwd, "type": "user", "uuid": uuid.NewString(), "message": map[string]string{"content": "WSL prompt"}})
+	if err := os.WriteFile(history, append(row, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.mobileCLI.summaries(s.profile, map[string]bool{project: true}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.discoverTerminalConversations(context.Background(), []string{project}); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := s.mobileCLI.record(s.profile, id); err != nil || saved.Title != "WSL prompt" || saved.Workspace != project {
+		t.Errorf("discovery missed the stopped session: %+v, %v", saved, err)
+	}
+	path := "/api/cli/sessions/" + id
+	w := request(s, "GET", path, s.origin, "", true)
+	var view mobileSession
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &view) != nil || view.Workspace != project || len(view.Turns) != 1 || view.Turns[0].Prompt != "WSL prompt" {
+		t.Fatalf("read stopped session: %d %s", w.Code, w.Body.String())
+	}
+	w = request(s, "POST", path+"/open", s.origin, "{}", true)
+	var opened mobileSession
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &opened) != nil || opened.ID != id || opened.DesktopTerminalID == "" {
+		t.Fatalf("reopen stopped session: %d %s", w.Code, w.Body.String())
+	}
+	s.terminals.remove(opened.DesktopTerminalID)
+}

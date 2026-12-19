@@ -13,7 +13,7 @@ func (s *Server) proxyLocalConfigs(w http.ResponseWriter, r *http.Request) {
 	if !s.requireLocalConfigAccess(w, r) {
 		return
 	}
-	configs, err := discoverProxyConfigs([]byte(s.token))
+	configs, err := discoverProxyConfigs([]byte(s.token), r.URL.Query().Get("shared") == "1")
 	if err != nil {
 		requestError(w, err)
 		return
@@ -30,7 +30,7 @@ func (s *Server) requireLocalConfigAccess(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) localProxyConfig(id string) (proxyInput, error) {
-	configs, err := discoverProxyConfigs([]byte(s.token))
+	configs, err := discoverProxyConfigs([]byte(s.token), proxyimport.IsSharedConfig(id))
 	if err != nil {
 		return proxyInput{}, err
 	}

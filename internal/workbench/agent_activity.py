@@ -68,13 +68,17 @@ def claude_task(registry, path, now):
             raise ValueError("missing process identity")
         return None  # An unrelated process has reused this registration's PID.
     if row.get("kind") not in ("interactive", "bg") or row.get("entrypoint") in (
-            "claude-desktop", "claude-desktop-3p", "local-agent", "local_agent", "remote_desktop"):
+            "claude-desktop-3p", "local-agent", "local_agent", "remote_desktop"):
         return None
     # The workbench tracks its own stream-json mobile conversations separately.
     args = (PROC / pid / "cmdline").read_bytes().split(b"\0")
     if mobile_runner(args):
         return None
     exe = Path(os.readlink(PROC / pid / "exe").removesuffix(" (deleted)"))
+    # Desktop Code registers a live Claude Code process like the CLI.
+    # The desktop application itself (including ordinary chat) is not a task.
+    if row.get("entrypoint") == "claude-desktop" and exe.name == "claude-desktop":
+        return None
     if not claude_program(exe, args):
         raise ValueError("unrecognized session owner")
     sid = str(uuid.UUID(str(row["sessionId"])))

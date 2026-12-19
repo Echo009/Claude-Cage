@@ -184,6 +184,7 @@ export const backendMessageKeys = [
   // Proxy import, validation & skipped-node reasons
   "配置为空或超过 8 MiB",
   "无法读取订阅内容：需要 Clash/Mihomo YAML、分享链接列表或其 Base64 编码",
+  "暂不支持直接导入含 outbounds 的原生 JSON。粘贴 v2rayN 导出的节点分享链接（每行一个），或导入 Clash/Mihomo YAML。",
   "配置需要包含 1–3000 个 proxies 节点；仅含远程 provider 的配置请改为导入节点订阅链接",
   "节点名称为空或过长",
   "节点名称重复，无法确定代理链引用",
@@ -228,6 +229,7 @@ export const backendMessageKeys = [
   "VLESS 分享链接的安全层暂不支持；请改用 Clash/Mihomo YAML",
   "VMess 分享链接不是 v2rayN 格式；请改用 Clash/Mihomo YAML",
   "VMess 分享链接的安全层暂不支持；请改用 Clash/Mihomo YAML",
+  "Quantumult X 节点参数无效或暂不支持，请改用 Clash/Mihomo YAML",
   "Shadowrocket 分享链接含有暂不支持的参数；请改用 Clash/Mihomo YAML",
   "Shadowsocks 分享链接的 obfs 模式无效",
   "Shadowsocks 分享链接的插件暂不支持；请改用 Clash/Mihomo YAML",

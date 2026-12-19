@@ -120,6 +120,7 @@ func terminalWorktreeLaunch(record *mobileRecord, base string) (directory, workt
 	if !validTerminalWorktree(record.Worktree) {
 		return "", "", errTerminalWorktreeName
 	}
+	base = cliWorkspacePath(base)
 	directory = path.Clean(directory)
 	if path.IsAbs(directory) && cliWorkspaceWithin(directory, terminalWorktreeRoot(base, record.Worktree)) {
 		return directory, "", nil
@@ -134,6 +135,7 @@ func terminalWorktreeLaunch(record *mobileRecord, base string) (directory, workt
 // in a Cage worktree directory, such as the new session that /clear starts in
 // the same terminal.
 func discoveredTerminalWorktree(guestWorkspace, base string) string {
+	guestWorkspace, base = cliWorkspacePath(guestWorkspace), cliWorkspacePath(base)
 	prefix := strings.TrimRight(base, "/") + "/.claude/worktrees/"
 	if base == "" || !strings.HasPrefix(guestWorkspace, prefix) {
 		return ""

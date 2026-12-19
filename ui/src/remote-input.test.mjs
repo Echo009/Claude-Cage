@@ -1829,6 +1829,22 @@ test("a shortcut after AltGr text restores Control and Alt, and blur releases ev
   } finally { f.controller.dispose(); }
 });
 
+test("Win stays held for a real chord and a lost Win release ends before AltGr text", () => {
+  const f = windowsKeyboard();
+  try {
+    f.key("keydown", "Meta", "MetaLeft", { metaKey: true });
+    f.key("keydown", "ArrowLeft", "ArrowLeft", { metaKey: true });
+    f.key("keyup", "ArrowLeft", "ArrowLeft", { metaKey: true });
+    assert.deepEqual(heldKeys(f.keys), [0xffeb], "Win+ArrowLeft keeps Win");
+    // The layout picker consumed the Win release; the next key has no metaKey.
+    f.down();
+    f.type("@", "KeyQ");
+    f.up();
+    assert.deepEqual(f.inserted, [{ text: "@", held: [] }]);
+    assert.deepEqual(heldKeys(f.keys), []);
+  } finally { f.controller.dispose(); }
+});
+
 test("AltGr text keeps its order between per-character Chinese and a Pinyin phrase", async () => {
   const f = windowsKeyboard();
   try {
