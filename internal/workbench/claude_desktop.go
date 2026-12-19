@@ -20,9 +20,13 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
-// The unit is written the first time Desktop opens. An environment that has
-// never opened it has nothing to stop, which must not fail an update (#1476).
-const stopDefaultDesktop = "if systemctl cat desktop-session.service >/dev/null 2>&1; then sudo systemctl stop desktop-session.service; fi"
+// Before the first launch and on older images the service can be absent
+// (#1476, #1577). Only an explicit not-found is safe to skip. A failed
+// query or stop must block the install or archive and preserve its status.
+const stopDefaultDesktop = `desktop_load=$(systemctl show --property=LoadState --value desktop-session.service) || exit $?
+if [ "$desktop_load" != not-found ]; then
+  sudo systemctl stop desktop-session.service
+fi`
 
 type claudeDesktopTestHooks struct {
 	inspect      func(context.Context) (map[string]desktopObservation, error)
@@ -43,8 +47,11 @@ type claudeDesktopState struct {
 	FailureReason     string  `json:"failure_reason,omitempty"`
 }
 
-const claudeDesktopSnapshot = `python3 - <<'CAGE_DESKTOP_STATE'
-import json, re, subprocess
+const claudeDesktopSnapshot = cage.AccountDesktopRunningScript + `
+account_active=0
+if account_desktop_running; then account_active=1; fi
+python3 - "$account_active" <<'CAGE_DESKTOP_STATE'
+import json, subprocess, sys
 from pathlib import Path
 def run(*args):
     return subprocess.run(args, capture_output=True, text=True).stdout.strip()
@@ -52,12 +59,7 @@ package=run('dpkg-query','-W','-f=${Status}\n${Version}','claude-desktop').split
 installed=bool(package and package[0]=='install ok installed')
 state=run('systemctl','is-active','desktop-session.service')
 result=run('systemctl','show','--property=Result','--value','desktop-session.service') if state=='failed' else ''
-any_running=state=='active'
-if not any_running and Path('/run').is_dir():
-    for folder in Path('/run').glob('desktop-*'):
-        if re.fullmatch(r'desktop-[0-9a-f]{24}', folder.name) and not (folder/'browser-only').is_file() and run('systemctl','is-active',folder.name+'.service')=='active':
-            any_running=True
-            break
+any_running=state=='active' or sys.argv[1]=='1'
 print(json.dumps({'installed':installed,'version':package[1] if installed else '', 'running':state=='active','any_running':any_running,'failed':state=='failed','managed':Path('/run/desktop-session/keyring-ready').exists(),'failure_reason':'oom-kill' if result=='oom-kill' else ''}))
 CAGE_DESKTOP_STATE`
 
@@ -549,4 +551,19 @@ func (s *Server) streamDesktopSocket(w http.ResponseWriter, r *http.Request, soc
 
 func (s *Server) streamDesktopCommand(w http.ResponseWriter, r *http.Request, command string) {
 	s.streamVNCOverSSH(w, r, "-T", s.sshTarget(), "--", command)
+}
+
+// claudeDesktopInput owns one private stdin/stdout relay for the default
+// desktop, as account Desktop instances already do. The command and HOME
+// belong to the selected environment; neither is supplied by the WebSocket.
+func (s *Server) claudeDesktopInput(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Origin") != s.origin {
+		http.Error(w, "请求来源无效", http.StatusForbidden)
+		return
+	}
+	if !s.vmRunning() {
+		http.Error(w, "环境尚未启动", http.StatusConflict)
+		return
+	}
+	s.streamDesktopCommand(w, r, "exec /usr/local/libexec/native-input --relay")
 }

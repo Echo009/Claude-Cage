@@ -103,6 +103,7 @@ type commandOutput struct {
 	TimedOut     bool   `json:"timed_out,omitempty"`
 	NextOffset   int    `json:"next_offset,omitempty"`
 	SkippedBytes int    `json:"skipped_bytes,omitempty"`
+	Warning      string `json:"warning,omitempty"`
 }
 
 //go:embed host-mode.md
@@ -297,6 +298,7 @@ func execute(ctx context.Context, command, shell, dir, stdin string, extraEnv ma
 	if err := cmd.Start(); err != nil {
 		return commandOutput{}, err
 	}
+	checkGroup := observeCommandGroup(cmd.Process)
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	var waitErr error
@@ -326,8 +328,12 @@ func execute(ctx context.Context, command, shell, dir, stdin string, extraEnv ma
 	}
 
 	result := commandOutput{Output: output.String(), Truncated: output.truncated()}
-	if ctx.Err() != nil {
-		result.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+	// Freeze the command outcome before checking for surviving processes.
+	// Checking also releases the Windows accounting handle, even on timeout.
+	ctxErr := ctx.Err()
+	remaining := checkGroup != nil && checkGroup()
+	if ctxErr != nil {
+		result.TimedOut = errors.Is(ctxErr, context.DeadlineExceeded)
 		result.ExitCode = -1
 		return result, nil
 	}
@@ -338,6 +344,11 @@ func execute(ctx context.Context, command, shell, dir, stdin string, extraEnv ma
 		result.ExitCode = exit.ExitCode()
 	default:
 		return result, waitErr
+	}
+	// The shell has exited. Any surviving group members are outside the
+	// completed command's control, including when polled via command_job.
+	if remaining {
+		result.Warning = "The command exited, but processes it started were still running on this computer. They are not managed by command_job."
 	}
 	return result, nil
 }

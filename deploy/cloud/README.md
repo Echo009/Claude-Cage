@@ -8,17 +8,36 @@
 
 用普通 SSH 用户连接下文列出的 Linux x86_64 或 ARM64 主机。首次部署使用空的配置目录，用户核验指纹并点击「部署并连接」后，桌面端根据服务器报告的架构选用同版本的部署包。服务器校验包及其中的架构，下载并校验容器引擎和固定摘要的 Debian 基础镜像，再执行与本机环境共用的工具安装脚本。服务器在配置目录的 `cloud-host/` 下保存程序和私有引擎，在 systemd 用户目录注册以配置路径区分的服务。工作台就绪后即可创建或解锁服务器上的 Cage 账户。再次连接会沿用该实例，服务停止时会自动启动。部署中断后可用同一安装包重试。
 
-桌面构建默认仍只生成 `cloud-linux-amd64.tar` 及其校验文件。需要同时支持两种服务器架构时，在构建桌面应用前设置 `CAGE_CLOUD_KIT_ARCHES=all`（PowerShell：`$env:CAGE_CLOUD_KIT_ARCHES = 'all'`）。已构建前端和 Tailscale 客体组件时，也可用 `node scripts/bundle-cloud-kit.mjs --arch arm64 <桌面后端程序所在目录>` 为尚未签名的开发产物补充 ARM64 包。两个文件（`.tar` 和 `.tar.sha256`）必须与桌面应用中的 Cage 后端在同一目录，且应从同一版本源码构建。缺少相应包时，客户端提示改用带该包的构建或手动部署。
+桌面构建默认仍只生成 `cloud-linux-amd64.tar` 及其校验文件。需要同时支持两种服务器架构时，在构建桌面应用前设置 `CAGE_CLOUD_KIT_ARCHES=all`（PowerShell：`$env:CAGE_CLOUD_KIT_ARCHES = 'all'`）。已构建前端和 Tailscale 客体组件时，也可用 `node scripts/bundle-cloud-kit.mjs --arch arm64 <桌面后端程序所在目录>` 为尚未签名的完整版开发产物补充 ARM64 包。轻量客户端使用 `node scripts/bundle-cloud-kit.mjs --container-only --arch arm64 <桌面后端程序所在目录>`。两个文件（`.tar` 和 `.tar.sha256`）必须与桌面应用中的 Cage 后端在同一目录，且应从同一版本源码构建。缺少相应包时，客户端提示改用带该包的构建或手动部署。
 
 制作可选的私有离线包时，准备目标架构的 Cage 后端、下文构建的完整镜像目录和两份校验过的 Docker 存档。设置 `CAGE_SERVER_BINARY`、`CAGE_GUEST_BUILD`、`CAGE_DOCKER_DOWNLOADS` 后运行 `bash deploy/cloud/pack-kit.sh`（默认 amd64；ARM64 需设置 `CAGE_CLOUD_ARCH=arm64`）。构建桌面应用时，用 `CAGE_CLOUD_KIT` 或 `CAGE_CLOUD_KIT_ARM64` 指定对应离线包的绝对路径。桌面程序按需从磁盘流式上传。
 
+### 轻量客户端的部署包
+
+在 macOS 或 Linux 上运行 `bash scripts/build-client.sh`，在 Windows 上运行 `pwsh -File scripts/build-client-windows.ps1`。轻量客户端的在线部署包使用 `cage_cloud` 构建标签。它包含服务器需要的代理核心和容器网络组件，可在空白主机上部署。客户端和服务程序均不包含虚拟机驱动。完整版保持原有构建方式。
+
+为轻量客户端准备私有离线包时，先构建前端和 Tailscale 组件。以下示例面向 Linux ARM64 服务器，在仓库根目录运行。为 x86_64 服务器构建时，将 `arm64` 换成 `amd64`。
+
+```sh
+make cage-ui tailnet-assets
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags cage_cloud -trimpath -ldflags="-s -w" -o _output/bin/cage-cloud ./cmd/cage
+```
+
+制作镜像和离线包时都将 `CAGE_SERVER_BINARY` 设为这个文件的绝对路径。轻量客户端打包会核对包内服务程序的目标架构、构建标签和依赖。启动时，宿主会将当前服务程序复制到容器内。旧版镜像层如果保留了另一份程序，其内容必须与包内的云端服务程序一致，否则需要重新制作镜像。使用完整服务程序生成的离线包仅供完整版使用。
+
 ## 服务器前提
+
+自动部署预检会在 SSH 会话的 `PATH` 之外搜索 `/usr/sbin` 和 `/sbin`，无需为 `iptables` 创建符号链接。私有引擎通过 `/run/user/<UID>/bus` 使用 D-Bus 创建容器的资源控制组。即使 `systemctl --user show-environment` 成功，也需要确认此套接字可用。Debian 和 Ubuntu 的安装与检查步骤见[准备服务器](../../docs/guide/cloud.md#准备服务器)。
 
 当前构建支持 Linux x86_64（amd64）及 aarch64（arm64）服务器，要求 cgroup v2、systemd 用户服务及 rootless Docker 29.9.1。服务器无需 KVM。运行用户须有可用的多 UID/GID 用户命名空间、至少 65,536 个 subordinate UID/GID，以及可访问的 `/dev/fuse`、`/dev/net/tun`。`newuidmap`、`newgidmap` 可通过发行版的 setuid 或文件 capability 实现映射。
 
 宿主需提供 OpenSSH、curl、tar、sha256sum、iproute2 与 iptables；Cage 服务端不依赖 GTK 或 WebKit。部署预检要求 `user@<UID>.service` 委派 `cpu`、`memory`、`pids`（读不到用户管理器 cgroup 时不判定），实际运行还会检查父层资源上限。缺少前提时应修复服务器配置，不能通过 `--privileged`、宿主网络、宿主 PID、Docker socket 挂载或整个宿主 cgroup 的可写绑定启动工作环境。
 
 Ubuntu 24.04 等系统的 [AppArmor 策略](https://documentation.ubuntu.com/security/security-features/privilege-restriction/apparmor/) 可能限制非特权用户命名空间。如果私有引擎的用户服务日志中 RootlessKit 报 `permission denied` 并提示 `apparmor_restrict_unprivileged_userns`，请管理员为实际安装路径的 RootlessKit 配置 `userns` 权限。自动部署使用配置目录下的 `cloud-host/engine/tools/rootlesskit`；其他路径已有的 AppArmor 规则不会自动覆盖它。
+
+如果容器已经运行，但启动时出现“容器文件共享连接失败”，可直接重试启动。Cage 会先核对容器隔离与资源限制，再恢复共享。再次点击启动会请求恢复联网，检查通过后才会放行。启动期间点击暂停，外网会保持关闭。若仍然失败，请管理员检查服务器的 `/dev/fuse`、配置目录下的 `state/container/environment/network.log` 和同一时刻的 AppArmor 拒绝记录。单凭 `EOF` 无法判断拒绝原因。
+
+服务器启用 AppArmor、安装了 `/etc/apparmor.d/fusermount3`，且没有相应的 `disable` 或 `force-complain` 标记时，下载目录和服务器项目使用容器内的 `mount.fuse3` 挂载。文件共享进程以普通用户运行，挂载保留 `nodev,nosuid` 限制。Cage 不修改服务器的 AppArmor 规则。
 
 每个用户的数据根默认为 `~/.claude-cage`。容器引擎的数据固定在 `~/.claude-cage/container-engine/data`，与版本号和可执行文件目录分开。显式使用其他 `CLAUDE_CAGE_CONFIG` 时，须同步修改两个用户服务中的绝对配置路径和引擎数据根；后续升级继续使用同一组路径。
 
@@ -77,7 +96,7 @@ Linux ARM64（aarch64）服务器可在本机原生构建：后端改用 `GOARCH
 
 通过 `Dockerfile.guest` 构建基础层，再创建独立的镜像构建容器。构建容器不挂载项目、个人主目录、代理配置或账户；安装下载使用单独的构建网络。默认 Debian 镜像已经固定 digest，APT 继续验证发行版签名。若部署网络需要镜像站，只调整构建阶段的 Debian 软件源，保留签名验证；基础层和完整镜像提交前均恢复 `deb.debian.org` 官方源，以符合运行环境的维护下载来源限制。
 
-基础层在批量安装前使用共同的 `internal/cage/apt-bootstrap.sh` 检查 APT；Debian 13 低于 3.0.4 时先通过官方安全源升级，升级下载禁用重试。`build-guest.sh` 将该脚本与 Dockerfile 复制到本次构建的临时上下文，部署工具包包含同一份脚本。升级失败会保留构建证据并停止后续安装。
+基础层在批量安装前使用共用的 `internal/cage/apt-bootstrap.sh` 检查 APT。Debian 13 的 APT 低于 3.0.4 时先通过官方安全源升级，期间禁用旧版 APT 的内置重试。只有升级包下载因连接提前断开或超时而失败时，脚本才会用新的 APT 进程继续下载，最多重试两次。升级包摘要校验失败时立即停止。`build-guest.sh` 将该脚本与 Dockerfile 复制到本次构建的临时上下文，部署工具包包含同一份脚本。升级失败会保留构建证据并停止后续安装。
 
 使用[完整镜像构建脚本](build-guest.sh)建立本次构建独占的父 slice、网络和容器。脚本检查实际 rootless 引擎和父层上限，再执行共同安装脚本；命名带唯一后缀，避免覆盖已有环境。
 
@@ -97,7 +116,7 @@ _output/bin/cage container-install-script services |
   "$cage_engine" exec --interactive --user cage --workdir /home/cage "$CAGE_BUILD_CONTAINER" zsh -l
 ```
 
-第一步仅选择 Python、Node、Chromium、Claude Code 和 code-server，复用 `ToolInstallPrelude` 与 `agent-vm.setup.sh`；第二步复用 `GuestSetup`。服务安装需要容器内 systemd 正在运行，不能把第二步直接塞进普通 `Dockerfile RUN`。容器模式跳过 zram；Chromium 沙箱保持开启。基础层将容器内 systemd 的 `DefaultTasksMax` 设为 `infinity`，单个服务不再受默认百分比派生的小限额约束。运行工作环境由宿主父 slice 实施 16384 个进程／线程的硬上限；容器创建时把同一数值和配置中的 CPU、内存写入容器 scope，已有容器在启动前把这三项更新到当前数值，更新失败时拒绝启动；独立镜像构建仍使用 2 CPU、4 GiB 内存、512 个进程／线程的预算。初始化浏览器资料的 `StartScript` 留到工作环境首次启动，不能在基础镜像内预建浏览器密码或控制凭据。
+第一步仅选择 Python、Node、Firefox ESR、Claude Code 和 code-server，复用 `ToolInstallPrelude` 与 `agent-vm.setup.sh`；第二步复用 `GuestSetup`。服务安装需要容器内 systemd 正在运行，不能把第二步直接塞进普通 `Dockerfile RUN`。容器模式跳过 zram；Firefox ESR 沙箱保持开启。基础层将容器内 systemd 的 `DefaultTasksMax` 设为 `infinity`，单个服务不再受默认百分比派生的小限额约束。运行工作环境由宿主父 slice 实施 16384 个进程／线程的硬上限；容器创建时把同一数值和配置中的 CPU、内存写入容器 scope，已有容器在启动前把这三项更新到当前数值，更新失败时拒绝启动；独立镜像构建仍使用 2 CPU、4 GiB 内存、512 个进程／线程的预算。初始化浏览器资料的 `StartScript` 留到工作环境首次启动，不能在基础镜像内预建浏览器密码或控制凭据。
 
 在 rootless Docker 中，systemd 的启动入口为：
 

@@ -7,28 +7,63 @@ cage_tool_version() {
   awk '$1 ~ /^v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$/ && !found { print $1; found=1 }'
 }
 
-# Both desktop installers use APT's own partial cache and signature checks.
-# Index refreshes keep the maintenance channel's shorter timeout. Only package
-# transfers need longer to recover from a stalled read.
+cage_firefox_version() {
+  dpkg-query -W -f='${db:Status-Status} ${Version}' firefox-esr 2>/dev/null || :
+}
+
+cage_firefox_ready() {
+  [[ -x /usr/bin/firefox-esr && $(cage_firefox_version) == "installed $CAGE_FIREFOX_ESR_MAJOR".*esr* ]]
+}
+
+# The first matching package pin wins. Keep the latest patch eligible for
+# both explicit installs and system upgrades. Never downgrade a used profile.
+cage_pin_firefox() {
+  local installed policy=/etc/apt/preferences.d/00-firefox-esr
+  installed=$(cage_firefox_version)
+  if [[ $installed =~ ^installed\ ([0-9]+)\. ]] && (( BASH_REMATCH[1] > CAGE_FIREFOX_ESR_MAJOR )); then
+    echo "Firefox ESR ${installed#installed } is newer than $CAGE_FIREFOX_ESR_MAJOR ESR. Automatic downgrade refused to protect browser profiles." >&2
+    return 1
+  fi
+  sudo sh -ec '
+    tmp=$(mktemp "$1.XXXXXX")
+    trap '\''rm -f "$tmp"'\'' EXIT
+    cat > "$tmp"
+    if cmp -s "$tmp" "$1"; then exit 0; fi
+    chmod 0644 "$tmp"
+    mv -f "$tmp" "$1"
+  ' sh "$policy" <<EOF
+Package: firefox-esr
+Pin: version /^$CAGE_FIREFOX_ESR_MAJOR[.].*esr/
+Pin-Priority: 990
+
+Package: firefox-esr
+Pin: version *
+Pin-Priority: -1
+EOF
+}
+
+cage_install_firefox() {
+  local installer=$1 candidate
+  shift
+  candidate=$(LC_ALL=C APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-cache policy firefox-esr | awk '$1 == "Candidate:" {print $2}')
+  if [[ $candidate != "$CAGE_FIREFOX_ESR_MAJOR".*esr* ]]; then
+    echo "Firefox $CAGE_FIREFOX_ESR_MAJOR ESR is unavailable from the configured Debian repositories (candidate: ${candidate:-none})." >&2
+    return 1
+  fi
+  # Startup repair runs without the optional mirror prefetcher.
+  if declare -F cage_cache_firefox >/dev/null; then
+    cage_cache_firefox --no-install-recommends --no-remove firefox-esr "$@"
+  fi
+  "$installer" install -y --no-install-recommends --no-remove firefox-esr "$@"
+  cage_firefox_ready || { echo "Expected Firefox $CAGE_FIREFOX_ESR_MAJOR ESR after installation." >&2; return 1; }
+}
+
+# Only desktop package downloads need longer to recover from a stalled read.
 cage_desktop_apt() {
-  local status archives='' options=(-o DPkg::Lock::Timeout=60)
   if [[ $1 == install ]]; then
-    options+=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+    set -- "$@" -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
   fi
-  if sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get "${options[@]}" "$@" </dev/null; then
-    return 0
-  else
-    status=$?
-  fi
-  if [[ $1 == install ]]; then
-    eval "$(APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-config shell archives Dir::Cache::archives/d 2>/dev/null || :)"
-    if [[ -n $archives ]]; then
-      sudo find "${archives%/}/partial" -maxdepth 1 -type f -name '*.deb' -exec wc -c {} \; 2>/dev/null |
-        awk '{ total += $1 } END { if (total > 0) printf "APT_PARTIAL bytes=%.0f\n", total }' >&2 || :
-    fi
-  fi
-  printf 'APT_FAILED exit=%s command=apt-get %s\n' "$status" "$*" >&2
-  return "$status"
+  cage_apt_get "$@"
 }
 
 # The caller holds the checksum directory lock. Partial files survive a failed
@@ -167,6 +202,107 @@ cage_configure_claude_npm_prefix() {
   fi
 }
 
+# Scope the upstream switch to this npm command. Account launches, the mobile
+# bridge and ordinary shells all resolve the same link. The extra entry lives
+# inside the package so npm can retire and replace it on the next update.
+cage_claude_manual_updates() {
+  [ -L "$HOME/.local/bin/claude" ] || return 0
+  python3 -I - <<'PY_CLI'
+import hashlib, json, os, sys, tempfile
+from pathlib import Path
+
+home = Path.home().resolve()
+link = home / ".local/bin/claude"
+package = home / ".local/lib/node_modules/@anthropic-ai/claude-code"
+if link.parent.resolve() != link.parent or package.resolve() != package:
+    sys.exit()
+# Never redirect a native install, a user shim, or an npm link to another tree.
+original = os.readlink(link)
+target = Path(os.path.normpath(link.parent / original))
+if target not in (package / "bin/claude.exe", package / "cli.js") or not target.is_file():
+    sys.exit()
+if target.resolve() != target or not os.access(target, os.X_OK):
+    sys.exit()
+try:
+    metadata = json.loads((package / "package.json").read_text())
+except (OSError, ValueError):
+    sys.exit()
+if not isinstance(metadata, dict) or metadata.get("name") != "@anthropic-ai/claude-code":
+    sys.exit()
+launcher = target.with_name("claude.sh")
+body = b'''#!/bin/sh
+entry=$(/usr/bin/readlink -f -- "$0") || exit 1
+export DISABLE_AUTOUPDATER=1
+exec "${entry%/*}/''' + target.name.encode() + b'''" "$@"
+'''
+with tempfile.TemporaryDirectory(dir=package) as stage:
+    script = Path(stage) / "cli"
+    script.write_bytes(body)
+    script.chmod(0o755)
+    try:
+        os.link(script, launcher)
+    except FileExistsError:
+        if launcher.is_symlink() or not launcher.is_file() or not os.access(launcher, os.X_OK) or launcher.read_bytes() != body:
+            sys.exit()
+    # If installation stopped after publishing the script, resume here.
+    redirect = Path(stage) / "link"
+    redirect.symlink_to(os.path.relpath(launcher, link.parent))
+    if link.is_symlink() and os.readlink(link) == original:
+        # Distinguish this script from a later user replacement at the same
+        # path, including when the executable behind the original is lost.
+        state = home / ".cache/workbench/claude-install"
+        with tempfile.TemporaryDirectory(dir=state) as tmp:
+            digest = Path(tmp) / "sha256"
+            digest.write_bytes(hashlib.sha256(body).digest())
+            digest.replace(state / "launcher.sha256")
+        redirect.replace(link)
+PY_CLI
+}
+
+# A killed npm update can leave its old package in the exact directory npm
+# needs to retire the partial install (#1490). Never glob or execute leftovers.
+cage_install_claude_npm() (
+  wanted="$1"
+  scope="$HOME/.local/lib/node_modules/@anthropic-ai"
+  install=(npm install --registry=https://registry.npmjs.org --prefix "$HOME/.local" --global "@anthropic-ai/claude-code@$wanted")
+  log=$(mktemp)
+  backup=''
+  cleanup() {
+    rm -f "$log"
+    if [ -n "$backup" ] && [ ! -e "$dest" ] && [ ! -L "$dest" ]; then
+      mv "$backup/package" "$dest" && rmdir "$backup"
+    fi
+  }
+  trap cleanup EXIT
+  # npm can publish the new version before it reports failure. In that case
+  # a version check alone cannot tell the next manual update it is done.
+  mkdir -p "$HOME/.cache/workbench/claude-install/pending"
+  "${install[@]}" </dev/null 2>&1 | tee "$log" || {
+    status=$?
+    # Accept both npm 9 (ERR!) and newer npm (error) diagnostics.
+    fields=$(sed -nE 's/^npm (ERR!|error) //p' "$log")
+    dest=$(sed -n 's/^dest //p' <<< "$fields")
+    if ! grep -Fxq 'code ENOTEMPTY' <<< "$fields" || ! grep -Fxq 'syscall rename' <<< "$fields" ||
+       ! grep -Fxq "path $scope/claude-code" <<< "$fields" ||
+       [[ "${dest%/*}" != "$scope" || ! ${dest##*/} =~ ^\.claude-code-[a-zA-Z0-9]{8}$ || -L "$dest" || ! -d "$dest" ]] ||
+       ! jq -e '.name == "@anthropic-ai/claude-code"' "$dest/package.json" >/dev/null; then
+      exit "$status"
+    fi
+    backup=$(mktemp -d "$scope/.reinstall-XXXXXXXX")
+    mv "$dest" "$backup/package"
+    "${install[@]}" </dev/null
+  }
+  cage_configure_claude_npm_prefix
+  cage_claude_manual_updates
+  current="$(DISABLE_AUTOUPDATER=1 "$HOME/.local/bin/claude" --version | cage_tool_version)" || current=''
+  if [ "${current#v}" != "$wanted" ]; then
+    printf 'Claude Code 安装验证失败（预期 %s，实际 %s）。请重新运行 cage update-tools。\n' "$wanted" "${current:-未能读取版本}" >&2
+    exit 1
+  fi
+  rmdir "$HOME/.cache/workbench/claude-install/pending"
+  if [ -n "$backup" ]; then rm -rf "$backup"; backup=''; fi
+)
+
 cage_install_tool() (
   set -euo pipefail
   if [ "$1" = claude ]; then
@@ -226,6 +362,12 @@ cage_install_tool_package() {
     local claude_package="$HOME/.local/lib/node_modules/@anthropic-ai/claude-code"
     if [ "$tool" = claude ] && [ -d "$claude_package" ] &&
       [[ "$(readlink -f -- "$(command -v claude)")" == "$(cd "$claude_package" && pwd -P)/"* ]]; then
+      if [ "${current#v}" = "$wanted" ] && [ -d "$HOME/.cache/workbench/claude-install/pending" ]; then
+        cage_install_claude_npm "$wanted"
+        exit 0
+      fi
+      # An identical download in the cache does not prove who installed
+      # this copy. Only set up a launcher as part of an actual npm install.
       cage_configure_claude_npm_prefix
     fi
     printf '%s already meets required version %s.\n' "$tool" "$wanted"
@@ -235,13 +377,7 @@ cage_install_tool_package() {
     export npm_config_fetch_retries=3 npm_config_fetch_timeout=120000
     cage_cache_claude "$arch" "$wanted"
     if [ "${CAGE_SETUP_PROGRESS:-}" = 1 ]; then echo "Installing Claude Code..."; fi
-    npm install --registry=https://registry.npmjs.org --prefix "$HOME/.local" --global "@anthropic-ai/claude-code@$wanted" </dev/null
-    cage_configure_claude_npm_prefix
-    current="$(DISABLE_AUTOUPDATER=1 "$HOME/.local/bin/claude" --version | cage_tool_version)" || current=''
-    if [ "${current#v}" != "$wanted" ]; then
-      printf 'Claude Code 安装验证失败（预期 %s，实际 %s）。请重新运行 cage update-tools。\n' "$wanted" "${current:-未能读取版本}" >&2
-      exit 1
-    fi
+    cage_install_claude_npm "$wanted"
     exit 0
   fi
   local cache="$HOME/.cache/tool-downloads/$checksum"
@@ -255,5 +391,5 @@ cage_install_tool_package() {
   fi
   cage_download_tool "$url" "$checksum" "$cache/$artifact" sha256sum "$mirror"
   if [ "${CAGE_SETUP_PROGRESS:-}" = 1 ]; then printf 'Installing %s...\n' "$tool"; fi
-  sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get -o Acquire::Retries=3 install -y --no-install-recommends "$cache/$artifact" </dev/null
+  cage_apt_get install -y --no-install-recommends "$cache/$artifact" -o Acquire::Retries=3
 }

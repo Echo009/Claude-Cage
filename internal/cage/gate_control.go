@@ -23,6 +23,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/durable"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 const gateRecordName = "cage-gate.json"
@@ -35,15 +36,19 @@ type gateRecord struct {
 
 var ErrObservationSuperseded = errors.New("联网检测所属的授权已失效")
 
+// ErrGateNotListening is limited to an absent or refused control socket.
+// Timeouts, permission failures and rejected requests remain distinct.
+var ErrGateNotListening = errors.New("网络门槛控制器未监听")
+
 type gateCommand struct {
-	ExpectedEpoch uint64        `json:"expected_epoch,omitempty"`
-	Configuration string        `json:"configuration,omitempty"`
-	Node          string        `json:"node,omitempty"`
-	Action        string        `json:"action"`
-	Fault         bool          `json:"fault,omitempty"`
-	Reason        string        `json:"reason,omitempty"`
-	Report        *SafetyReport `json:"report,omitempty"`
-	ReportID      string        `json:"report_id,omitempty"`
+	ExpectedEpoch uint64 `json:"expected_epoch,omitempty"`
+	Configuration string `json:"configuration,omitempty"`
+
+	Action   string        `json:"action"`
+	Fault    bool          `json:"fault,omitempty"`
+	Reason   string        `json:"reason,omitempty"`
+	Report   *SafetyReport `json:"report,omitempty"`
+	ReportID string        `json:"report_id,omitempty"`
 }
 
 // StartGateControl publishes an authenticated Unix endpoint in host-private
@@ -111,7 +116,7 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 		os.RemoveAll(dir)
 		return nil, err
 	}
-	nodes := nodeListeners{dir: dir, configPath: configPath, gate: gate, verify: verifyNodeExit}
+
 	server := &http.Server{ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second, MaxHeaderBytes: 8192}
 	// Keep watchdog reads and control transitions in one order, so a stale
 	// watchdog snapshot cannot close a newly synchronized checking session.
@@ -161,8 +166,6 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 				}
 			}
 			switch command.Action {
-			case "account-node":
-				operationError = nodes.prepare(command.Node)
 			case "proxy-revision":
 				operationError = gate.SyncProxyRevision(cfg)
 				if operationError == nil {
@@ -181,7 +184,7 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 					operationError = gate.SyncProxyRevision(cfg)
 					if operationError == nil {
 						operationError = cfg.RecordRunningAt(instanceDir)
-						nodes.refresh()
+
 					}
 				}
 				if operationError == nil {
@@ -234,9 +237,11 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 	stop := func() {
 		once.Do(func() {
 			cancel()
-			nodes.close()
+
 			gate.Close("网络控制服务已停止")
 			_ = server.Close()
+			// Serve may not have registered the listener yet.
+			_ = listener.Close()
 			// The watcher may be writing a diagnostic into the instance folder;
 			// the caller can remove that folder once stop returns.
 			<-watched
@@ -323,6 +328,13 @@ func (c *GateClient) request(ctx context.Context, command *gateCommand) (GateSta
 	req.Header.Set("Authorization", "Bearer "+c.record.Token)
 	resp, err := client.Do(req)
 	if err != nil {
+		var op *net.OpError
+		if ctx.Err() == nil && errors.As(err, &op) && op.Op == "dial" && !op.Timeout() && !errors.Is(op, os.ErrPermission) {
+			// Winsock need not report a removed Unix socket as a missing file.
+			if _, statErr := os.Lstat(c.record.Socket); errors.Is(statErr, os.ErrNotExist) || usererror.ConnectionRefused(op) {
+				return state, ErrGateNotListening
+			}
+		}
 		return state, errors.New("无法连接 VM 外网络门槛控制器")
 	}
 	defer resp.Body.Close()

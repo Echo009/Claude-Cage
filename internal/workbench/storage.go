@@ -9,6 +9,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
@@ -37,10 +38,13 @@ func (s *Server) storageRecoveryStatus() storageRecoveryView {
 // noteDeletedStorage records a storage read that already happened. A missing
 // folder is remembered until a later read shows the directory is present.
 // /api/status only publishes this snapshot.
-func (s *Server) noteDeletedStorage(err error) {
+func (s *Server) noteDeletedStorage(location cage.StorageLocation, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.deletedStorageMissing = errors.Is(err, cage.ErrStorageMissing)
+	s.missingStorageDirectory = ""
+	if errors.Is(err, cage.ErrStorageMissing) {
+		s.missingStorageDirectory = location.Directory
+	}
 }
 
 // cacheDeletedStorage refreshes the home screen snapshot at startup or on an
@@ -49,8 +53,8 @@ func (s *Server) cacheDeletedStorage() bool {
 	if !s.localVMStorage() {
 		return false
 	}
-	_, err := cage.GetStorageLocation(s.profile)
-	s.noteDeletedStorage(err)
+	location, err := cage.GetStorageLocation(s.profile)
+	s.noteDeletedStorage(location, err)
 	return errors.Is(err, cage.ErrStorageMissing)
 }
 
@@ -129,12 +133,7 @@ func (s *Server) recoverEnvironmentStorage(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-type storageChangeRequest struct {
-	Directory string `json:"directory"`
-	Previous  string `json:"previous"`
-	Migrate   bool   `json:"migrate"`
-	Missing   bool   `json:"missing"`
-}
+type storageChangeRequest = controlapi.StorageChangeRequest
 
 func (s *Server) environmentStorage(w http.ResponseWriter, r *http.Request) {
 	if !s.localVMStorage() {
@@ -147,7 +146,7 @@ func (s *Server) environmentStorage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		location, err := cage.GetStorageLocation(s.profile)
-		s.noteDeletedStorage(err)
+		s.noteDeletedStorage(location, err)
 		if errors.Is(err, cage.ErrStorageMissing) {
 			jsonReply(w, struct {
 				cage.StorageLocation
@@ -225,7 +224,7 @@ func (s *Server) environmentStorage(w http.ResponseWriter, r *http.Request) {
 			return errors.New("无法写入所选存储目录。请在当前页面选择有写入权限的本地文件夹后重试，已有数据已保留")
 		}
 		if err == nil {
-			s.noteDeletedStorage(nil)
+			s.noteDeletedStorage(cage.StorageLocation{}, nil)
 		}
 		return err
 	})

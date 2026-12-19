@@ -60,6 +60,9 @@ func (p *Profile) Linux(script string) string {
 	// The unpacked extension ID is derived from its path. Give each new
 	// environment a saved path as well as a configurable display name.
 	script = strings.ReplaceAll(script, "/usr/local/lib/cage-split", "/usr/local/lib/browser-panes-"+p.ExtensionSuffix)
+	if p.WebGL == "disabled" {
+		script = strings.ReplaceAll(script, `"webgl.disabled": false`, `"webgl.disabled": true`)
+	}
 	flags := p.GraphicsFlags()
 	if p.WebGL == "disabled" {
 		flags = append(flags, "--disable-3d-apis", "--disable-webgl")
@@ -89,10 +92,8 @@ for cage_virgl_pkg in libgl1-mesa-dri libegl1 mesa-vulkan-drivers; do
   # 读完查询输出，避免 grep 提前关闭管道时 pipefail 把 SIGPIPE 当成缺包。
   if ! dpkg-query -W -f='${Architecture}:${Status}\n' "$cage_virgl_pkg" 2>/dev/null |
     grep -Fx -e "${cage_virgl_arch}:install ok installed" -e 'all:install ok installed' >/dev/null; then
-    sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get \
-      -o 'APT::Update::Pre-Invoke::=find /var/lib/apt/lists -maxdepth 1 -type f -name "*_Packages*" -empty -delete' \
-      -o APT::Update::Error-Mode=any update </dev/null
-    sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get install -y --no-install-recommends libgl1-mesa-dri libegl1 mesa-vulkan-drivers </dev/null
+    cage_apt_get update
+    cage_apt_get install -y --no-install-recommends libgl1-mesa-dri libegl1 mesa-vulkan-drivers
     break
   fi
 done

@@ -5,34 +5,34 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	agentvm "github.com/Lee-xeo/Claude-Cage"
-	"github.com/Lee-xeo/Claude-Cage/internal/appupdate"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/appupdate/managed"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/cli"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
-	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostproxy"
-	"github.com/Lee-xeo/Claude-Cage/internal/limaembed"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/uilocale"
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
-	"io"
-	"os/signal"
-	"runtime/debug"
-	"sync"
-	"syscall"
 )
 
 const help = `Claude Cage — local isolated Claude development
@@ -41,11 +41,18 @@ cage               Show this command overview
 cage claude [args...]   Run Claude Code with the default account in the current
                    project. Pass Claude prompts, options and subcommands directly.
                    git diff | cage claude -p "Review this diff" --output-format json
+                   --cage-close-on-disconnect, given first, ends this interactive
+                   session when the terminal disconnects instead of keeping it
+                   for the workbench
 cage <name> [args...]   Use the named Cage account for this invocation.
                    Example: cage sarah -p "Review this project"
                    Project invocations share the current folder automatically.
 cage start         Start Cage in the background and wait for its local environment
                    --reset re-clones the VM; files and logins on its disk are lost
+                   A project share that unmounted while the environment is
+                   still running is remounted by restarting that VM: start
+                   asked for a usable environment. cage run does not do this
+                   unless a terminal confirms or --repair is passed.
 cage status        Show the state of the background service and the environment
 cage account list  Show account numbers, stable IDs, names, Claude emails and status
 cage account use SELECTOR|auto    Select a default CLI account or use workbench scheduling
@@ -79,7 +86,11 @@ cage run COMMAND   Execute a command in the shared environment: from the current
                    from the environment directory (with a notice on stderr).
                    --here requires the current directory (asks before sharing
                    it on a terminal, fails otherwise); --workdir DIR runs from
-                   DIR in the environment
+                   DIR in the environment. If the environment is already
+                   running and its project share is not mounted, a terminal
+                   asks before stopping it to remount the share. --repair does
+                   so without asking. With no terminal and without --repair,
+                   the command fails and the environment keeps running
 cage stop          Stop the local environment, its tasks, proxy and background service
 cage list          List this cage profile's VMs
 cage doctor        Diagnose the VM
@@ -164,7 +175,7 @@ func run() int {
 	// These read only this build's own metadata. Answering them before the
 	// profile is opened keeps `cage version --min` usable on a fresh install.
 	if args[0] == "version" || args[0] == "--version" || args[0] == "-V" || args[0] == "licenses" {
-		return cli.Main(args, cli.Stdio())
+		return cli.BuildInfo(args[0], args[1:], cli.Stdio())
 	}
 	if args[0] == "agent" {
 		return runAgent(args[1:], os.Stdin, os.Stdout)
@@ -173,7 +184,7 @@ func run() int {
 		if len(args) != 1 {
 			return 2
 		}
-		if err := workbench.VerifyWebAssets(); err != nil {
+		if err := desktopclient.VerifyWebAssets(); err != nil {
 			return fail(err)
 		}
 		return 0
@@ -190,10 +201,7 @@ func run() int {
 		if len(args) != 1 {
 			return 2
 		}
-		if err := verifyVMAssets(os.MkdirTemp, func(dir string) error {
-			_, err := limaembed.WriteShare(dir)
-			return err
-		}); err != nil {
+		if err := verifyDriverAssets(); err != nil {
 			return fail(err)
 		}
 		return 0
@@ -206,6 +214,11 @@ func run() int {
 	path, err = filepath.Abs(path)
 	if err != nil {
 		return fail(err)
+	}
+	if cage.ContainerOnly {
+		if err := checkCloudCommand(filepath.Dir(path), args[0]); err != nil {
+			return fail(err)
+		}
 	}
 	if args[0] == "update" {
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -254,16 +267,18 @@ func run() int {
 	if namedAccount || slices.Contains([]string{"claude", "account", "start", "up", "status", "restart", "login"}, args[0]) || args[0] == "stop" && len(args) == 1 {
 		action := args[0]
 		parameters := args[1:]
+		var options workbench.HostCLIOptions
 		if namedAccount {
 			action, parameters = "run-by-name", args
 		} else if action == "claude" {
 			action = "run"
+			options, parameters = claudeHostOptions(parameters)
 		} else if action != "account" && action != "start" && action != "login" && len(args) != 1 {
 			return fail(fmt.Errorf("usage: cage %s", action))
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		code, err := workbench.HostCLI(ctx, path, action, parameters, os.Stdin, os.Stdout, os.Stderr)
+		code, err := workbench.HostCLIWithOptions(ctx, path, action, parameters, options, os.Stdin, os.Stdout, os.Stderr)
 		if err != nil {
 			if ctx.Err() != nil {
 				return 130
@@ -344,10 +359,11 @@ func run() int {
 		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		if err := environment.ServeNetwork(ctx, path); err != nil {
-			return fail(err)
+		err = environment.ServeNetwork(ctx, path)
+		if err != nil {
+			fail(err)
 		}
-		return 0
+		return containerenv.NetworkWorkerExitCode(err)
 	}
 	if args[0] == "container-tap" {
 		if len(args) > 2 {
@@ -398,7 +414,7 @@ func run() int {
 		if len(args) != 3 || args[1] != "--json" {
 			return fail(fmt.Errorf("diagnostics --json /absolute/path.zip"))
 		}
-		if err := workbench.ExportDiagnosticsForConnection(workbench.DesktopHelperConfig(path, connection), connection, args[2]); err != nil {
+		if err := workbench.DesktopFiles(path, connection).ExportDiagnostics(args[2]); err != nil {
 			diagnostics.Log("error", "command", err.Error())
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "error", "message": err.Error()})
 			return 1
@@ -413,7 +429,7 @@ func run() int {
 		return relay(path, args[1])
 	}
 	if args[0] == "app-update" {
-		return appupdate.Run(path, args[1:], os.Stdout)
+		return managed.Updater().Run(path, args[1:], os.Stdout)
 	}
 	connectionID := ""
 	if (args[0] == "clipboard-files" || args[0] == "upload-files" || args[0] == "browser-file" || args[0] == "desktop-file" || args[0] == "share-project") && len(args) >= 3 && args[2] == "--connection" {
@@ -427,7 +443,7 @@ func run() int {
 		if len(args) < 4 || args[1] != "--json" {
 			return fail(fmt.Errorf("clipboard-files --json --connection ID send|receive PATH..."))
 		}
-		result, err := workbench.ClipboardFilesForConnection(workbench.DesktopHelperConfig(path, connectionID), connectionID, args[2], args[3:])
+		result, err := workbench.DesktopFiles(path, connectionID).ClipboardFiles(args[2], args[3:])
 		if err != nil {
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"message": err.Error()})
 			return 1
@@ -439,7 +455,7 @@ func run() int {
 		if len(args) != 3 || args[1] != "--json" {
 			return fail(fmt.Errorf("desktop-file --json --connection ID REQUEST"))
 		}
-		result, err := workbench.DesktopFileForConnection(workbench.DesktopHelperConfig(path, connectionID), connectionID, args[2])
+		result, err := workbench.DesktopFiles(path, connectionID).DesktopFile(args[2])
 		if err != nil {
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "error", "message": err.Error()})
 			return 1
@@ -451,7 +467,7 @@ func run() int {
 		if connectionID == "" || len(args) != 4 || args[1] != "--json" || (args[2] != "read" && args[2] != "write") {
 			return fail(fmt.Errorf("share-project --json --connection ID read|write DIRECTORY"))
 		}
-		result, err := workbench.ShareNativeCloudProject(workbench.DesktopHelperConfig(path, connectionID), connectionID, args[3], args[2] == "read")
+		result, err := workbench.DesktopFiles(path, connectionID).ShareNativeCloudProject(args[3], args[2] == "read")
 		if err != nil {
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "error", "message": err.Error()})
 			return 1
@@ -463,7 +479,7 @@ func run() int {
 		if len(args) < 5 || args[1] != "--json" {
 			return fail(fmt.Errorf("upload-files --json browser|desktop|terminal ID PATH..."))
 		}
-		result, err := workbench.UploadHostFilesForConnection(workbench.DesktopHelperConfig(path, connectionID), connectionID, args[2], args[3], args[4:])
+		result, err := workbench.DesktopFiles(path, connectionID).UploadHostFiles(args[2], args[3], args[4:])
 		if err != nil {
 			diagnostics.Log("error", "command", err.Error())
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "error", "message": err.Error()})
@@ -480,7 +496,7 @@ func run() int {
 		if len(args) == 5 {
 			destination = args[4]
 		}
-		result, err := workbench.BrowserFileForConnection(workbench.DesktopHelperConfig(path, connectionID), connectionID, args[2], args[3], destination)
+		result, err := workbench.DesktopFiles(path, connectionID).BrowserFile(args[2], args[3], destination)
 		if err != nil {
 			diagnostics.Log("error", "command", err.Error())
 			_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "error", "message": err.Error()})
@@ -596,32 +612,34 @@ func run() int {
 	os.Setenv(cage.ConfigEnv, path)
 	profile := filepath.Dir(path)
 	state := filepath.Join(profile, "state")
-	limaHome := filepath.Join(state, "lima")
-	os.Unsetenv("CAGE_LIMA_CACHE_DIR")
-	os.Unsetenv("CAGE_LOGICAL_LIMA_HOME")
-	if !containerenv.Configured(profile) {
-		if err = cage.RecoverStorage(context.Background(), profile, nil); err != nil {
-			return fail(err)
+	if !cage.ContainerOnly {
+		limaHome := filepath.Join(state, "lima")
+		os.Unsetenv("CAGE_LIMA_CACHE_DIR")
+		os.Unsetenv("CAGE_LOGICAL_LIMA_HOME")
+		if !containerenv.Configured(profile) {
+			if err = cage.RecoverStorage(context.Background(), profile, nil); err != nil {
+				return fail(err)
+			}
+			lease, location, err := cage.AcquireStorageUse(profile)
+			if err != nil {
+				return fail(err)
+			}
+			defer lease.Close()
+			// Keep image caches on the same volume the initialization page shows,
+			// including the default location. The saved path survives app updates.
+			os.Setenv("CAGE_LIMA_CACHE_DIR", filepath.Join(location.Directory, "cache", "lima"))
+			limaHome, err = cage.ProfileLimaHome(profile, location.Custom)
+			if err != nil {
+				return fail(err)
+			}
+			if location.Custom {
+				state = filepath.Dir(limaHome)
+				os.Setenv("CAGE_LOGICAL_LIMA_HOME", limaHome)
+			}
 		}
-		lease, location, err := cage.AcquireStorageUse(profile)
-		if err != nil {
-			return fail(err)
-		}
-		defer lease.Close()
-		// Keep image caches on the same volume the initialization page shows,
-		// including the default location. The saved path survives app updates.
-		os.Setenv("CAGE_LIMA_CACHE_DIR", filepath.Join(location.Directory, "cache", "lima"))
-		limaHome, err = cage.ProfileLimaHome(profile, location.Custom)
-		if err != nil {
-			return fail(err)
-		}
-		if location.Custom {
-			state = filepath.Dir(limaHome)
-			os.Setenv("CAGE_LOGICAL_LIMA_HOME", limaHome)
-		}
+		os.Setenv("AGENT_VM_STATE_DIR", state)
+		os.Setenv("AGENT_VM_LIMA_HOME", limaHome)
 	}
-	os.Setenv("AGENT_VM_STATE_DIR", state)
-	os.Setenv("AGENT_VM_LIMA_HOME", limaHome)
 	// Do not inherit host proxy settings or credentials into VM operations.
 	for _, name := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "FTP_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "ftp_proxy", "no_proxy", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} {
 		os.Unsetenv(name)
@@ -629,9 +647,6 @@ func run() int {
 	// Lima's host-side image downloader follows system proxy settings/TUN.
 	// Guest traffic keeps the isolated hostagent hooks in limaembed.Run.
 	http.DefaultTransport = hostproxy.NewTransport()
-	if limaembed.Run(args) {
-		return 0
-	}
 	if args[0] == "proxy-start" || args[0] == "proxy-stop" {
 		if err := proxyCommand(args[0], filepath.Dir(path), cfg); err != nil {
 			return fail(err)
@@ -651,40 +666,11 @@ func run() int {
 		}
 		return 0
 	}
-	// Every Cage operation targets this profile's one persistent environment.
-	var runVMDir string
-	switch args[0] {
-	case "up", "login", "shell", "run", "claude", "stop", "doctor", "access", "name":
-		directory := cage.EnvironmentDir(filepath.Dir(path))
-		if err := os.MkdirAll(directory, 0700); err != nil {
-			return fail(err)
-		}
-		if args[0] == "run" {
-			runVMDir, err = runEnvironmentDir(directory)
-			if err != nil {
-				return fail(err)
-			}
-		} else if err := os.Chdir(directory); err != nil {
-			return fail(err)
-		}
-	}
-	if management {
-		code := cli.Main(args, cli.Stdio())
-		if code == 0 && args[0] == "stop" && !keepProxy {
-			if err := managedproxy.Stop(filepath.Dir(path)); err != nil {
-				return fail(err)
-			}
-		}
-		return code
-	}
-	if err := cfg.RequireManagedProxy(filepath.Dir(path)); err != nil {
-		return fail(err)
-	}
-	if err := cfg.CheckRunning(state); err != nil {
-		return fail(err)
-	}
-
 	if args[0] == "check" {
+		if err := checkWorkloadNetwork(path, state, cfg); err != nil {
+			return fail(err)
+		}
+
 		// Use the same fixed exit services as the network check, so one
 		// blocked endpoint does not fail this check on its own.
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
@@ -693,63 +679,22 @@ func run() int {
 		if err != nil {
 			return fail(fmt.Errorf("proxy transport check failed (no direct fallback): %w", err))
 		}
-		fmt.Println("Proxy transport OK. Guest traffic still requires VM acceptance checks.")
-		return 0
-	}
-	if args[0] == "setup" {
-		if cfg.GuestProfile == nil {
-			loc, e := cage.GetStorageLocation(filepath.Dir(path))
-			if e != nil {
-				return fail(e)
-			}
-			if !loc.HasEnvironment {
-				cfg.GuestProfile, e = guestprofile.Create(filepath.Dir(path), guestprofile.Options{})
-				if e != nil {
-					return fail(e)
-				}
-			}
-		}
-		if err = os.MkdirAll(state, 0700); err != nil {
-			return fail(err)
-		}
-		if err = os.WriteFile(filepath.Join(state, "setup.sh"), []byte(cfg.SetupScript()), 0600); err != nil {
-			return fail(err)
-		}
-		memory, cpus, resourceErr := cage.ConfiguredResourceLimits(path)
-		if resourceErr != nil {
-			return fail(resourceErr)
-		}
-		disk, diskErr := cage.ConfiguredDiskLimit(path)
-		if diskErr != nil {
-			return fail(diskErr)
-		}
-		args = append([]string{"setup", "--memory", fmt.Sprint(memory), "--cpus", fmt.Sprint(cpus), "--disk", fmt.Sprint(disk), "--preinstall=node,python,chromium,gh,claude,code-server"}, requireWorkbenchTools(args[1:])...)
-	}
-	if args[0] == "up" {
-		return startEnvironment(startArgs, cli.Stdio(), cli.Main, func() error {
-			return workbench.StartGuestServices(context.Background(), path, os.Stdout, os.Stderr)
-		})
-	}
-	if args[0] == "update-tools" {
-		if result := cli.Main([]string{"run", "true"}, cli.Stdio()); result != 0 {
-			return result
-		}
-		if err := workbench.RunMaintenanceScript(context.Background(), path, cage.ToolsUpdateScriptFor(os.Getenv(cage.InstallTLS12Env) == "1"), os.Stdout, os.Stderr); err != nil {
-			return fail(err)
+		if cage.ContainerOnly {
+			fmt.Println("Proxy transport OK. Container traffic still requires network acceptance checks.")
+		} else {
+			fmt.Println("Proxy transport OK. Guest traffic still requires VM acceptance checks.")
 		}
 		return 0
 	}
-	if args[0] == "access" {
-		args = []string{"run", "bash", "-c", `d="$HOME/.config/workbench"; test -d "$d" || d="$HOME/.config/claude-cage"; printf 'Editor password: '; sed -n 's/^password: //p' "$d/code-server.yaml"; printf 'Browser password: '; cat "$d/browser-password"; printf '\n'`}
+
+	return runVMCommand(path, state, args, startArgs, cfg, management, keepProxy)
+}
+
+func checkWorkloadNetwork(path, state string, cfg cage.Config) error {
+	if err := cfg.RequireManagedProxy(filepath.Dir(path)); err != nil {
+		return err
 	}
-	allowed := map[string]bool{"setup": true, "run": true, "shell": true, "claude": true, "stop": true, "list": true, "doctor": true, "info": true, "name": true}
-	if !allowed[args[0]] {
-		return fail(fmt.Errorf("unknown cage command %q; see cage help", args[0]))
-	}
-	if args[0] == "run" || args[0] == "shell" || args[0] == "claude" {
-		warnClosedNetwork(path, os.Stderr)
-	}
-	return cli.MainInVMDir(args, cli.Stdio(), runVMDir)
+	return cfg.CheckRunning(state)
 }
 
 func containerInstallScript(kind string) (string, error) {
@@ -758,8 +703,8 @@ func containerInstallScript(kind string) (string, error) {
 		return cage.GuestSetup, nil
 	case "tools":
 		script := "set -e\nexport CLAUDE_CAGE=1\n" + cage.InstallTLS12Prelude(os.Getenv(cage.InstallTLS12Env) == "1") + cage.APTBootstrapScript + "\n" + cage.ToolInstallPrelude()
-		enabled := map[string]bool{"NODE": true, "PYTHON": true, "CHROMIUM": true, "GH": true, "CLAUDE": true, "CODE_SERVER": true}
-		for _, name := range []string{"PYTHON", "NODE", "RUBY", "RUST", "GOLANG", "DOCKER", "CHROMIUM", "GH", "CLAUDE", "OPENCODE", "CODEX", "VIBE", "PI", "CODE_SERVER", "CODE_CLAUDE", "CODE_OPENCODE", "CODE_CODEX", "CODE_VIBE", "MCP_CHROME", "MCP_PLAYWRIGHT"} {
+		enabled := map[string]bool{"NODE": true, "PYTHON": true, "FIREFOX": true, "GH": true, "CLAUDE": true, "CODE_SERVER": true}
+		for _, name := range []string{"PYTHON", "NODE", "RUBY", "RUST", "GOLANG", "DOCKER", "FIREFOX", "GH", "CLAUDE", "OPENCODE", "CODEX", "VIBE", "PI", "CODE_SERVER", "CODE_CLAUDE", "CODE_OPENCODE", "CODE_CODEX", "CODE_VIBE", "MCP_PLAYWRIGHT"} {
 			value := "0"
 			if enabled[name] {
 				value = "1"
@@ -793,7 +738,7 @@ func startEnvironment(args []string, stdio cli.IO, invoke func([]string, cli.IO)
 // The shared environment's start script needs these tools. A --preinstall
 // list given to `cage setup`, such as "default", keeps its choices and gains
 // any of them it lacks, so the base it builds can always start.
-var workbenchTools = []string{"chromium", "code-server"}
+var workbenchTools = []string{"firefox", "code-server"}
 
 func requireWorkbenchTools(args []string) []string {
 	complete := func(list string) string {
@@ -888,7 +833,7 @@ func relay(configPath, kind string) int {
 	var cmd *exec.Cmd
 	source := "controller"
 	if kind == "controller" {
-		exe, err := os.Executable()
+		exe, err := host.Executable()
 		if err != nil {
 			return fail(err)
 		}

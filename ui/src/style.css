@@ -143,6 +143,9 @@ code, pre, kbd, samp {
 .safety-summary.open > svg {
   color: var(--success);
 }
+.safety-summary.warning > svg {
+  color: var(--warning);
+}
 .safety-summary > div {
   flex: 1;
 }
@@ -1123,6 +1126,8 @@ button.large {
   color: var(--ink);
   margin: 0;
 }
+.login-return { display: grid; gap: 8px; }
+.login-return button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .modal-check {
   display: flex;
   align-items: center;
@@ -1847,18 +1852,15 @@ svg {
 .sidebar-link:hover:not(:disabled) > svg {
   color: var(--strong);
 }
-.sidebar-link.selected,
-.sidebar-browser-row.selected {
+.sidebar-link.selected {
   background: var(--selected);
   color: var(--strong);
   font-weight: 560;
 }
-.sidebar-link.selected > svg,
-.sidebar-browser-row.selected > .sidebar-link > svg {
+.sidebar-link.selected > svg {
   color: var(--strong);
 }
-.sidebar-link.selected::before,
-.sidebar-browser-row.selected::before {
+.sidebar-link.selected::before {
   content: "";
   position: absolute;
   inset-inline-start: 2px;
@@ -1868,30 +1870,22 @@ svg {
   border-radius: 999px;
   background: var(--accent);
 }
-.sidebar-browser-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-  border-radius: 8px;
-  transition: background-color var(--duration-fast) var(--ease-out);
+.account-desktop-nav :is(.account-desktop-row, .instance-actions) > .icon-button {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-inline-end: 4px;
+  color: var(--muted);
 }
-.sidebar-browser-row:hover {
+.account-desktop-nav :is(.account-desktop-row, .instance-actions) > .icon-button:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--strong);
   background: var(--hover);
 }
-.sidebar-browser-row.selected:hover {
-  background: var(--selected);
+.instance-actions { display: flex; }
+.instance-group-header > .sidebar-link > svg:last-child {
+  margin-inline-start: auto;
 }
-.sidebar-browser-row > .sidebar-link {
-  flex: 1;
-  min-width: 0;
-  width: auto;
-}
-.sidebar-browser-row > .sidebar-link:hover:not(:disabled) {
-  background: transparent;
-}
-.sidebar-claude-shortcut {
-  margin-right: 4px;
-}
+.browser-nav .browser-instance-row .account-desktop-status { opacity: 1; }
 .sidebar-link kbd,
 .shortcut-hint {
   margin-left: auto;
@@ -1932,6 +1926,11 @@ svg {
   display: flex;
   align-items: center;
   gap: 2px;
+}
+@media (hover: hover) {
+  .sidebar-section-heading:not(:hover, :focus-within) .terminal-actions-trigger[aria-expanded="false"] {
+    opacity: 0;
+  }
 }
 .project-heading {
   display: flex;
@@ -2210,22 +2209,24 @@ svg {
     opacity: 1;
   }
 }
-.project-action-menu {
+.sidebar-action-menu {
   position: fixed;
   right: auto;
   min-width: 176px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
   z-index: 40;
 }
-.project-action-menu .menu-separator {
+.sidebar-action-menu .menu-separator {
   height: 1px;
   margin: 4px 6px;
   background: var(--line-subtle, var(--line));
 }
-.project-action-menu .menu-item-danger {
+.sidebar-action-menu .menu-item-danger {
   color: var(--danger);
 }
-.project-action-menu .menu-item-danger:hover:not(:disabled),
-.project-action-menu .menu-item-danger:focus-visible:not(:disabled) {
+.sidebar-action-menu .menu-item-danger:hover:not(:disabled),
+.sidebar-action-menu .menu-item-danger:focus-visible:not(:disabled) {
   color: var(--danger);
   background: color-mix(in srgb, var(--danger) 9%, var(--paper));
 }
@@ -2318,14 +2319,15 @@ svg {
 }
 .session-activity { margin-left: auto; flex: none; }
 .tab-pin + .session-activity { margin-left: 0; }
+.sidebar-tab.session-occupied { --session-owner-size: 26px; }
 .sidebar-tab.session-occupied > .sidebar-session:disabled { opacity: 1; }
 .session-owner {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 26px;
-  height: 26px;
-  margin-right: 3px;
+  flex: 0 0 var(--session-owner-size);
+  height: var(--session-owner-size);
+  margin-inline-end: 3px;
   border-radius: 5px;
   color: var(--muted);
   cursor: help;
@@ -2359,6 +2361,10 @@ svg {
   transform: translateY(-50%) translateX(4px);
   transition: opacity 140ms ease, transform 140ms ease;
 }
+/* Keep the focusable ownership hint reachable while row actions are visible. */
+.sidebar-tab.session-occupied > .terminal-row-actions {
+  inset-inline-end: calc(var(--session-owner-size) + 7px);
+}
 .sidebar-tab.active .terminal-row-actions {
   background: linear-gradient(90deg, transparent, var(--selected) 16px);
 }
@@ -2374,7 +2380,7 @@ svg {
   opacity: 1;
   transform: translateY(-50%);
 }
-.sidebar-tab:is(:hover, :focus-within, :has([aria-expanded="true"])) :is(.tab-pin, .session-activity, .session-owner) {
+.sidebar-tab:is(:hover, :focus-within, :has([aria-expanded="true"])) :is(.tab-pin, .session-activity) {
   opacity: 0;
   pointer-events: none;
 }
@@ -2473,8 +2479,9 @@ svg {
   border-radius: 8px;
   background: var(--paper);
 }
-.terminal-create-form > label:first-child {display:grid;gap:4px;}
+.terminal-create-form > label:first-child, .terminal-create-form > .terminal-worktree-name {display:grid;gap:4px;}
 .terminal-create-form > small {color:var(--muted);}
+.terminal-create-form > small[role="alert"] {color:var(--danger);}
 .sidebar-project > .terminal-create-menu,
 .chrome > .terminal-create-menu { margin-inline-start: auto; }
 .terminal-create-menu button {
@@ -2535,9 +2542,12 @@ svg {
   background: var(--success);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 20%, transparent);
 }
+.status-dot.warning,
 .status-dot.checking {
   background: var(--warning);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 20%, transparent);
+}
+.status-dot.checking {
   animation: pulse 1.4s infinite;
 }
 .content-heading {
@@ -2615,6 +2625,8 @@ svg {
 }
 .status-bar {
   height: 32px;
+  position: relative;
+  container: status-bar / inline-size;
   background: var(--paper);
   padding: 0 14px;
   color: var(--muted);
@@ -2651,6 +2663,39 @@ svg {
 }
 .status-feedback {
   max-width: 35vw;
+}
+/* Narrow windows and wide sidebars can leave no room for a message. */
+@container status-bar (max-width: 60rem) {
+  .status-bar .status-feedback.transient {
+    display: flex;
+    position: absolute;
+    z-index: 5;
+    inset-inline: 12px;
+    bottom: calc(100% + 8px);
+    margin-inline: auto;
+    width: fit-content;
+    max-width: calc(100% - 24px);
+    align-items: center;
+    padding: 7px 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    box-shadow: 0 3px 12px rgb(0 0 0 / 12%);
+    pointer-events: none;
+  }
+  .status-feedback.transient:not(.error) {
+    color: var(--ink);
+  }
+  .status-feedback.transient .safety-checklist-link {
+    pointer-events: auto;
+  }
+}
+@container status-bar (max-width: 46rem) {
+  .status-network-speed {
+    display: none;
+  }
 }
 .welcome {
   position: absolute;
@@ -3685,7 +3730,7 @@ html[dir="rtl"] .browser-header-cell { direction: rtl; }
   right: 12px;
   z-index: 16;
   display: grid;
-  width: min(244px, calc(100% - 24px));
+  width: min(240px, calc(100% - 24px));
   max-height: 70vh;
   overflow-y: auto;
   box-shadow: var(--shadow-md);

@@ -10,14 +10,16 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/transfermeta"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
@@ -45,15 +47,6 @@ func (b *fileControlStderr) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-var terminalFileID = regexp.MustCompile(`^[a-f0-9]{16}$`)
-
-func validFileTargetID(target, id string) bool {
-	if target == "terminal" {
-		return terminalFileID.MatchString(id)
-	}
-	return browserFileID.MatchString(id)
-}
-
 func desktopFileSocket(desktopID string) (string, error) {
 	switch desktopID {
 	case "", "default":
@@ -67,7 +60,7 @@ func desktopFileSocket(desktopID string) (string, error) {
 }
 
 func (s *Server) rememberDesktopFileOwner(id, desktopID string) {
-	if !browserFileID.MatchString(id) {
+	if !desktopclient.BrowserFileID.MatchString(id) {
 		return
 	}
 	if desktopID == "default" {
@@ -93,33 +86,36 @@ func (s *Server) desktopFileOwner(id string) string {
 
 // desktopFilesPollAllScript polls the default Desktop broker (when active) and
 // any active independent account desktop brokers in a single guest command.
-func desktopFilesPollAllScript(asWorkUser string) string {
-	return `state=$(systemctl is-active desktop-session.service 2>/dev/null) || true
-default_active=0
+func desktopFilesPollAllScript(workUser string) string {
+	// Query systemd once even when several desktops are running. A missing
+	// unit is inactive, but a failed query must not clear pending transfers.
+	const discover = `units=$(systemctl show --property=Id,ActiveState 'desktop-*.service') || exit 1
+sources=()
+state=inactive
+unit=
+active=
+while IFS='=' read -r field value; do
+  case "$field" in
+    Id) unit=$value ;;
+    ActiveState) active=$value ;;
+    "")
+      if [ "$unit" = desktop-session.service ]; then
+        state=$active
+      elif [[ "$active" = active && "$unit" =~ ^desktop-([0-9a-f]{24})\.service$ ]]; then
+        id=${BASH_REMATCH[1]}
+        sock=/run/desktop-$id/files.sock
+        if [ -S "$sock" ]; then sources+=("$id:$sock"); fi
+      fi
+      unit=
+      active= ;;
+  esac
+done <<< "$units"$'\n'
 default_failed=0
 case "$state" in
   inactive|activating|deactivating|unknown) ;;
-  active) default_active=1 ;;
-  # A failed default Desktop does not stop the account Desktops' transfers.
+  active) sources=("default:/run/desktop-session/files.sock" "${sources[@]}") ;;
   *) default_failed=1 ;;
 esac
-sources=()
-if [ "$default_active" -eq 1 ]; then
-  sources+=("default:/run/desktop-session/files.sock")
-fi
-for sock in /run/desktop-*/files.sock; do
-  [ -S "$sock" ] || continue
-  dir=${sock%/files.sock}
-  id=${dir#/run/desktop-}
-  case "$id" in
-    *[!a-f0-9]*) continue ;;
-  esac
-  [ "${#id}" -eq 24 ] || continue
-  astate=$(systemctl is-active "desktop-${id}.service" 2>/dev/null) || true
-  if [ "$astate" = active ]; then
-    sources+=("${id}:${sock}")
-  fi
-done
 if [ "${#sources[@]}" -eq 0 ]; then
   if [ "$default_failed" -eq 1 ]; then
     printf 'desktop file service state=%s\n' "$state" >&2
@@ -128,11 +124,14 @@ if [ "${#sources[@]}" -eq 0 ]; then
   printf '%s\n' '{"available":false,"sources":{}}'
   exit 0
 fi
-out=""
-for entry in "${sources[@]}"; do
+`
+	// SSH normally already runs as the work user. Other logins switch
+	// once for all sockets. Pass socket paths as arguments, never code.
+	const poll = `out=""
+for entry in "$@"; do
   key=${entry%%:*}
   sock=${entry#*:}
-  if ! body=$(` + asWorkUser + `curl --silent --show-error --max-time 5 --write-out '\nCAGE_FILE_HTTP:%{http_code}' --unix-socket "$sock" -X GET http://localhost/requests); then
+  if ! body=$(curl -q --silent --show-error --max-time 5 --write-out '\nCAGE_FILE_HTTP:%{http_code}' --unix-socket "$sock" -X GET http://localhost/requests); then
     if [ "$key" = default ]; then
       exit 1
     fi
@@ -163,6 +162,10 @@ for entry in "${sources[@]}"; do
 done
 printf '{"available":true,"sources":{%s}}\n' "$out"
 `
+	return discover + `work_user=` + shellescape.Quote(workUser) + `
+as_user=()
+if [ "$(id -un)" != "$work_user" ]; then as_user=(sudo -H -u "$work_user"); fi
+exec "${as_user[@]}" /bin/bash --noprofile --norc -c ` + shellescape.Quote(poll) + ` -- "${sources[@]}"`
 }
 
 func (s *Server) mergeDesktopFilePoll(raw map[string]any) map[string]any {
@@ -270,51 +273,27 @@ func (s *Server) mergeDesktopFilePoll(raw map[string]any) map[string]any {
 }
 
 func (s *Server) pollAllDesktopFiles(ctx context.Context) (map[string]any, error) {
-	asWorkUser, err := s.linuxTemplate("sudo -H -u cage ")
+	profile, err := guestprofile.Load(s.profile)
 	if err != nil {
 		return nil, err
 	}
-	script := desktopFilesPollAllScript(asWorkUser)
-	var stderr fileControlStderr
-	var data []byte
-	var readErr error
-	const limit = 262144
-	shared := false
-	var reply guestSessionReply
-	if reply, shared, err = s.guestShared(ctx, script); shared {
-		data, stderr.data = reply.stdout, reply.stderr
-		if err == nil && reply.code != 0 {
-			err = fmt.Errorf("exit status %d", reply.code)
-		}
-	}
-	if !shared {
-		command := "exec /bin/bash --noprofile --norc -c " + shellescape.Quote(script)
-		cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
-		cmd.Stderr = &stderr
-		pipe, pipeErr := cmd.StdoutPipe()
-		if pipeErr != nil {
-			return nil, pipeErr
-		}
-		if err = cmd.Start(); err != nil {
-			return nil, usererror.Wrap("连接文件传递服务", err, "请确认 Cage 安装完整，环境已经启动；持续失败时在设置中导出诊断包。")
-		}
-		data, readErr = io.ReadAll(io.LimitReader(pipe, limit+64))
-		if readErr != nil || len(data) > limit+64 {
-			_ = cmd.Process.Kill()
-		}
-		err = cmd.Wait()
-	}
+	return s.readDesktopFilePoll(ctx, desktopFilesPollAllScript(profile.WorkUser()))
+}
+
+func (s *Server) readDesktopFilePoll(ctx context.Context, script string) (map[string]any, error) {
+	// The shared channel defaults to 64 KiB. Use the same budget as
+	// direct SSH for the combined list, including pending choosers.
+	const limit = 256 << 10
+	data, stderr, err := s.guestSharedInput(ctx, script, nil, limit+1)
 	var raw map[string]any
 	decodeErr := json.Unmarshal(data, &raw)
-	if err != nil || readErr != nil || len(data) > limit || decodeErr != nil || raw == nil {
-		_ = diagnostics.New(s.profile).Record("error", "desktop-files", fmt.Sprintf("target=desktop method=GET route=/requests exit=%v read=%v invalid_json=%t oversized=%t context=%v stderr=%s", err, readErr, decodeErr != nil || raw == nil, len(data) > limit, ctx.Err(), stderr.data))
+	if err != nil || len(data) > limit || decodeErr != nil || raw == nil {
+		_ = diagnostics.New(s.profile).Record("error", "desktop-files", fmt.Sprintf("target=desktop method=GET route=/requests exit=%v invalid_json=%t oversized=%t context=%v stderr=%s", err, decodeErr != nil || raw == nil, len(data) > limit, ctx.Err(), stderr))
 		switch {
 		case ctx.Err() != nil:
 			return nil, usererror.Wrap("传递文件", ctx.Err(), "请确认环境仍在运行；恢复连接后重新选择文件，并核对目标是否已收到文件。")
 		case err != nil:
-			return nil, executionFailure("连接文件传递服务", err, string(stderr.data))
-		case readErr != nil:
-			return nil, usererror.Wrap("读取文件传递结果", readErr, "结果没有完整返回，请恢复连接后核对文件是否已收到。")
+			return nil, executionFailure("连接文件传递服务", err, stderr)
 		case len(data) > limit:
 			return nil, errors.New("读取文件传递结果失败：服务返回的数据超过限制。请分批处理文件；持续出现时导出诊断包。")
 		default:
@@ -486,7 +465,7 @@ func (s *Server) fileInputAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "桌面实例标识无效", 400)
 		return
 	}
-	if !(action == "start" && (input.Target == "browser" && input.ID != "" && len(input.ID) <= 256 || input.Target == "desktop")) && !validFileTargetID(input.Target, input.ID) {
+	if !(action == "start" && (input.Target == "browser" && input.ID != "" && len(input.ID) <= 256 || input.Target == "desktop")) && !desktopclient.ValidFileTargetID(input.Target, input.ID) {
 		http.Error(w, "文件目标无效", 400)
 		return
 	}
@@ -598,7 +577,7 @@ func (s *Server) rememberDesktopDownloads(result map[string]any) {
 		item, _ := value.(map[string]any)
 		id, _ := item["id"].(string)
 		name, _ := item["name"].(string)
-		if !browserFileID.MatchString(id) || !browserFileName(name) {
+		if !desktopclient.BrowserFileID.MatchString(id) || !desktopclient.BrowserFileName(name) {
 			continue
 		}
 		item["target"] = "desktop"
@@ -615,7 +594,7 @@ func (s *Server) resolveSharedDesktopDownload(item map[string]any, id, name stri
 		return
 	}
 	// A host receipt survives a change of download directory or a Save As.
-	if saved, err := readSavedDownload(s.profile, id); err == nil {
+	if saved, err := desktopclient.ReadSavedDownload(s.profile, id); err == nil {
 		item["name"], item["path"] = saved.Name, saved.Path
 		return
 	}
@@ -625,7 +604,7 @@ func (s *Server) resolveSharedDesktopDownload(item map[string]any, id, name stri
 		return
 	}
 	hostPath := filepath.Join(root, "Downloads", name)
-	if err := rememberDownload(s.profile, SavedDownload{ID: id, Name: name, Path: hostPath}, true); err != nil {
+	if err := desktopclient.RememberDownload(s.profile, desktopclient.SavedDownload{ID: id, Name: name, Path: hostPath}, true); err != nil {
 		item["state"], item["retryable"], item["error"] = "failed", false, "无法记录这次下载的本机保存位置。"
 		return
 	}
@@ -634,7 +613,7 @@ func (s *Server) resolveSharedDesktopDownload(item map[string]any, id, name stri
 
 func (s *Server) fileInputUpload(w http.ResponseWriter, r *http.Request) {
 	target, id, name := r.PathValue("target"), r.PathValue("id"), r.URL.Query().Get("name")
-	if !validFileTargetID(target, id) || !browserFileName(name) {
+	if !desktopclient.ValidFileTargetID(target, id) || !desktopclient.BrowserFileName(name) {
 		http.Error(w, "文件名或上传目标无效", 400)
 		return
 	}
@@ -646,13 +625,13 @@ func (s *Server) fileInputUpload(w http.ResponseWriter, r *http.Request) {
 		s.browserUpload(w, r)
 		return
 	}
-	if r.ContentLength > browserFileLimit {
+	if r.ContentLength > desktopclient.BrowserFileLimit {
 		http.Error(w, "每个文件不能超过 2 GB", 413)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
-	r.Body = http.MaxBytesReader(w, r.Body, browserFileLimit)
+	r.Body = http.MaxBytesReader(w, r.Body, desktopclient.BrowserFileLimit)
 	prepared, err := transfermeta.Prepare(name, r.Body, r.ContentLength, s.transferOptions())
 	if err != nil {
 		transferMetadataError(w, err)

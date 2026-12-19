@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func initializationRequest(s *Server, action string, trusted bool) *httptest.ResponseRecorder {
@@ -23,7 +24,7 @@ func initializationRequest(s *Server, action string, trusted bool) *httptest.Res
 	r.Header.Set("Content-Type", "application/json")
 	r.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
 	if trusted {
-		r.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: trustedViewProof(s.token)})
+		r.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: desktopclient.TrustedViewProof(s.token)})
 	}
 	w := httptest.NewRecorder()
 	s.handler().ServeHTTP(w, r)

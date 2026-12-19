@@ -10,7 +10,7 @@ import (
 
 // #1509: an account's standalone browser unlocks its keyring with
 // gnome-keyring-daemon and gdbus, in a guest that never installed Claude
-// Desktop. The base services step must install them when either is missing.
+// Desktop. Firefox also needs xprop for native window focus changes.
 func TestGuestServicesInstallAccountBrowserKeyringTools(t *testing.T) {
 	skipGuestScriptOnWindows(t)
 	bash, err := exec.LookPath("bash")
@@ -31,6 +31,7 @@ func TestGuestServicesInstallAccountBrowserKeyringTools(t *testing.T) {
 	}{
 		{"keyring daemon missing", "gnome-keyring-daemon", true},
 		{"gdbus missing", "gdbus", true},
+		{"window focus monitor missing", "xprop", true},
 		{"all present", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -40,7 +41,7 @@ func TestGuestServicesInstallAccountBrowserKeyringTools(t *testing.T) {
 				"sudo":    `shift; while case "$1" in *=*) true ;; *) false ;; esac; do shift; done; exec "$@"`,
 				"apt-get": `printf '%s\n' "$*" > "$FIXTURE/apt"`,
 			}
-			for _, name := range []string{"ip", "iptables", "Xtigervnc", "openbox", "xrandr", "xdotool", "ibus-daemon", "python3", "gnome-keyring-daemon", "gdbus"} {
+			for _, name := range []string{"ip", "iptables", "Xtigervnc", "openbox", "xrandr", "xprop", "xdotool", "ibus-daemon", "python3", "gnome-keyring-daemon", "gdbus"} {
 				if name != tc.missing {
 					tools[name] = "exit 0"
 				}
@@ -53,7 +54,7 @@ func TestGuestServicesInstallAccountBrowserKeyringTools(t *testing.T) {
 			step := guestServices[start : start+end+4]
 			step = strings.ReplaceAll(step, "/usr/sbin/iptables", filepath.Join(bin, "iptables"))
 			step = strings.ReplaceAll(step, "/usr/bin/python3", filepath.Join(bin, "python3"))
-			cmd := exec.Command(bash, "-c", "set -euo pipefail\n"+step)
+			cmd := exec.Command(bash, "-c", "set -euo pipefail\n"+guestTools+"\n"+step)
 			// Only the stand-ins are on PATH, so the host's own tools do not count.
 			cmd.Env = []string{"PATH=" + bin, "FIXTURE=" + bin}
 			if out, err := cmd.CombinedOutput(); err != nil {
@@ -63,7 +64,7 @@ func TestGuestServicesInstallAccountBrowserKeyringTools(t *testing.T) {
 			if installed := err == nil; installed != tc.install {
 				t.Fatalf("apt-get ran=%t, want %t: %s", installed, tc.install, args)
 			}
-			for _, pkg := range []string{" gnome-keyring", " libglib2.0-bin"} {
+			for _, pkg := range []string{" gnome-keyring", " libglib2.0-bin", " x11-utils"} {
 				if tc.install && !strings.Contains(string(args), pkg) {
 					t.Fatalf("install lacks%s: %s", pkg, args)
 				}
@@ -181,6 +182,8 @@ func TestGuestAPTInstallStepsRefreshIndexesAndPreserveStdin(t *testing.T) {
 cat >/dev/null
 [ "${DEBIAN_FRONTEND:-}" = noninteractive ]
 [ "${APT_CONFIG:-}" = "$WANT_APT_CONFIG" ]
+[ "$1" = -o ]
+case "$2" in DPkg::Lock::Timeout=*) ;; *) exit 92;; esac
 action=""
 for arg in "$@"; do
   case "$arg" in
@@ -233,7 +236,7 @@ esac`,
 
 				switch sc.name {
 				case "guest-services/base":
-					for _, name := range []string{"ip", "Xtigervnc", "openbox", "xrandr", "xdotool", "ibus-daemon", "python3", "gnome-keyring-daemon", "gdbus"} {
+					for _, name := range []string{"ip", "Xtigervnc", "openbox", "xrandr", "xprop", "xdotool", "ibus-daemon", "python3", "gnome-keyring-daemon", "gdbus"} {
 						tools[name] = "exit 0"
 					}
 					if mode == "already-installed" {
@@ -257,7 +260,7 @@ esac`,
 					}
 				}
 
-				step := sc.raw
+				step := guestTools + "\n" + sc.raw
 				step = strings.ReplaceAll(step, "/var/lib/apt/lists", `"$FIXTURE/lists"`)
 				step = strings.ReplaceAll(step, "/usr/sbin/iptables", `"$FIXTURE/bin/iptables"`)
 				step = strings.ReplaceAll(step, "/usr/bin/python3", `"$FIXTURE/bin/python3"`)
@@ -279,6 +282,9 @@ esac`,
 				requestsBytes, _ := os.ReadFile(filepath.Join(dir, "requests"))
 				requests := strings.TrimSpace(string(requestsBytes))
 
+				if action, failed := strings.CutSuffix(mode, "-failure"); failed && !strings.Contains(string(out), "APT_FAILED exit=100 command=apt-get "+action) {
+					t.Fatalf("missing APT failure marker: %s", out)
+				}
 				switch mode {
 				case "already-installed":
 					if err != nil {

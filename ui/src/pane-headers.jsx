@@ -1,12 +1,13 @@
+import { Download } from "lucide-react";
 import React, { useEffect, useRef, useState } from "react";
 import { Columns2, Rows2, Archive, ArrowLeft, ArrowRight, ChevronRight, FolderOpen,
-  Globe2, Cookie, Settings, Puzzle, ScanEye, Maximize2, MoreHorizontal, PanelLeftOpen, Plus, RefreshCw, X } from "lucide-react";
+  Cookie, Settings, Puzzle, Maximize2, MoreHorizontal, PanelLeftOpen, Plus, RefreshCw, X } from "lucide-react";
 import { BrowserVaultBar } from "./password-vault";
 import { WorkspaceTabs } from "./workspace-tabs";
 import { BrowserFavorites } from "./browser-favorites";
 import { BrowserDownloads } from "./browser-downloads";
 import { BrowserCookies } from "./browser-cookies";
-import { BrowserHistory } from "./browser-history";
+import { BrowserHistory, defaultHistory } from "./browser-history";
 import { BrowserAddressBar } from "./browser-address-bar";
 import { tabName } from "./workspace-state.mjs";
 import { isMac, shortcut } from "./platform.mjs";
@@ -96,11 +97,12 @@ export function BrowserTabRail({ tabs, metadata, active, ready, busy, splitDrag,
   </aside>;
 }
 
-export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready, busy, focused, compact, triggerRef, vertical,
+export function BrowserHeader({ accountView, historyRequest, loginReturn, vault, onManageVault, tab, tabs, metadata, ready, busy, focused, compact, triggerRef, vertical,
   sidebarButton, exitButton, splitDrag, onSelect, onClose, onRename, onPin, onReorder, onNew,
-  location, menu, back, forward, action, onNavigate, onOpen, onNewPrivate, onNewRegular, onCloseBrowser, onSettings, onReload, downloads, onStatus, onEditor, onRecover, recoveringEditor }) {
+  location, menu, back, forward, action, onNavigate, onOpen, onCloseBrowser, onSettings, onReload, downloads, onStatus, onEditor, onRecover, recoveringEditor }) {
   const tr = useTranslation();
   const [toolsOpen, setToolsOpen] = useState(false);
+  const requestHistory = accountView ? historyRequest : defaultHistory;
   const [cookiesOpen, setCookiesOpen] = useState(false);
   const toolsTrigger = useRef(), toolsMenu = useRef();
   useEffect(() => { setToolsOpen(false); setCookiesOpen(false); }, [tab.id]);
@@ -114,6 +116,8 @@ export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [toolsOpen]);
   const menuKey = event => {
+    // Keyboard events from a panel portaled to body also bubble through React.
+    if (!toolsOpen || !toolsMenu.current.contains(event.target)) return;
     if (event.key === "Tab") {
       setTimeout(() => {
         if (!toolsMenu.current?.contains(document.activeElement) && document.activeElement !== toolsTrigger.current) setToolsOpen(false);
@@ -141,6 +145,7 @@ export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready
         tabs={tabs}
         saved={metadata}
         active={tab.id}
+        selectOnPress={accountView}
         label={tr("浏览器标签页")}
         horizontal
         busy={busy}
@@ -165,7 +170,15 @@ export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready
       </button>
       {(exitButton || closeButton) && <div className="browser-window-actions">{exitButton}{closeButton}</div>}
     </div>}
-    <div className="navigation-row">
+    {tab.kind === "editor" ? <div className="navigation-row">
+      <button type="button" className="icon-button" aria-label={tr("恢复编辑器")} title={tr("单独重启编辑器")}
+        disabled={!ready || busy || recoveringEditor} onClick={onRecover}>
+        <RefreshCw size={16} className={recoveringEditor ? "spin" : ""} />
+      </button>
+      <span>{tab.title}</span>
+      {vertical && exitButton}
+      {vertical && closeButton}
+    </div> : <div className="navigation-row">
       <div className="nav-actions">
         <button
           className="icon-button"
@@ -196,11 +209,14 @@ export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready
           <RefreshCw size={15} />
         </button>
       </div>
+      {loginReturn}
       {tab.resumeAuthorization && <button type="button" disabled={!ready || busy}
         onClick={() => action("/browser/resume-authorization", { id: tab.id })}>{tr("返回 Code 授权页")}</button>}
-      <BrowserAddressBar tab={tab} tabs={tabs} ready={ready} onNavigate={onNavigate} onSelect={onSelect} />
+      <BrowserAddressBar requestHistory={requestHistory} tab={tab} tabs={tabs} ready={ready} onNavigate={onNavigate} onSelect={onSelect} />
       <BrowserFavorites current={tab} shortcuts={focused} ready={ready && !busy} onOpen={onOpen} />
-      <BrowserDownloads downloads={downloads} ready={ready && !busy} onStatus={onStatus} />
+      {accountView ? <button className="icon-button" aria-label={tr("下载")} title={tr("下载")}
+        onClick={() => onSettings("downloads")}><Download size={16} /></button>
+        : <BrowserDownloads downloads={downloads} ready={ready && !busy} onStatus={onStatus} />}
       <button className="icon-button browser-more-trigger" aria-label={tr("浏览器菜单")} title={tr("浏览器菜单")}
         ref={toolsTrigger} aria-haspopup="menu"
         aria-expanded={toolsOpen} aria-controls={`browser-menu-${tab.id}`}
@@ -220,23 +236,16 @@ export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready
         if (item && !item.closest(".vault-browser")) { setToolsOpen(false); toolsTrigger.current?.focus(); }
       }}>
       <div className="browser-more-actions">
-        <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={onNewPrivate}><ScanEye size={16} />{tr("新建无痕标签")}</button>
-        {tab.incognito && <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={onNewRegular}><Globe2 size={16} />{tr("新建普通标签")}</button>}
-        {!tab.login && tab.kind !== "browser-settings" && <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => setCookiesOpen(true)}><Cookie size={16} />{tr("管理 Cookie")}</button>}
+        {!tab.login && tab.kind !== "browser-settings" && <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => accountView ? onSettings("privacy") : setCookiesOpen(true)}><Cookie size={16} />{tr("管理 Cookie")}</button>}
         <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => onSettings('extensions')}><Puzzle size={16} />{tr("扩展")}</button>
-        <BrowserHistory menu shortcuts={focused} ready={ready && !busy} onOpen={onOpen} returnFocusRef={toolsTrigger} />
-        <BrowserDownloads menu anchorRef={toolsTrigger} downloads={downloads} ready={ready && !busy} onStatus={onStatus} />
-        {tab.kind === "editor" && <button className="browser-menu-item" role="menuitem" aria-label={tr("恢复编辑器")} title={tr("单独重启编辑器")}
-          disabled={!ready || busy || recoveringEditor} onClick={onRecover}>
-          <RefreshCw size={16} className={recoveringEditor ? "spin" : ""} /><span>{tr("恢复编辑器")}</span>
-        </button>}
+        <BrowserHistory menu requestHistory={requestHistory} shortcuts={focused} ready={ready && !busy} onOpen={onOpen} returnFocusRef={toolsTrigger} />
+        {!accountView && <BrowserDownloads menu anchorRef={toolsTrigger} downloads={downloads} ready={ready && !busy} onStatus={onStatus} />}
       </div>
       {vault && !tab.login && !tab.incognito && tab.kind === "web" && <BrowserVaultBar menu tab={tab} vault={vault} ready={ready} onManage={onManageVault} />}
       <div className="browser-settings-menu-row"><button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => onSettings('general')}><Settings size={16} />{tr("设置")}</button></div>
     </div>
-    </div>
+    </div>}
     {cookiesOpen && <BrowserCookies key={`${tab.id}:${tab.url}`} tab={tab} onClose={() => { setCookiesOpen(false); toolsTrigger.current?.focus(); }} />}
-    {tab.incognito && <p className="browser-private-note">{tab.login ? tr("本次授权使用独立的无痕会话，授权结束后清理。") : tr("无痕会话 · 关闭全部无痕标签后清理网站数据；下载和主动保存的收藏会保留。")}</p>}
     {menu}
     {busy && <div className="progress-line" />}
   </header>;

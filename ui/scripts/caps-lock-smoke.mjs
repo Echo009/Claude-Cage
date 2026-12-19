@@ -77,13 +77,18 @@ async function fixture(platform) {
       sQpush32(value) { bytes.push(value >>> 24, (value >> 16) & 255, (value >> 8) & 255, value & 255); },
       flush() { packets.push(bytes); bytes = []; },
     };
-    window.cageNativeIMEAvailable = true;
-    window.webkit = { messageHandlers: { cage: { postMessage: async (value) => {
-      if (value.action === "clipboardRevision") return 0;
-      if (value.action !== "remoteInput") throw new Error(`Unexpected native operation: ${value.action}`);
-      requests.push(value);
-      return true;
-    } } } };
+    // macOS keeps its native input control. Windows WebView2 has none: keys
+    // arrive as page KeyboardEvents in the remote textarea.
+    const nativeInput = /mac/i.test(platform);
+    if (nativeInput) {
+      window.cageNativeIMEAvailable = true;
+      window.webkit = { messageHandlers: { cage: { postMessage: async (value) => {
+        if (value.action === "clipboardRevision") return 0;
+        if (value.action !== "remoteInput") throw new Error(`Unexpected native operation: ${value.action}`);
+        requests.push(value);
+        return true;
+      } } } };
+    } else window.chrome = { webview: {} };
     const input = installRemoteInput({
       events: rfb,
       setKeyboardTarget: (target) => rfb.cageSetKeyboardTarget(target),
@@ -112,13 +117,16 @@ async function fixture(platform) {
         rfb._remoteCapsLock = remoteCapsLock;
         rfb._remoteNumLock = null;
         rfb._qemuExtKeyEventSupported = qemu;
-        const owner = requests.find((value) => value.operation === "activate").owner;
+        if (!nativeInput) target.focus();
+        const owner = nativeInput && requests.find((value) => value.operation === "activate").owner;
         for (const value of sequence) {
           if (Object.hasOwn(value, "feedback")) {
             // A server LED-state reply arrives after the CapsLock press.
             rfb._remoteCapsLock = value.feedback;
-          } else {
+          } else if (owner) {
             window.dispatchEvent(new CustomEvent("cage-native-input", { detail: { owner, ...value } }));
+          } else {
+            target.dispatchEvent(new KeyboardEvent(value.kind, { ...value, bubbles: true, cancelable: true }));
           }
         }
         return {
@@ -132,7 +140,7 @@ async function fixture(platform) {
       },
     };
   }, platform);
-  await page.waitForFunction(() => probe.requests.some((value) => value.operation === "activate"));
+  if (/mac/i.test(platform)) await page.waitForFunction(() => probe.requests.some((value) => value.operation === "activate"));
   return page;
 }
 
@@ -202,7 +210,7 @@ try {
   console.log(JSON.stringify({
     passed: true,
     checks,
-    coverage: "Real Chromium KeyboardEvent, production installRemoteInput native-event bridge, noVNC keyboard, RFB lock synchronization, and final wire encoding; in-memory transport only.",
+    coverage: "Real Chromium KeyboardEvent in the Windows WebView2 textarea, the macOS native-event bridge of production installRemoteInput, noVNC keyboard, RFB lock synchronization, and final wire encoding; in-memory transport only.",
     limitation: "Native Windows/GTK/AppKit event production, physical keyboard LED state, and remote X11 application behavior require separate runtime acceptance. Mac platform detection is simulated in Chromium, not WebKit.",
   }, null, 2));
 } finally {

@@ -119,7 +119,7 @@ func Reason(err error) string {
 		return "磁盘剩余空间不足"
 	case errors.Is(err, syscall.EROFS):
 		return "目标磁盘为只读，无法写入"
-	case isErrno(err, refusedErrnos):
+	case ConnectionRefused(err):
 		return "目标服务拒绝了连接"
 	case ConnectionReset(err), errors.Is(err, syscall.EPIPE), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return "连接在返回完整结果前中断"
@@ -132,6 +132,9 @@ func Reason(err error) string {
 	}
 	return ""
 }
+
+// ConnectionRefused recognizes a refused dial across host platforms.
+func ConnectionRefused(err error) bool { return isErrno(err, refusedErrnos) }
 
 // ConnectionReset reports that the peer reset or aborted the connection, by
 // the code each platform's sockets use for it.

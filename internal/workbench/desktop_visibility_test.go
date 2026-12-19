@@ -209,3 +209,74 @@ func TestDesktopFailedRestoreReleasesItsViewer(t *testing.T) {
 		t.Fatal("viewer leaked after failure")
 	}
 }
+
+func TestAccountBrowserBackgroundWithTwoViewersAndOtherAccounts(t *testing.T) {
+	s := testServer(t)
+	firstID, secondID := strings.Repeat("a", 24), strings.Repeat("b", 24)
+	type change struct {
+		id    string
+		shown bool
+	}
+	changes := make(chan change, 16)
+	s.accountBrowserUpdate = func(id string, show bool) error {
+		changes <- change{id, show}
+		return nil
+	}
+	want := func(id string, show bool) {
+		t.Helper()
+		select {
+		case got := <-changes:
+			if got != (change{id, show}) {
+				t.Fatalf("unexpected visibility change %+v", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("missing visibility change for %s, show=%v", id, show)
+		}
+	}
+	view := func(id string) func() {
+		release, err := s.acquireAccountBrowser(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return release
+	}
+	one := view(firstID)
+	want(firstID, true)
+	two := view(firstID)
+	one()
+	s.observeAccountBrowser(secondID, 1)
+	want(secondID, false)
+	two()
+	again := view(firstID)
+	other := view(secondID)
+	want(secondID, true)
+	other()
+	want(secondID, false)
+	again()
+	want(firstID, false)
+}
+
+func TestAccountBrowserMemoryPressureSkipsActiveAndRecentlyHidden(t *testing.T) {
+	s := testServer(t)
+	id := strings.Repeat("a", 24)
+	s.accountBrowserUpdate = func(string, bool) error { return nil }
+	release, err := s.acquireAccountBrowser(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := s.accountBrowserView(id)
+	future := time.Now().Add(10 * time.Minute)
+	if v.takeIdle(future) {
+		t.Fatal("active display selected for reclaim")
+	}
+	release()
+	if err := v.apply(s.accountVisibility(id, v)); err != nil {
+		t.Fatal(err)
+	}
+	if v.takeIdle(time.Now()) {
+		t.Fatal("short switch evicted the warm working set")
+	}
+	if !v.takeIdle(future) || v.takeIdle(future.Add(time.Hour)) {
+		t.Fatal("an idle account should be trimmed once per hidden period")
+	}
+}

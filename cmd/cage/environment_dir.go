@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 )
 
@@ -25,7 +26,7 @@ func runEnvironmentDir(directory string) (string, error) {
 		}
 		// Ask the OS for the physical directory, including its on-disk case.
 		// Only the child enters it, so terminal tools still see the caller.
-		pwd := exec.Command("/bin/pwd", "-P")
+		pwd := exec.Command(host.SystemTool("/bin/pwd"), "-P")
 		pwd.Dir = directory
 		physical, err := pwd.Output()
 		if err != nil {

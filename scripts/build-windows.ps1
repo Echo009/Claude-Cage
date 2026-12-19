@@ -9,19 +9,17 @@ param(
 )
 . (Join-Path $PSScriptRoot 'windows-common.ps1')
 
-function Assert-NoCageDataInBuildOutput {
-    param([string]$Directory)
-
-    $dataPath = Join-Path $Directory 'CageData'
-    if (Test-Path -LiteralPath $dataPath) {
-        throw "Build output contains CageData user data at '$dataPath'. Choose a separate -OutputDirectory or move the storage using Cage Settings."
-    }
-}
-
 $repository = Split-Path $PSScriptRoot -Parent
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path $repository '_output/windows-amd64/app' }
+# Renaming a directory requires the same volume. Keep the default staging
+# location for CI and stage custom builds next to their destination.
+if ($OutputDirectory) {
+    $OutputDirectory = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($OutputDirectory))
+    $stageBase = Split-Path $OutputDirectory -Parent
+} else {
+    $stageBase = Join-Path $repository '_output'
+    $OutputDirectory = Join-Path $stageBase 'windows-amd64/app'
+}
 if (-not $DependencyCache) { $DependencyCache = Join-Path $repository '_output/windows-deps' }
-$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath (Join-Path $OutputDirectory 'Uninstall.exe')) { throw 'Do not build over an installed application. Choose a separate output directory and use the installer to upgrade.' }
 Assert-NoCageDataInBuildOutput $OutputDirectory
 Assert-WindowsWorkbenchTestBase
@@ -54,7 +52,7 @@ $node = $tools['Node.js']
 $sevenZip = $tools['7-Zip']
 Assert-SevenZipFormats $sevenZip
 $dependencies = Get-Content -LiteralPath (Join-Path $repository 'packaging/windows/dependencies.json') -Raw | ConvertFrom-Json
-$stage = Join-Path $repository ("_output/windows-build-" + [guid]::NewGuid().ToString('N'))
+$stage = Join-Path $stageBase ("windows-build-" + [guid]::NewGuid().ToString('N'))
 $retainStage = $false
 $savedGoOS, $savedGoArch, $savedCGO = $env:GOOS, $env:GOARCH, $env:CGO_ENABLED
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
@@ -66,6 +64,7 @@ try {
     try { $actualSdk = (& $dotnet '--version' | Select-Object -Last 1) }
     catch { throw "Install .NET SDK $sdk from global.json before building. $($_.Exception.Message)" }
     if ($actualSdk -ne $sdk) { throw "Expected .NET SDK $sdk from global.json; found $actualSdk." }
+    if ($IsWindows) { Assert-WindowsCSharpCompiler $dotnet $sdk }
     foreach ($module in @('.', 'tools/tailnet')) {
         Push-Location $module
         try {
@@ -75,9 +74,9 @@ try {
         } finally { Pop-Location }
     }
     $qemuBuilt = & (Join-Path $PSScriptRoot 'build-qemu-windows.ps1') -DependencyCache $DependencyCache -UseFingerprintCache
-    Invoke-BuildTool $node @('scripts/bundle-cloud-kit.mjs', '--prefetch')
+    Get-WindowsCloudKitDependencies $node
     if (-not $SkipUI) {
-        Invoke-BuildTool $tools['npm'] @('--prefix', 'ui', 'ci', '--no-audit', '--no-fund')
+        Invoke-BuildTool $tools['npm'] @('--prefix', 'ui', 'ci', '--include=dev', '--no-audit', '--no-fund')
         Invoke-BuildTool $tools['npm'] @('run', '--prefix', 'ui', 'build')
     } else {
         Invoke-BuildTool $node @('ui/scripts/verify-build.mjs')
@@ -100,17 +99,7 @@ try {
     $resources = Join-Path $app 'resources'
     New-Item -ItemType Directory -Path $resources -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $resources 'runtime') -Force | Out-Null
-    $tailnetAssets = Join-Path $repository 'internal/tailnetassets/assets'
-    New-Item -ItemType Directory -Path $tailnetAssets -Force | Out-Null
-    foreach ($tailnetArch in @('amd64','arm64')) {
-        $env:GOOS = 'linux'; $env:GOARCH = $tailnetArch; $env:CGO_ENABLED = '0'
-        $tailnetOutput = Join-Path $stage ('cage-tailnet-linux-'+$tailnetArch)
-        Push-Location (Join-Path $repository 'tools/tailnet')
-        try { Invoke-BuildTool $go @('build','-trimpath','-ldflags','-s -w','-o',$tailnetOutput,'.') } finally { Pop-Location }
-        $source = [IO.File]::OpenRead($tailnetOutput)
-        $target = [IO.File]::Create((Join-Path $tailnetAssets ('cage-tailnet-linux-'+$tailnetArch+'.gz')))
-        try { $compressed = [IO.Compression.GZipStream]::new($target,[IO.Compression.CompressionMode]::Compress); try { $source.CopyTo($compressed) } finally { $compressed.Dispose() } } finally { $source.Dispose(); $target.Dispose() }
-    }
+    New-CageTailnetAssets $go $stage
     $env:GOARCH = 'amd64'
     $env:GOOS = 'windows'
     $tags = 'external_hcs,external_wsl2,yq_noxml,yq_nolua,yq_noini,yq_nohcl,yq_notoml,yq_noprops,yq_nocsv,yq_nouri,yq_nobase64,yq_nosh,yq_noshell'
@@ -257,24 +246,7 @@ try {
         Write-Warning "Workbench acceptance failed. Build candidate retained at $app"
         throw
     }
-    # Cage may have initialized storage in the old build while this build was running.
-    Assert-NoCageDataInBuildOutput $OutputDirectory
-    $previousOutput = $null
-    if (Test-Path -LiteralPath $OutputDirectory) {
-        $marker = Join-Path $OutputDirectory 'Cage.install-id'
-        if (-not (Test-Path -LiteralPath $marker) -or (Get-Content -LiteralPath $marker -Raw) -ne 'io.github.lee-xeo.claude-cage') {
-            throw 'Output directory exists and is not a Cage build.'
-        }
-        $previousOutput = $OutputDirectory + '.previous-' + [guid]::NewGuid().ToString('N')
-        Move-Item -LiteralPath $OutputDirectory -Destination $previousOutput
-    }
-    New-Item -ItemType Directory -Path (Split-Path $OutputDirectory -Parent) -Force | Out-Null
-    try { Move-Item -LiteralPath $app -Destination $OutputDirectory }
-    catch {
-        if ($previousOutput -and -not (Test-Path -LiteralPath $OutputDirectory)) { Move-Item -LiteralPath $previousOutput -Destination $OutputDirectory }
-        throw
-    }
-    if ($previousOutput) { Remove-Item -LiteralPath $previousOutput -Recurse -Force }
+    Publish-WindowsBuild -Candidate $app -OutputDirectory $OutputDirectory
     Write-Host "Built Windows x64 application: $OutputDirectory"
 } finally {
     Pop-Location

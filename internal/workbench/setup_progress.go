@@ -4,17 +4,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
-type SetupProgress struct {
-	Phase          string  `json:"phase"`
-	Label          string  `json:"label"`
-	Received       *int64  `json:"received,omitempty"`
-	Total          int64   `json:"total,omitempty"`
-	System         string  `json:"system,omitempty"`
-	Operation      string  `json:"operation,omitempty"`
-	BytesPerSecond float64 `json:"bytes_per_second,omitempty"`
-}
+type SetupProgress = controlapi.SetupProgress
 
 // Only fixed component names from the installer are displayed. Other output
 // continues through the existing redacted operation log.
@@ -75,12 +69,10 @@ func parseSetupProgress(line string) *SetupProgress {
 			p.Phase, p.Label = "packages", "正在下载 mise"
 		case "code-server.deb":
 			p.Label = "正在下载网页编辑器 code-server"
-		case "chromium.deb":
-			p.Phase, p.Label = "packages", "正在下载 Chromium 浏览器"
+		case "firefox-esr.deb":
+			p.Phase, p.Label = "packages", "正在下载 Firefox 浏览器"
 		case "gh.deb":
 			p.Phase, p.Label = "packages", "正在下载 GitHub CLI"
-		case "chromium-common.deb":
-			p.Phase, p.Label = "packages", "正在下载 Chromium 公共资源"
 		case "claude-code-linux-x64.tgz", "claude-code-linux-arm64.tgz":
 			p.Label = "正在下载 Claude Code"
 		default:
@@ -97,8 +89,8 @@ func parseSetupProgress(line string) *SetupProgress {
 		return &SetupProgress{Phase: "packages", Label: "正在安装 Linux 基础软件包"}
 	case "Installing Python 3...":
 		return &SetupProgress{Phase: "packages", Label: "正在安装 Python"}
-	case "Installing Chromium...":
-		return &SetupProgress{Phase: "packages", Label: "正在安装 Chromium 浏览器"}
+	case "Installing Firefox...":
+		return &SetupProgress{Phase: "packages", Label: "正在安装 Firefox 浏览器"}
 	case "Installing Node.js 24...":
 		return &SetupProgress{Phase: "packages", Label: "正在安装 Node.js 24"}
 	case "Installing GitHub CLI...":

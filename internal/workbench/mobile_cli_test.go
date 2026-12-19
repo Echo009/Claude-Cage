@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestMobileCLIRecoveryDoesNotReplayAndChangesEpoch(t *testing.T) {
@@ -79,8 +81,8 @@ func TestMobileCLIAccountAndConnectionBoundaries(t *testing.T) {
 	if w := request(s, "POST", "/api/mobile/cli/sessions", "https://outside.example", "{}", true); w.Code != 403 {
 		t.Fatal("cross-origin create", w.Code)
 	}
-	s.remote = newRemoteGateway(s.profile)
-	s.remote.setRemote(true)
+	s.remote = desktopclient.NewGateway(s.profile)
+	s.remote.SetRemote(true)
 	// Even if the desktop switches into SSH mode the mobile link is for this
 	// host. Disconnected SSH routing would reject this request with HTTP 409.
 	if w := request(s, "GET", path, "", "", true); w.Code != 200 {
@@ -148,8 +150,8 @@ func TestMobileCLILaunchScopeAndOldApproval(t *testing.T) {
 func TestDesktopCLIViewUsesOnlyItsLocalWorkload(t *testing.T) {
 	gateway, local := gatewayFixture(t)
 	gateway.desktopEntry = true
-	d := gateway.remote.desktop
-	generation := chooseLocal(t, d, d.context().ConnectionID)
+	d := gateway.remote.Desktop
+	generation := chooseLocal(t, d, d.Context().ConnectionID)
 	path := "/api/mobile/cli/projects"
 	if w := gatewayRequest(gateway, path, generation); w.Code != http.StatusOK || local.commands.Load() != 1 {
 		t.Fatalf("desktop local view failed: %d, requests %d", w.Code, local.commands.Load())
@@ -159,9 +161,9 @@ func TestDesktopCLIViewUsesOnlyItsLocalWorkload(t *testing.T) {
 			t.Fatalf("stale view reached workload: %d", w.Code)
 		}
 	}
-	d.mu.Lock()
-	d.active.mode = "remote"
-	d.mu.Unlock()
+	d.Mu.Lock()
+	d.Active.Mode = "remote"
+	d.Mu.Unlock()
 	if w := gatewayRequest(gateway, path, generation); w.Code != http.StatusForbidden || local.commands.Load() != 1 {
 		t.Fatalf("mobile operation sent to SSH workload: %d", w.Code)
 	}

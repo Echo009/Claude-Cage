@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
@@ -168,7 +167,7 @@ func stopWindowsCoreAfterFailure(profile string, cause error) error {
 }
 
 func startWindowsCore(ctx context.Context, profile string, s Store) error {
-	name, err := PhysicalInterface(ctx)
+	name, err := EgressInterface(ctx, profile)
 	if err != nil {
 		return err
 	}
@@ -236,32 +235,22 @@ func startWindowsCore(ctx context.Context, profile string, s Store) error {
 		_ = cmd.Wait()
 		return err
 	}
+	exited := make(chan struct{})
 	go func() {
 		err := cmd.Wait()
 		_ = log.Close()
 		if err != nil {
 			_ = diagnostics.New(profile).Record("error", "proxy", "core exited: "+err.Error())
 		}
+		close(exited)
 	}()
-	ticker := time.NewTicker(100 * time.Millisecond)
-	defer ticker.Stop()
-	timeout := time.NewTimer(15 * time.Second)
-	defer timeout.Stop()
-	var lastReadiness error
-	for {
-		select {
-		case <-ctx.Done():
-			return stopWindowsCoreAfterFailure(profile, ctx.Err())
-		case <-timeout.C:
-			return stopWindowsCoreAfterFailure(profile, errors.Join(errors.New("代理核心启动超时，请查看私有代理日志"), lastReadiness))
-		case <-ticker.C:
-			lastReadiness = checkRunning(ctx, profile, s)
-			if lastReadiness == nil {
-				if err := host.ProtectFile(Socket(profile)); err != nil {
-					return stopWindowsCoreAfterFailure(profile, &coreError{stage: "socket.protect", err: err})
-				}
-				return nil
-			}
-		}
+	if err := waitForCoreReady(ctx, exited, coreReadyTimeout, func() error {
+		return checkRunning(ctx, profile, s)
+	}); err != nil {
+		return stopWindowsCoreAfterFailure(profile, err)
 	}
+	if err := host.ProtectFile(Socket(profile)); err != nil {
+		return stopWindowsCoreAfterFailure(profile, &coreError{stage: "socket.protect", err: err})
+	}
+	return nil
 }

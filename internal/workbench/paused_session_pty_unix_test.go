@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
 // Keep both HTTP clients, SSH, job control and archiving on the production
@@ -68,7 +70,7 @@ for line in sys.stdin:
 		return cmd
 	})
 	t.Cleanup(s.terminals.closeAll)
-	terminal, err := s.createTerminal(terminalRequest{Workspace: project, Kind: "claude", sharedID: id})
+	terminal, err := s.createTerminal(terminalRequest{TerminalRequest: controlapi.TerminalRequest{Workspace: project, Kind: "claude"}, sharedID: id})
 	if err != nil {
 		t.Fatal(err)
 	}

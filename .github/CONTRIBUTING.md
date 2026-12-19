@@ -83,6 +83,7 @@ Issue 按涉及的主机系统带有三个标签：`macOS 主机`、`Windows 主
 这些差异目前还在，改动相关代码时要按差异分别验证；消除一项就删掉一行。
 
 - Windows 的安装与更新事务由 PowerShell 脚本执行，macOS 由 Swift 更新器完成，Linux 交给包管理器。只有 Windows 有持久的安装回执。
+- Linux ARM64 桌面仅支持从源码构建，无应用内更新。升级时需重新构建 `.deb` 并用 APT 安装，见 [Linux 更新与卸载](../docs/linux.md#更新与卸载)。
 - Windows 随包的 QEMU 版本低于 `host` CPU 型号的要求，客机 CPU 用 `qemu64` 加手工特性白名单；Intel Mac 与 Linux 直接透传宿主 CPU。
 - 主机到客机的 SSH，macOS（vz）走 vsock，Windows 与 Linux 走 QEMU 的用户态网络。
 - 代理核心绑定网卡时，三个平台用的系统接口不同（`IP_BOUND_IF`、`IP_UNICAST_IF`、`SO_BINDTODEVICE`），同一份 `interface-name` 配置的行为不完全相同。

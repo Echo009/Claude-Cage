@@ -1,4 +1,5 @@
 import { shortcut } from "./platform.mjs";
+import { rememberDragRelease, reorderedTap } from "./reordered-tap.mjs";
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -53,6 +54,7 @@ export function WorkspaceTabs({
   busy,
   ready,
   onSelect,
+  selectOnPress = false,
   onClose,
   onRename,
   onPin,
@@ -148,6 +150,8 @@ export function WorkspaceTabs({
     suppressClick.current = false;
     if (busy || (!ready && tab.kind !== "terminal") || event.button !== 0 ||
         !event.isPrimary || event.target.closest(".tab-close, .terminal-row-actions, .session-owner")) return;
+    const button = event.target.closest("button");
+    if (reorderedTap(event, button)) return;
     const items = [...list.current.querySelectorAll(":scope > [data-tab-id]")].map((node) => ({
       id: node.dataset.tabId,
       left: node.offsetLeft,
@@ -159,7 +163,13 @@ export function WorkspaceTabs({
       id: tab.id, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
       items, group, order: items.map(item => item.id), moved: false,
     };
-    (event.target.closest("button") || event.currentTarget).setPointerCapture(event.pointerId);
+    (button || event.currentTarget).setPointerCapture(event.pointerId);
+    // Start the remote switch while the mouse is down. Keep touch scrolling,
+    // keyboard activation and context menus on their usual paths.
+    if (selectOnPress && button?.matches('[role="tab"]') && event.pointerType === "mouse" && !event.ctrlKey) {
+      suppressClick.current = true;
+      onSelect(tab.id);
+    }
   };
   const moveDrag = (event) => {
     const current = pointer.current;
@@ -338,6 +348,7 @@ export function WorkspaceTabs({
                   : undefined
               }
               onPointerDown={(event) => startDrag(event, tab)}
+              onPointerUpCapture={rememberDragRelease}
               onPointerMove={moveDrag}
               onPointerUp={(event) => finishDrag(true, event)}
               onPointerCancel={event => finishDrag(false, event)}
@@ -369,7 +380,7 @@ export function WorkspaceTabs({
                     : -1
                 }
                 disabled={tab.historySession ? busy || opening || runningElsewhere : !ready && tab.kind !== "terminal"}
-                title={runningElsewhere ? `${title}\n${runningNotice}` : tab.url ? `${title}\n${tab.url}` : [title, tab.claudeAccountNumber && tr("账号 {0}", tab.claudeAccountNumber), tab.claudeLabel].filter(Boolean).join(" · ")}
+                title={runningElsewhere ? `${title}\n${runningNotice}` : tab.url ? `${title}\n${tab.url}` : [title, tab.claudeAccountNumber && tr("账号 {0}", tab.claudeAccountNumber), tab.claudeLabel, tab.sessionWorktree && tr("工作树 {0}", tab.sessionWorktree)].filter(Boolean).join(" · ")}
                 onClick={() => onSelect(tab.id)}
                 onContextMenu={(event) => showMenu(tab, event)}
                 onKeyDown={(event) => {
@@ -422,8 +433,12 @@ export function WorkspaceTabs({
                   accountNumber={tab.claudeAccountNumber} />
                 <span>{title}</span>
                 {tab.claudeLabel && <small className="claude-tab-profile">{tab.claudeLabel}</small>}
+                {tab.sessionWorktree && <small className="session-worktree-label">{tr("工作树 {0}", tab.sessionWorktree)}</small>}
                 {saved[tab.id]?.pinned && <Pin size={11} className="tab-pin" />}
                 {tab.sessionPaused && <small className="session-paused-label">{tr("已暂停")}</small>}
+                {!horizontal && !vertical && tab.kind === "terminal" && !tab.historySession && (tab.closed
+                  ? <small className="terminal-state-label">{tr("已结束")}</small>
+                  : tab.host_input && <small className="terminal-state-label">{tr("本机控制")}</small>)}
                 {!tab.sessionPaused && !horizontal && !vertical && (opening || tab.sessionActive && !runningElsewhere) &&
                   <LoaderCircle size={13} className="spin session-activity" role="img" aria-label={opening ? tr("正在打开会话") : tr("会话正在运行")} />}
               </button>

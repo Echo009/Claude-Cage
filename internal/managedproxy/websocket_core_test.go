@@ -23,17 +23,17 @@ func TestCoreWebSocketAliasesReachHandshake(t *testing.T) {
 		t.Skip("requires a test binary beside the bundled Mihomo")
 	}
 	for _, protocol := range []string{"vmess", "vless", "trojan"} {
-		for _, pathField := range []string{"WS_PATH", "ws-opts.path"} {
+		for _, pathField := range []string{"WS_PATH", "ws-opts.path", "hosts"} {
 			t.Run(protocol+"/"+pathField, func(t *testing.T) {
 				type observation struct {
-					path, host, token, underscore, modern string
-					upgraded                              bool
+					path, host, sni, token, underscore, modern string
+					upgraded                                   bool
 				}
 				requests := make(chan observation, 8)
 				upgrader := websocket.Upgrader{}
 				upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 					observed := observation{
-						path: request.URL.RequestURI(), host: request.Host,
+						path: request.URL.RequestURI(), host: request.Host, sni: request.TLS.ServerName,
 						token: request.Header.Get("X-Legacy"), underscore: request.Header.Get("X_Underscore"),
 						modern: request.Header.Get("X-Modern"),
 					}
@@ -62,6 +62,10 @@ func TestCoreWebSocketAliasesReachHandshake(t *testing.T) {
 					pathOptions = `ws-opts: {path: "/legacy?source=cage", headers: {X-Modern: retained}}`
 				}
 				data := fmt.Sprintf(`proxies: [{name: local, type: %s, server: upstream.example.test, port: %s, uuid: 00000000-0000-4000-8000-000000000000, password: local-test-password, alterId: 0, cipher: auto, tls: true, skip-cert-verify: true, network: ws, WS_HEADERS: {host: edge.example, X-Legacy: local-token, X_Underscore: preserved}, %s}]`, protocol, port, pathOptions)
+				if pathField == "hosts" {
+					data = fmt.Sprintf(`hosts: {origin.example.test: upstream.example.test}
+proxies: [{name: local, type: %s, server: origin.example.test, port: %s, uuid: 00000000-0000-4000-8000-000000000000, password: local-test-password, alterId: 0, cipher: auto, tls: true, skip-cert-verify: true, network: ws}]`, protocol, port)
+				}
 				if err := store.Import("local", "", []byte(data), "local", 0, ""); err != nil {
 					t.Fatal(err)
 				}
@@ -133,6 +137,12 @@ func TestCoreWebSocketAliasesReachHandshake(t *testing.T) {
 				_ = API(ctx, profile, "GET", "/proxies/"+store.Selected+"/delay?timeout=2000&url="+url.QueryEscape("http://127.0.0.1:1/"), nil, nil)
 				select {
 				case observed := <-requests:
+					if pathField == "hosts" {
+						if !observed.upgraded || observed.host != "origin.example.test" || observed.sni != observed.host {
+							t.Fatalf("dial mapping changed the WebSocket or TLS name: %+v", observed)
+						}
+						return
+					}
 					if observed.path != "/legacy?source=cage" || observed.host != "edge.example" || observed.token != "local-token" || observed.underscore != "preserved" || observed.modern != "retained" || !observed.upgraded {
 						t.Fatalf("imported WebSocket parameters did not reach the server: %+v", observed)
 					}

@@ -12,10 +12,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
@@ -31,13 +34,19 @@ func standInSSH(t *testing.T, body string) (count string) {
 	dir := t.TempDir()
 	count = filepath.Join(dir, "starts")
 	script := filepath.Join(dir, "ssh")
-	content := "#!" + bash + "\necho start >> '" + count + "'\n" + body + "\n"
-	if err := os.WriteFile(script, []byte(content), 0700); err != nil {
+	content := "echo start >> '" + count + "'\n" + body + "\n"
+	if err := os.WriteFile(script, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	previous := browserSSHProgram
-	browserSSHProgram = func() string { return script }
-	t.Cleanup(func() { browserSSHProgram = previous })
+	// Run the script as data. On macOS the first execution of each new
+	// executable script can take longer than the entire browser timeout.
+	previous := browserSSHCommand
+	browserSSHCommand = func(g *guestLink, ctx context.Context, args ...string) *exec.Cmd {
+		cmd := g.sshReporting(ctx, bash, args...)
+		cmd.Args = append([]string{bash, script}, cmd.Args[1:]...)
+		return cmd
+	}
+	t.Cleanup(func() { browserSSHCommand = previous })
 	return count
 }
 
@@ -147,9 +156,20 @@ exit 0`)
 
 // Cancelling a request stops its SSH process and reports the cancellation,
 // not an SSH failure, even though the stopped process exits abnormally.
+//
+// The stand-in writes its PID only after it has read the request line, so the
+// cancellation reaches a connection that carries this request. net/http dials
+// apart from the request's cancellation: a connection that arrives after its
+// request was cancelled is kept idle for a later request, and its process
+// lives until the client closes it. That reuse is intended and is not what
+// this test checks.
 func TestBrowserSSHCancelIsNotAFailure(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "pid")
-	standInSSH(t, "echo $$ > '"+pidFile+"'\necho 'Connection reset by peer' >&2\nexec sleep 30")
+	standInSSH(t, `IFS= read -r line
+case "$line" in "POST /wheel HTTP/1.1"*) ;; *) exit 0;; esac
+echo $$ > '`+pidFile+`'
+echo 'Connection reset by peer' >&2
+exec sleep 30`)
 	s := browserSSHTestServer(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -179,7 +199,7 @@ func TestBrowserSSHCancelIsNotAFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for processExists(pid) {
+	for host.ProcessExists(pid) {
 		if time.Now().After(deadline) {
 			t.Fatalf("SSH process %d survived the cancelled request", pid)
 		}
@@ -225,11 +245,112 @@ func TestBrowserSSHCloseDuringReadDoesNotHang(t *testing.T) {
 	data, _ := os.ReadFile(pidFile)
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
 	deadline = time.Now().Add(5 * time.Second)
-	for pid > 0 && processExists(pid) {
+	for pid > 0 && host.ProcessExists(pid) {
 		if time.Now().After(deadline) {
 			t.Fatalf("SSH process %d survived closing", pid)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Concurrent browser dials share one handshake. When it ends, the waiter
+// dials for itself. A management SSH command is not given the browser error.
+func TestBrowserSSHDialsAreSerialized(t *testing.T) {
+	count := standInSSH(t, "sleep 0.5\nprintf '%s\\n' 'kex_exchange_identification: Connection closed by remote host' >&2\nexit 255")
+	s := browserSSHTestServer(t)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := s.browserAction(context.Background(), "wheel", wheel())
+			errs <- err
+		}()
+	}
+	close(start)
+	deadline := time.Now().Add(2 * time.Second)
+	for starts(t, count) < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("first SSH did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if n := starts(t, count); n != 1 {
+		t.Fatalf("concurrent dials started SSH %d times before the first handshake ended", n)
+	}
+	cmd := s.link().ssh(context.Background(), false, "-T", s.sshTarget(), "--", "true")
+	if cmd.Err != nil {
+		t.Fatalf("management SSH was refused while a browser handshake was in progress: %v", cmd.Err)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if usererror.Code(err) != "browser.ssh.handshake" {
+			t.Fatalf("concurrent dial: %v", err)
+		}
+	}
+	if n := starts(t, count); n != 2 {
+		t.Fatalf("the waiting dial did not open its own SSH connection: %d starts", n)
+	}
+	if _, err := s.browserAction(context.Background(), "wheel", wheel()); usererror.Code(err) != "browser.ssh.handshake" {
+		t.Fatalf("next dial: %v", err)
+	}
+	if n := starts(t, count); n != 3 {
+		t.Fatalf("a finished handshake blocked the next dial: %d starts", n)
+	}
+}
+
+// An authenticated connection drops the gate while it is still open, so a
+// browser event stream does not keep the next health check from connecting.
+func TestBrowserSSHAuthenticationReleasesTheGate(t *testing.T) {
+	count := standInSSH(t, "printf '%s\\n' 'Authenticated to 127.0.0.1 ([127.0.0.1]:22) using \"publickey\".' >&2\nsleep 0.8\nprintf 'HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: 11\\r\\nConnection: close\\r\\n\\r\\n{\"ok\":true}'\n")
+	s := browserSSHTestServer(t)
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := s.browserAction(context.Background(), "wheel", wheel())
+		errCh <- err
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for starts(t, count) < 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("first SSH did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	go func() {
+		_, err := s.browserAction(context.Background(), "wheel", wheel())
+		errCh <- err
+	}()
+	deadline = time.Now().Add(400 * time.Millisecond)
+	for starts(t, count) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("authenticated connection held the gate: %d starts", starts(t, count))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for range 2 {
+		if err := <-errCh; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestBrowserSSHAuthFailureDoesNotSkipTheNextDial(t *testing.T) {
+	count := standInSSH(t, "printf '%s\\n' 'Permission denied (publickey).' >&2\nexit 255")
+	s := browserSSHTestServer(t)
+	for range 2 {
+		_, err := s.browserAction(t.Context(), "wheel", wheel())
+		if usererror.Code(err) != "browser.ssh.auth" {
+			t.Fatalf("auth failure: %v", err)
+		}
+	}
+	if n := starts(t, count); n != 2 {
+		t.Fatalf("SSH started %d times for two authentication rejections", n)
 	}
 }
 

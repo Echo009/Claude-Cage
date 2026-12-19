@@ -3,19 +3,26 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   CLAUDE_DESKTOP_UPDATE_CONFIRM,
-  canDeleteDesktop,
+  activeDesktopPaneID,
+  loginDestination,
+  addDesktopBeside,
+  accountInstance,
+  accountBrowsers,
   claudeDesktopUpdateEventAction,
   desktopClipboardState,
   desktopMergeNoticeTarget,
   desktopTitle,
+  desktopInstances,
   desktopToolbarStorageKey,
   fallbackDesktopInstance,
   flatDesktopTooltip,
   hasDefaultDesktop,
   isMultiDesktopMode,
   mergedDefaultInstance,
+  pasteActiveDesktopPane,
   readDesktopToolbarCollapsed,
   reconcileAccountDesktopPanes,
+  removeDesktopPane,
   saveDesktopToolbarCollapsed,
   soleDesktopInstance,
   visibleDesktopCount,
@@ -25,6 +32,39 @@ import {
 
 const instanceA = { id: "a".repeat(24), number: 1, label: "工作账号", running: true };
 const instanceB = { id: "b".repeat(24), number: 2, label: "备用账号", running: true };
+const defaultDesktop = { id: "default", number: 0, label: "默认 Desktop", running: true };
+
+test("default and independent Desktop split left/right from either entry without duplicating an instance", () => {
+  assert.deepEqual(addDesktopBeside([], instanceA, defaultDesktop), [defaultDesktop, instanceA]);
+  assert.deepEqual(addDesktopBeside([instanceA], defaultDesktop, defaultDesktop), [defaultDesktop, instanceA]);
+  assert.deepEqual(addDesktopBeside([defaultDesktop, instanceA], instanceA, defaultDesktop), [defaultDesktop, instanceA]);
+  assert.deepEqual(addDesktopBeside([defaultDesktop, instanceA], instanceB, defaultDesktop), [defaultDesktop, instanceB]);
+  assert.deepEqual(addDesktopBeside([], instanceA, null), [instanceA]);
+});
+
+test("catalog refresh keeps the mixed split, drops removed default, and never shows a merged guest twice", () => {
+  const mixed = [defaultDesktop, instanceA];
+  assert.deepEqual(reconcileAccountDesktopPanes(mixed, { instances: [defaultDesktop, instanceA] }), mixed);
+  assert.deepEqual(reconcileAccountDesktopPanes(mixed, { instances: [instanceA] }), mixed);
+  assert.deepEqual(reconcileAccountDesktopPanes(mixed, { instances: [instanceA], redirects: { default: instanceA.id } }), [instanceA]);
+  assert.deepEqual(reconcileAccountDesktopPanes(mixed, { instances: [instanceA], default_removed: true }), [instanceA]);
+  assert.deepEqual(reconcileAccountDesktopPanes(mixed, { instances: [defaultDesktop] }), [defaultDesktop]);
+});
+
+test("mixed split resolves active pane focus and shared clipboard ownership per focused side", () => {
+  const mixed = [defaultDesktop, instanceA];
+  assert.equal(activeDesktopPaneID([], ""), "default");
+  assert.equal(activeDesktopPaneID(mixed, ""), instanceA.id);
+  assert.equal(activeDesktopPaneID(mixed, "default"), "default");
+  assert.equal(activeDesktopPaneID(mixed, instanceA.id), instanceA.id);
+  assert.equal(activeDesktopPaneID([instanceA], "default"), instanceA.id);
+  assert.equal(activeDesktopPaneID([defaultDesktop], instanceA.id), "default");
+
+  const defaultFocused = activeDesktopPaneID(mixed, "default") !== "default";
+  const accountFocused = activeDesktopPaneID(mixed, instanceA.id) !== "default";
+  assert.equal(workbenchYieldsClipboard({ accountDesktopShown: defaultFocused }), false);
+  assert.equal(workbenchYieldsClipboard({ accountDesktopShown: accountFocused }), true);
+});
 
 test("shared audio and microphone stay enabled while viewing numbered account desktops (#1290)", () => {
   const active = {
@@ -161,52 +201,77 @@ test("reconcileAccountDesktopPanes switches off retired default Desktop and emit
   assert.equal(desktopMergeNoticeTarget(instanceA.id, catalog), null);
 });
 
-test("canDeleteDesktop allows deleting any instance including default only while more than one remains", () => {
+test("each account has one browser row, including accounts with no browser registration", () => {
+  const accounts = [{ id: "first", label: "One" }, { id: "second", label: "Two" }];
+  const second = { id: "display", account_id: "second", browser_profile: true };
+  const rows = accountBrowsers({ accounts, instances: [{ id: "default" }, second] });
+  assert.deepEqual(rows.map(item => item.account_id), ["first", "second"]);
+  assert.equal(rows[0].unassigned, true);
+  assert.equal(rows[1].id, "display");
+  assert.deepEqual(accountBrowsers({ accounts: [], instances: [{ id: "default" }] }), []);
+});
+
+test("bound browser and Desktop follow the owner name across legacy aliases and separate display IDs", () => {
+  const owner = { id: "owner", label: "个人" };
+  const item = { id: "display", account_id: owner.id, label: "旧桌面", browser_label: "旧浏览器", number: 2 };
+  assert.equal(desktopTitle(accountInstance(item, [owner])), "#02 个人");
+  assert.equal(desktopTitle(accountInstance(item, [{ ...owner, label: "工作" }])), "#02 工作");
+  assert.equal(accountInstance(item, []), item);
+});
+
+test("visible desktop count and fallback follow the original desktop and redirects", () => {
   const defaultEntry = { id: "default", number: 0, label: "默认 Desktop", running: false };
   const stoppedA = { ...instanceA, running: false };
 
-  // Unloaded or unsupported catalog cannot delete.
+  // Before the catalog loads, offer the original desktop.
   assert.equal(hasDefaultDesktop(null), true);
   assert.equal(visibleDesktopCount(null), 1);
-  assert.equal(canDeleteDesktop(null), false);
-  assert.equal(canDeleteDesktop({ supported: false, instances: [defaultEntry, instanceA] }), false);
 
-  // Sole remaining default desktop cannot be deleted.
+  // Only the original desktop remains.
   const onlyDefault = { supported: true, instances: [defaultEntry], redirects: {}, default_removed: false };
   assert.equal(visibleDesktopCount(onlyDefault), 1);
-  assert.equal(canDeleteDesktop(onlyDefault), false);
   assert.equal(fallbackDesktopInstance(onlyDefault), null);
 
-  // Default + another desktop: both can be deleted.
+  // The original desktop is still visible.
   const defaultAndOne = { supported: true, instances: [defaultEntry, instanceA], redirects: {}, default_removed: false };
   assert.equal(visibleDesktopCount(defaultAndOne), 2);
-  assert.equal(canDeleteDesktop(defaultAndOne), true);
 
   // Even before default was ever launched (omitted from instances), default + another = 2 visible.
   const implicitDefaultAndOne = { supported: true, instances: [instanceA], redirects: {} };
   assert.equal(hasDefaultDesktop(implicitDefaultAndOne), true);
   assert.equal(visibleDesktopCount(implicitDefaultAndOne), 2);
-  assert.equal(canDeleteDesktop(implicitDefaultAndOne), true);
 
   // Once default is removed and only one isolated desktop remains, it cannot be deleted.
   const onlyIsolated = { supported: true, instances: [stoppedA], redirects: {}, default_removed: true };
   assert.equal(hasDefaultDesktop(onlyIsolated), false);
   assert.equal(visibleDesktopCount(onlyIsolated), 1);
-  assert.equal(canDeleteDesktop(onlyIsolated), false);
   assert.deepEqual(fallbackDesktopInstance(onlyIsolated), stoppedA);
 
-  // With default removed and two isolated desktops, deletion is allowed and fallback prefers running.
+  // With default removed and two isolated desktops, fallback prefers running.
   const twoIsolated = { supported: true, instances: [stoppedA, instanceB], redirects: {}, default_removed: true };
   assert.equal(visibleDesktopCount(twoIsolated), 2);
-  assert.equal(canDeleteDesktop(twoIsolated), true);
   assert.deepEqual(fallbackDesktopInstance(twoIsolated), instanceB);
 
-  // When default was merged into the sole remaining desktop, deletion is blocked.
+  // When default was merged into the sole remaining desktop, count it once.
   const mergedSole = { supported: true, instances: [instanceA], redirects: { default: instanceA.id } };
   assert.equal(hasDefaultDesktop(mergedSole), false);
   assert.equal(visibleDesktopCount(mergedSole), 1);
-  assert.equal(canDeleteDesktop(mergedSole), false);
   assert.deepEqual(fallbackDesktopInstance(mergedSole), instanceA);
+});
+
+test("account navigation counts only assigned Desktops without losing the original desktop", () => {
+  const first = { ...instanceA, account_id: "first", browser_profile: true, browser_only: true };
+  const second = { ...instanceB, account_id: "second", browser_profile: true };
+  const original = { id: "default", label: "默认 Desktop" };
+  const catalog = { supported: true, instances: [original, first] };
+  assert.equal(hasDefaultDesktop(catalog), true);
+  assert.equal(visibleDesktopCount(catalog), 1);
+  assert.equal(soleDesktopInstance(catalog).id, first.id);
+  assert.equal(soleDesktopInstance(catalog).running, false);
+  assert.equal(visibleDesktopCount({ ...catalog, instances: [original, first, second] }), 2);
+  for (const extra of [{ account_id: "legacy" }, { label: "工作台" }, { running: true }]) {
+    assert.equal(visibleDesktopCount({ ...catalog, instances: [{ ...original, ...extra }, first] }), 2);
+  }
 });
 
 test("single desktop uses flat mode and switches to tree mode only with multiple instances", () => {
@@ -258,4 +323,111 @@ test("claudeDesktopUpdateEventAction deduplicates prompts and respects active jo
   assert.equal(claudeDesktopUpdateEventAction({ job: { running: true, kind: "claude-desktop-update" }, dialogOpen: false, prompting: false }), "ignore");
   assert.equal(claudeDesktopUpdateEventAction({ job: { running: true, kind: "claude-desktop-install" }, dialogOpen: false, prompting: false }), "ignore");
   assert.equal(claudeDesktopUpdateEventAction({ job: { running: true, kind: "environment-tools" }, dialogOpen: false, prompting: false }), "busy");
+});
+
+test("removeDesktopPane exits split from either pane and normalizes sole default back to []", () => {
+  assert.deepEqual(removeDesktopPane([defaultDesktop, instanceA], "default"), [instanceA]);
+  assert.deepEqual(removeDesktopPane([defaultDesktop, instanceA], instanceA.id), []);
+  assert.deepEqual(removeDesktopPane([instanceA, instanceB], instanceA.id), [instanceB]);
+  assert.deepEqual(removeDesktopPane([instanceA, instanceB], instanceB.id), [instanceA]);
+  assert.deepEqual(removeDesktopPane([instanceA], instanceA.id), []);
+});
+
+test("pasteActiveDesktopPane reports unavailable focused pane without falling back to the other split pane", () => {
+  const pasted = [];
+  const defaultControl = { pasteText: (text) => { pasted.push(["default", text]); return true; } };
+  const connectingA = { pasteText: () => false };
+  const readyB = { pasteText: (text) => { pasted.push(["b", text]); return true; } };
+  const controls = new Map([[instanceA.id, connectingA], [instanceB.id, readyB]]);
+
+  let unavailable = 0;
+  assert.equal(
+    pasteActiveDesktopPane({
+      activePaneID: instanceA.id,
+      defaultControl,
+      controls,
+      text: "hello",
+      onUnavailable: () => { unavailable++; },
+    }),
+    false,
+  );
+  assert.equal(unavailable, 1);
+  assert.deepEqual(pasted, []);
+
+  // Missing control entry (pane still mounting) also notifies instead of falling back.
+  assert.equal(
+    pasteActiveDesktopPane({
+      activePaneID: "missing-pane",
+      defaultControl,
+      controls,
+      text: "hello",
+      onUnavailable: () => { unavailable++; },
+    }),
+    false,
+  );
+  assert.equal(unavailable, 2);
+  assert.deepEqual(pasted, []);
+
+  // Ready focused pane receives text without triggering unavailable notice.
+  assert.equal(
+    pasteActiveDesktopPane({
+      activePaneID: "default",
+      defaultControl,
+      controls,
+      text: "for-default",
+      onUnavailable: () => { unavailable++; },
+    }),
+    true,
+  );
+  assert.equal(
+    pasteActiveDesktopPane({
+      activePaneID: instanceB.id,
+      defaultControl,
+      controls,
+      text: "for-b",
+      onUnavailable: () => { unavailable++; },
+    }),
+    true,
+  );
+  assert.equal(unavailable, 2);
+  assert.deepEqual(pasted, [["default", "for-default"], ["b", "for-b"]]);
+});
+
+test("mixed split uses close icon for exit-split on both panes and lets the default split header collapse without remounting", () => {
+  const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
+  const source = read("./account-desktops.jsx");
+  const css = read("./claude-desktop.css");
+  // Exit-split buttons use the close icon (X), never Columns2.
+  assert.doesNotMatch(source, /label=\{tr\("退出分屏"\)\}\s*icon=\{Columns2\}/);
+  assert.match(source, /label=\{tr\("退出分屏"\)\}\s*icon=\{X\}/);
+  // Independent DesktopPane also exposes exit-split when split is active.
+  assert.match(source, /onExitSplit=\{panes\.length > 1 \? \(\) => model\.hidePane\(a\.id\) : undefined\}/);
+  // Default split header collapses into the same rail while keeping renderDefault unconditional.
+  assert.match(
+    source,
+    /\{showDefaultHeader && !defaultCollapsed && \([\s\S]*?<\/header>\s*\)\}[\s\S]*?\{renderDefault\?\.\(activePaneID === a\.id\)\}\s*\{showDefaultHeader && defaultCollapsed && \(\s*<div className="desktop-toolbar-rail">/,
+  );
+  assert.match(css, /\.split-default-pane\.desktop-toolbar-collapsed > \.claude-desktop-view/);
+});
+
+test("Code authorization returns only after account confirmation or terminal replacement", () => {
+  const view = { desktopOpen: true, activeDesktopID: "a" };
+  const pending = { session: "login", id: "a", origin: "accounts" };
+  const session = { id: "login", kind: "claude-login", closed: true, background_login: true };
+  assert.equal(loginDestination(pending, [session], view), null);
+  assert.equal(loginDestination(pending, [], view), "claude-accounts");
+  assert.equal(loginDestination(pending, [], { ...view, activeDesktopID: "b" }), "");
+  assert.equal(loginDestination(pending, [], { ...view, managementPage: "ssh" }), "");
+  const terminal = { ...pending, origin: "terminal" };
+  assert.equal(loginDestination(terminal, [{ ...session, background_login: false, login_pending: true }], view), null);
+  assert.equal(loginDestination(terminal, [{ id: "login", kind: "claude" }], view), "terminal:login");
+  assert.equal(loginDestination(terminal, [], view), "");
+});
+
+test("an account browser alone does not mark its reserved Desktop as running", () => {
+  const browser = { id: "one", browser_profile: true, browser_only: true, running: true };
+  const desktop = { id: "two", browser_profile: true, running: true };
+  const items = desktopInstances({ instances: [browser, desktop] });
+  assert.deepEqual(items.map(item => [item.id, item.running]), [["one", false], ["two", true]]);
+  assert.equal(browser.running, true);
 });

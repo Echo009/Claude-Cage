@@ -12,6 +12,56 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+func TestImportSeparatesUnusableAddressesFromValidNodes(t *testing.T) {
+	// #1553: a syntactically valid YAML entry may still contain an opaque
+	// client-specific value instead of a dialable host.
+	data := `proxies:
+ - {name: valid, type: socks5, server: "Edge-1.Example.org.", port: "443"}
+ - {name: encoded, type: vmess, server: "dGVzdC1ob3N0Cg==", port: 443}
+ - {name: url, type: http, server: "https://user:private@host.test/", port: 443}
+ - {name: space, type: http, server: "not a host", port: 80}
+ - {name: ip, type: socks5, server: 999.999.1.1, port: 1080}
+ - {name: zero, type: socks5, server: example.com, port: 0}
+ - {name: overflow, type: http, server: example.com, port: 65536}
+ - {name: text, type: http, server: example.com, port: abc}
+ - {name: hop, type: hysteria2, server: example.com, mport: "443/500-510", password: example}
+ - {name: v6, type: socks5, server: "2001:db8::1", PORT: 65535}
+ - {name: range, type: mieru, server: example.com, port-range: "1000-1010"}
+ - {name: dependent, type: socks5, server: other.test, port: 1, dialer-proxy: zero}
+`
+	nodes, issues, err := parseNodes([]byte(data), "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, node := range nodes {
+		kept = append(kept, node.Name)
+	}
+	if strings.Join(kept, ",") != "valid,hop,v6,range" || len(issues) != 8 {
+		t.Fatalf("kept %v, skipped %v", kept, issues)
+	}
+	for i, issue := range issues {
+		if issue.Reason == "" || strings.Contains(issue.Reason, "private") || strings.Contains(issue.Reason, "dGVzdC") {
+			t.Fatalf("unsafe or missing reason: %v", issue)
+		}
+		if i < 7 && issue.Index != i+2 {
+			t.Fatalf("lost source position: %v", issue)
+		}
+	}
+}
+
+func TestImportChecksNormalizedHostsAndEveryPeer(t *testing.T) {
+	nodes, skipped, err := parseNodes([]byte(`proxies:
+ - {name: intl, type: socks5, server: "例子.测试", port: 1080}
+ - {name: local, type: socks5, server: "ｌｏｃａｌｈｏｓｔ", port: 8080}
+ - {name: wg, type: wireguard, private-key: "`+wireGuardKey(1)+`", peers: [{server: one.example, port: 51820}, {server: two.example, port: 70000}]}
+`), "sample")
+	if err != nil || len(nodes) != 1 || nodes[0].Config["server"] != "xn--fsqu00a.xn--0zwm56d" ||
+		len(skipped) != 2 || skipped[0].Reason != ErrLocalProxyNode.Error() || skipped[1].Reason != errNodePort.Error() {
+		t.Fatalf("imported %d nodes, skipped %v: %v", len(nodes), skipped, err)
+	}
+}
+
 func TestHysteria2SubscriptionAliasesPreserveTransportAndPin(t *testing.T) {
 	profile := t.TempDir()
 	s, _ := Load(profile)
@@ -343,6 +393,77 @@ func TestImportExplainsMASQUENodes(t *testing.T) {
 	}
 }
 
+// #1599: some clients write the VLESS/VMess user id as uid. Mihomo ignores
+// that field, so copy it only when uuid is absent.
+func TestImportVLESSVMessUIDAsUUID(t *testing.T) {
+	data := []byte(`proxies:
+  - {name: vless-uid, type: vless, server: a.example, port: 443, uid: fixture-user-id}
+  - {name: vmess-uid, type: vmess, server: b.example, port: 443, UID: fixture-vmess-id, alterId: 0, cipher: auto}
+  - {name: vless-keep, type: vless, server: c.example, port: 443, uuid: fixture-existing-id, uid: fixture-other-id}
+  - {name: vmess-keep, type: vmess, server: d.example, port: 443, UUID: fixture-existing-vmess, uid: fixture-other-id, alterId: 0, cipher: auto}
+  - {name: vless-empty-uuid, type: vless, server: e.example, port: 443, uuid: "", uid: fixture-other-id}
+  - {name: vless-blank-uid, type: vless, server: f.example, port: 443, uid: "   "}
+  - {name: vless-empty-uid, type: vless, server: g.example, port: 443, uid: ""}
+  - {name: vless-number, type: vless, server: h.example, port: 443, uid: 1}
+  - {name: vless-trim, type: vless, server: i.example, port: 443, uid: "  fixture-trimmed-id  "}
+  - {name: trojan-uid, type: trojan, server: j.example, port: 443, password: fixture-password, uid: fixture-user-id}
+  - {name: vless-dup, type: vless, server: k.example, port: 443, uid: fixture-user-id, UID: fixture-other-id}
+`)
+	nodes, skipped, err := parseNodes(data, "uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]Node{}
+	for _, n := range nodes {
+		byName[n.Name] = n
+	}
+	if len(nodes) != 10 || len(skipped) != 1 {
+		t.Fatalf("imported %d, skipped %d", len(nodes), len(skipped))
+	}
+	check := func(name, key string, want any) {
+		t.Helper()
+		n, ok := byName[name]
+		if !ok {
+			t.Fatalf("missing node %s", name)
+		}
+		if n.Config[key] != want {
+			t.Fatalf("%s field %s differs", name, key)
+		}
+	}
+	check("vless-uid", "uuid", "fixture-user-id")
+	check("vless-uid", "uid", nil)
+	check("vmess-uid", "uuid", "fixture-vmess-id")
+	check("vmess-uid", "UID", nil)
+	check("vless-keep", "uuid", "fixture-existing-id")
+	check("vless-keep", "uid", "fixture-other-id")
+	check("vmess-keep", "UUID", "fixture-existing-vmess")
+	check("vmess-keep", "uuid", nil)
+	check("vmess-keep", "uid", "fixture-other-id")
+	check("vless-empty-uuid", "uuid", "")
+	check("vless-empty-uuid", "uid", "fixture-other-id")
+	check("vless-blank-uid", "uuid", nil)
+	check("vless-blank-uid", "uid", "   ")
+	check("vless-empty-uid", "uuid", nil)
+	check("vless-number", "uuid", nil)
+	check("vless-trim", "uuid", "fixture-trimmed-id")
+	check("vless-trim", "uid", nil)
+	check("trojan-uid", "uuid", nil)
+	check("trojan-uid", "uid", "fixture-user-id")
+	if _, ok := byName["vless-dup"]; ok || skipped[0].Name != "vless-dup" || skipped[0].Reason != "节点字段 uid 存在重复写法，请仅保留一种" {
+		t.Fatalf("duplicate uid was not rejected")
+	}
+	report, _ := json.Marshal(skipped)
+	for _, secret := range []string{"fixture-user-id", "fixture-other-id", "fixture-password"} {
+		if strings.Contains(string(report), secret) {
+			t.Fatal("import diagnosis leaked a field value")
+		}
+	}
+	jsonNodes, err := Parse([]byte(`{"proxies":[{"name":"vless-json","type":"vless","server":"a.example","port":443,"uid":"fixture-user-id"}]}`), "json")
+	if err != nil || len(jsonNodes) != 1 || jsonNodes[0].Config["uuid"] != "fixture-user-id" || jsonNodes[0].Config["uid"] != nil {
+		t.Fatal("json uid was not normalized")
+	}
+}
+
 func TestRealityNodesDefaultToChromeFingerprint(t *testing.T) {
 	nodes, err := Parse([]byte(`proxies:
   - {name: bare, type: vless, server: r.example, port: 443, uuid: 0b1e2a3c-0000-4000-8000-000000000003, tls: true, reality-opts: {public-key: PUBKEY}}
@@ -555,5 +676,60 @@ proxy-groups:
 	s.Selected, s.Chain = entry.ID, []string{exit.ID, entry.ID}
 	if _, err := s.Runtime(profile); !errors.Is(err, ErrRelayRequired) {
 		t.Fatalf("pending node accepted as entry: %v", err)
+	}
+}
+
+func TestClashJSONSurrogatePairsPreserveImportSemantics(t *testing.T) {
+	const raw = `{"proxies":[{"name":"🧪 relay","type":"http","server":"proxy.example","port":8080,"secret":"\\ud83e\\uddea","number":18446744073709551615}],
+	"proxy-providers":{"test":{"type":"inline","payload":[{"name":"🇸🇬","type":"http","server":"exit.example","port":443,"dialer-proxy":"🧪 relay"}]}},
+	"dns":{"proxy-server-nameserver":["https://9.9.9.9/dns-query"]}}`
+	escaped := strings.NewReplacer("🧪", `\ud83e\uddea`, "🇸🇬", `\uD83C\uDDF8\ud83c\uDDEC`).Replace(raw)
+	var original, decoded Store
+	for data, store := range map[string]*Store{raw: &original, escaped: &decoded} {
+		if err := store.Import("test", "", []byte(data), "test", 0, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := original.Sources[0], decoded.Sources[0]
+	if len(b.Nodes) != 2 || !reflect.DeepEqual(a.Nodes, b.Nodes) || !reflect.DeepEqual(a.NodeDNS, b.NodeDNS) || len(b.NodeDNS) != 1 {
+		t.Fatalf("unexpected decoded nodes or DNS: %+v", b)
+	}
+	for _, bad := range []string{
+		strings.Replace(escaped, `\ud83e\uddea`, `\ud83e`, 1),
+		strings.Replace(escaped, `"secret":`, `"🧪":0,"\ud83e\uddea":1,"secret":`, 1),
+	} {
+		if _, err := Parse([]byte(bad), "test"); err == nil {
+			t.Fatal("accepted lone surrogate or duplicate key")
+		}
+	}
+}
+
+func TestInlineProviderNameOnlyOverrides(t *testing.T) {
+	data := `proxies:
+  - {name: final, type: http, server: exit.example, port: 443, dialer-proxy: "CNIX || 🇸🇬 1"}
+proxy-providers:
+  renamed:
+    type: inline
+    override: {additional-prefix: "CNIX || ", additional-suffix: " 1"}
+    payload:
+      - {name: "🇸🇬", type: anytls, server: sg.example, port: 20000, password: secret}
+      - {name: "官网：https://token.example", type: http, server: 8.8.8.8, port: 8}
+      - {name: loop, type: http, server: 127.0.0.1, port: 80}
+  filtered:
+    type: inline
+    override: {additional-prefix: "X"}
+    filter: foo
+    payload: [{name: filtered, type: http, server: test.example, port: 80}]
+  invalid:
+    type: inline
+    override: {additional-prefix: false}
+    payload: [{name: invalid, type: http, server: test.example, port: 80}]
+`
+	nodes, skipped, err := parseNodes([]byte(data), "provider")
+	if err != nil || len(nodes) != 2 || nodes[1].Name != "CNIX || 🇸🇬 1" || nodes[0].Config["dialer-proxy"] != nodes[1].ID || nodes[1].Config["password"] != "secret" {
+		t.Fatalf("bad nodes %v, %v", nodes, err)
+	}
+	if len(skipped) != 4 || skipped[0].Name != "官网" || !strings.Contains(skipped[2].Reason, "override") || !strings.Contains(skipped[3].Reason, "override") {
+		t.Fatalf("unexpected skips %v", skipped)
 	}
 }

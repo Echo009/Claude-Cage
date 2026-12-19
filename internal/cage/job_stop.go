@@ -50,6 +50,42 @@ func InstanceJobID(state, name string) string {
 	return record.JobID
 }
 
+// ErrInstanceRecordInvalid reports a running record that names no verifiable
+// owner process, so whether the instance still runs cannot be determined.
+var ErrInstanceRecordInvalid = errors.New("invalid Cage instance running record")
+
+// InstanceOwnerRunning includes a launching hostagent and drivers that
+// outlive their Cage owner. A job ID identifies a job, not a live process.
+func InstanceOwnerRunning(state, name string) (running bool, jobID string, err error) {
+	if name == "" || filepath.Base(name) != name || name == "." || name == ".." {
+		return false, "", errors.New("invalid cage instance name")
+	}
+	return instanceRunning(filepath.Join(state, "lima", name), false)
+}
+
+func instanceRunning(dir string, allowTruncated bool) (running bool, jobID string, err error) {
+	data, err := os.ReadFile(filepath.Join(dir, "cage-running.json"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, "", err
+	}
+	// Storage recovery historically tolerates an interrupted legacy write,
+	// but must still check the separate hostagent and driver records.
+	if err == nil && !(allowTruncated && !json.Valid(data)) {
+		var record runningProfile
+		if len(data) > 4096 || json.Unmarshal(data, &record) != nil || record.PID <= 0 {
+			return false, "", ErrInstanceRecordInvalid
+		}
+		if jobIDPattern.MatchString(record.JobID) {
+			jobID = record.JobID
+		}
+		if record.alive() {
+			return true, jobID, nil
+		}
+	}
+	running, err = limaProcessesRunning(dir)
+	return running, jobID, err
+}
+
 // WatchJobStop is installed before starting the VM driver. onStop signals
 // this hostagent itself; it never guesses or signals another process's PID.
 func WatchJobStop(profile, id string, onStop func()) (func(), error) {

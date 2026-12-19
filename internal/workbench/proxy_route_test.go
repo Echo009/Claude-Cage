@@ -134,6 +134,9 @@ func TestProxyRouteAPIIsAtomicAndSurvivesRefresh(t *testing.T) {
 			if job.Error != "" {
 				t.Fatal(job.Error)
 			}
+			if !strings.Contains(job.Message, "启动 Cage 环境后完成联网检查") || !job.SettingsSaved {
+				t.Fatalf("an applied chain without a running VM must report the pending check: %+v", job)
+			}
 			break
 		}
 		if time.Now().After(deadline) {
@@ -445,4 +448,68 @@ func TestProxyRelayGroupRouteAPIValidationRefreshAndDelete(t *testing.T) {
 	if len(single.RouteHops) != 0 || len(single.Chain) != 0 || single.Selected != exitID {
 		t.Fatalf("select did not clear relay route: %+v", single)
 	}
+}
+
+// #1576: the old route is rolled back after a failed core start. Its
+// configuration is valid but proxy.status must still explain the stop.
+func TestProxyStoppedReportsLastCoreStartFailure(t *testing.T) {
+	s := testServer(t)
+	oldValidate, oldStart, oldStop := validateProxyCore, startProxyCore, stopProxyCore
+	t.Cleanup(func() { validateProxyCore, startProxyCore, stopProxyCore = oldValidate, oldStart, oldStop })
+	validateProxyCore = func(context.Context, string, managedproxy.Store) error { return nil }
+	stopProxyCore = func(string) error { return nil }
+	const reason = "Cage 代理端口已被占用，请更换独立端口"
+	startProxyCore = func(context.Context, string, managedproxy.Store) error { return errors.New(reason) }
+	submit := func(action, body string) Job {
+		t.Helper()
+		w := request(s, "POST", "/api/proxy/"+action, s.origin, body, true)
+		if w.Code != http.StatusOK {
+			t.Fatalf("submit: %d %s", w.Code, w.Body.String())
+		}
+		return awaitJobIdle(t, &s.jobs)
+	}
+	check := func(want string) {
+		t.Helper()
+		var view struct {
+			State      string
+			RouteError string `json:"route_error"`
+		}
+		w := request(s, "GET", "/api/proxy", s.origin, "", true)
+		if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil || view.State != "stopped" || view.RouteError != want {
+			t.Fatalf("state=%q route_error=%q, want stopped and %q: %v", view.State, view.RouteError, want, err)
+		}
+	}
+	check("")
+	if job := submit("restart", "{}"); job.Error != reason || job.ProxyCheckPending || job.SettingsSaved {
+		t.Fatalf("failed restart: %+v", job)
+	}
+	check(reason)
+	// A different revision cannot inherit a failed startup of the old route.
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := managedproxy.Load(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Revision = managedproxy.Token()
+	cfg.ProxyRevision = store.Revision
+	if err := store.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivate(s.configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	check("")
+	// An unrelated mutation error is not an explanation for the stopped core.
+	if job := submit("delete", `{"id":"missing"}`); job.Error == "" {
+		t.Fatal("missing source deleted")
+	}
+	check("")
+	startProxyCore = func(context.Context, string, managedproxy.Store) error { return nil }
+	if job := submit("restart", "{}"); job.Error != "" || !job.ProxyCheckPending || !job.SettingsSaved {
+		t.Fatalf("retry: %+v", job)
+	}
+	check("")
 }

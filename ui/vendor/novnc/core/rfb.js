@@ -147,6 +147,7 @@ export default class RFB extends EventTargetMixin {
 
         this._supportsContinuousUpdates = false;
         this._enabledContinuousUpdates = false;
+        this._cagePacedUpdates = !!options.cagePacedUpdates;
 
         this._supportsSetDesktopSize = false;
         this._screenID = 0;
@@ -196,6 +197,8 @@ export default class RFB extends EventTargetMixin {
         this._viewportHasMoved = false;
         this._accumulatedWheelDeltaX = 0;
         this._accumulatedWheelDeltaY = 0;
+        this._cageWheelDivisor = options.cageWheelDivisor;
+        this._fineX = this._fineY = 0;
         // Offered to Cage's own display server, which confirms it in a fence.
         this._cageBrowserDisplay = !!options.cageBrowserDisplay;
         this._cagePixelWheel = false;
@@ -273,7 +276,11 @@ export default class RFB extends EventTargetMixin {
         // before this point, since this can throw an exception
         try {
             const DisplayClass = options.cageBrowserDisplay ? CageBrowserDisplay : CageDisplay;
-            this._display = new DisplayClass(this._canvas);
+            this._display = new DisplayClass(this._canvas, () => {
+                if (this._rfbConnectionState === 'connected') {
+                    this.dispatchEvent(new CustomEvent("firstframe"));
+                }
+            }, () => this._fail("Could not decode framebuffer image"));
         } catch (exc) {
             Log.Error("Display exception: " + exc);
             throw exc;
@@ -331,6 +338,11 @@ export default class RFB extends EventTargetMixin {
             if (viewOnly) {
                 // ungrab() sends the releases for keys still down on the server.
                 this._keyboard.ungrab();
+                // Releases queued behind a pending transfer will be blocked
+                // in view-only mode. Release any held wire modifiers now.
+                for (const [code, sym] of this._cageModifiers || []) {
+                    this._cageSendKey(sym, code, false);
+                }
             } else {
                 this._keyboard.grab();
             }
@@ -657,6 +669,8 @@ export default class RFB extends EventTargetMixin {
         clearTimeout(this._resizeTimeout);
         clearTimeout(this._mouseMoveTimer);
         this._cageWheel.stop();
+        // Cage: the screen is detached and this object never reconnects.
+        this._display.dispose();
         Log.Debug("<< RFB.disconnect");
     }
 
@@ -1284,8 +1298,49 @@ export default class RFB extends EventTargetMixin {
             dY *= this._canvas.clientHeight || 100;
         }
 
+        const divisor = this._cageWheelDivisor?.();
+        if (Number.isInteger(divisor) && divisor > 1 && divisor <= 100 &&
+            !bmask && !ev.ctrlKey && !ev.metaKey && !ev.altKey &&
+            !ev.shiftKey && !this._cageModifiers?.size) {
+            // X11 has button steps only. Firefox normally scrolls three lines
+            // per notch; macOS has already converted notches to distances.
+            const notched = ev.deltaMode === 0 && !isMac() && cageWheelNotched(ev);
+            this._cageFineWheel(pos.x, pos.y, dX, dY, divisor, notched);
+            return;
+        }
+        this._fineX = this._fineY = 0;
         const notched = ev.deltaMode === 2 || (ev.deltaMode === 0 && cageWheelNotched(ev));
         this._cageStepWheel(pos.x, pos.y, bmask, dX, dY, notched);
+    }
+
+    _cageFineWheel(x, y, dx, dy, divisor, notched) {
+        const step = (notched ? 100 : 3 * WHEEL_LINE_HEIGHT) / divisor;
+        // Round to the nearest step and carry the signed fraction. Keep
+        // fractional motion out of other windows and modifier gestures.
+        // Leave a half-step remainder alone on an axis that didn't move.
+        const moveX = cageStepWheelCount(this._fineX + dx / step, 1, 8 * divisor, dx !== 0);
+        const moveY = cageStepWheelCount(this._fineY + dy / step, 1, 8 * divisor, dy !== 0);
+        this._fineX = moveX.remainder;
+        this._fineY = moveY.remainder;
+        if (!moveX.steps && !moveY.steps) return;
+        this._flushMouseMoveTimer(x, y);
+        const send = () => {
+            if (this._rfbConnectionState !== 'connected' || this._viewOnly) return;
+            const ax = this._display.absX(x), ay = this._display.absY(y);
+            // Send all presses and releases in one WebSocket write, in order
+            // behind any pending composition or paste.
+            const emit = (steps, mask) => {
+                for (let i = 0; i < steps; i++) {
+                    RFB.messages.pointerEvent(this._sock, ax, ay, mask, false);
+                    RFB.messages.pointerEvent(this._sock, ax, ay, 0, false);
+                }
+            };
+            emit(moveX.steps, moveX.direction < 0 ? 32 : 64);
+            emit(moveY.steps, moveY.direction < 0 ? 8 : 16);
+            this._sock.flush();
+        };
+        if (this._cageInputChain) this._cageQueueInput(send);
+        else send();
     }
 
     // Cage: framebuffer pixels per pixel of the canvas as it is shown.
@@ -2357,7 +2412,7 @@ export default class RFB extends EventTargetMixin {
         encs.push(encodings.pseudoEncodingExtendedDesktopSize);
         encs.push(encodings.pseudoEncodingXvp);
         encs.push(encodings.pseudoEncodingFence);
-        encs.push(encodings.pseudoEncodingContinuousUpdates);
+        if (!this._cagePacedUpdates) encs.push(encodings.pseudoEncodingContinuousUpdates);
         encs.push(encodings.pseudoEncodingDesktopName);
         encs.push(encodings.pseudoEncodingExtendedClipboard);
         encs.push(encodings.pseudoEncodingExtendedMouseButtons);
@@ -2676,8 +2731,16 @@ export default class RFB extends EventTargetMixin {
             case 0:  // FramebufferUpdate
                 ret = this._framebufferUpdate();
                 if (ret && !this._enabledContinuousUpdates) {
-                    RFB.messages.fbUpdateRequest(this._sock, true, 0, 0,
-                                                 this._fbWidth, this._fbHeight);
+                    // Let the server merge changes while we decode the current
+                    // frame. Incremental updates already received must all be
+                    // drawn in order, so their queue is too late to shed work.
+                    if (this._cagePacedUpdates && this._display.pending()) {
+                        this._display.flush().then(() => {
+                            if (this._rfbConnectionState === 'connected') this._requestNextFrame();
+                        });
+                    } else {
+                        this._requestNextFrame();
+                    }
                 }
                 return ret;
 
@@ -2721,6 +2784,22 @@ export default class RFB extends EventTargetMixin {
         }
     }
 
+    // Let an outstanding update finish. Only resume if its next request
+    // was actually held back, including when a decode finishes offscreen.
+    set cagePaused(paused) {
+        if (!this._cagePacedUpdates) return;
+        this._cagePaused = paused;
+        if (!paused && this._cageFrameDeferred && this._rfbConnectionState === 'connected') {
+            this._requestNextFrame();
+        }
+    }
+
+    _requestNextFrame() {
+        this._cageFrameDeferred = this._cagePaused;
+        if (this._cageFrameDeferred) return;
+        RFB.messages.fbUpdateRequest(this._sock, true, 0, 0, this._fbWidth, this._fbHeight);
+    }
+
     _framebufferUpdate() {
         if (this._FBU.rects === 0) {
             if (this._sock.rQwait("FBU header", 3, 1)) { return false; }
@@ -2734,6 +2813,11 @@ export default class RFB extends EventTargetMixin {
                 this._display.flush()
                     .then(() => {
                         this._flushing = false;
+                        // Cage: a disconnect ends the flush; leave the old
+                        // connection's queued messages unread.
+                        if (this._rfbConnectionState !== 'connected') {
+                            return;
+                        }
                         // Resume processing
                         if (!this._sock.rQwait("message", 1)) {
                             this._handleMessage();
@@ -3223,7 +3307,7 @@ RFB.messages = {
         sock.flush();
     },
 
-    pointerEvent(sock, x, y, mask) {
+    pointerEvent(sock, x, y, mask, flush = true) {
         sock.sQpush8(5); // msg-type
 
         // Marker bit must be set to 0, otherwise the server might
@@ -3235,7 +3319,7 @@ RFB.messages = {
         sock.sQpush16(x);
         sock.sQpush16(y);
 
-        sock.flush();
+        if (flush) sock.flush();
     },
 
     extendedPointerEvent(sock, x, y, mask) {

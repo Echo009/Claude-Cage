@@ -36,6 +36,23 @@ func sharedGuest(t *testing.T, s *Server) (home string, starts *atomic.Int32) {
 	return home, starts
 }
 
+func TestDesktopFilePollLargeDownloadListKeepsPendingChooser(t *testing.T) {
+	s := testServer(t)
+	_, starts := sharedGuest(t, s)
+	// A combined list can exceed the default 64 KiB control response.
+	const item = `{"name":"a rather long download name","state":"saved"}`
+	script := `printf '%s' '{"sources":{"default":{"downloads":['
+for ((i=0; i<1500; i++)); do printf '%s,' '` + item + `'; done
+printf '%s' '` + item + `],"uploads":[{"id":"chooser"}]}}}'`
+	files, err := s.readDesktopFilePoll(t.Context(), script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files["downloads"].([]any)) != 1501 || len(files["uploads"].([]any)) != 1 || starts.Load() != 1 {
+		t.Fatal("large file poll lost downloads or pending chooser")
+	}
+}
+
 func TestGuestSharedInputPassesInputAndReportsFailure(t *testing.T) {
 	s := testServer(t)
 	_, starts := sharedGuest(t, s)

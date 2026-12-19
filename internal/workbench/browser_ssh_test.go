@@ -214,3 +214,78 @@ func TestBrowserDisplaysUseTheirOwnProfileSSH(t *testing.T) {
 		t.Fatal("one of the workbenches contacted the shared host port")
 	}
 }
+
+func TestExpiredBrowserRequestsDoNotStartQueuedSSH(t *testing.T) {
+	s := testServer(t)
+	guest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer guest.Close()
+	connections := testGuestSSH(t, s, map[uint32]string{18500: guest.Listener.Addr().String()})
+	client := s.browserClient()
+	defer client.close()
+
+	// Stall the first handshake while browser requests time out behind it.
+	release, err := s.link().preauth.begin(t.Context(), client.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	transport := client.http.Transport.(*http.Transport)
+	dial := transport.DialContext
+	const queued = 4
+	started := make(chan struct{}, queued+1)
+	finished := make(chan bool, queued+1)
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		started <- struct{}{}
+		conn, err := dial(ctx, network, addr)
+		finished <- conn != nil
+		return conn, err
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 20*time.Second)
+	defer stop()
+	for range queued {
+		request, cancel := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() {
+			_, err := client.request(request, "token", "GET", "/tabs", nil)
+			done <- err
+		}()
+		select {
+		case <-started:
+		case <-ctx.Done():
+			cancel()
+			t.Fatal("browser dial did not queue")
+		}
+		cancel()
+		if err := <-done; err == nil {
+			t.Fatal("cancelled request succeeded")
+		}
+	}
+	release()
+	var stale int
+	for range queued {
+		select {
+		case opened := <-finished:
+			if opened {
+				stale++
+			}
+		case <-ctx.Done():
+			t.Fatal("queued dials did not finish")
+		}
+	}
+	if stale != 0 {
+		t.Fatalf("%d expired requests started SSH ahead of the next health check", stale)
+	}
+	response, err := client.open(ctx, "token", "GET", "/health", "", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK || connections.Load() != 1 {
+		t.Fatalf("health status=%d, SSH connections=%d", response.StatusCode, connections.Load())
+	}
+}

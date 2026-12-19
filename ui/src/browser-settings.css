@@ -90,3 +90,17 @@
  .browser-settings-top h1 { font-size: 1.35rem; }
  .browser-settings-content { padding-top: 18px; }
 }
+
+.firefox-mark { color: #e86324; flex: none; }
+.browser-settings-top h1, .firefox-addons-shortcut {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.firefox-addons-shortcut { font-size: 13px; }
+.firefox-addons-shortcut kbd {
+  font: inherit;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  padding: 2px 6px;
+}

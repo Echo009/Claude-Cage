@@ -25,7 +25,7 @@ Cage 的核心路线是把有风险的运行外壳（Claude Code、Claude Deskto
 | 类型 | 运行位置 | 适用场景 | 授权方式 |
 | --- | --- | --- | --- |
 | **主机插件（`host`）** | 你的电脑（macOS / Windows / Linux） | 需要本机能力：屏幕与键鼠控制、Office 文档读写、Blender 等桌面应用联动、在共享项目目录中运行本机命令 | 运行于你的用户权限，不受隔离保护；默认逐次弹窗确认，可按需开启「始终允许」 |
-| **环境内插件（`guest`）** | Cage 内的 Debian 13 环境 | 只在环境内工作：查看系统状态、操作环境内文件、控制环境内 Chromium 浏览器或内部服务 | 未声明越出环境权限时无需弹窗确认 |
+| **环境内插件（`guest`）** | Cage 内的 Debian 13 环境 | 只在环境内工作：查看系统状态、操作环境内文件、访问环境内的浏览器或内部服务 | 未声明越出环境权限时无需弹窗确认 |
 
 > **说明**：本页介绍的是 Cage 侧栏的「插件」与开放插件市场（`cage-plugins`）。如果你在查找多账号之间如何共用 Claude Code 自己的技能、钩子与插件，请见[多账号与额度](accounts.md#共享技能插件钩子和记忆)。
 
@@ -104,7 +104,7 @@ Cage 的核心路线是把有风险的运行外壳（Claude Code、Claude Deskto
 - **`local-preview`**（主机插件）：打开本机回环地址的开发预览页并读回标签页标题与地址。
 - **`excel-workbooks` / `word-documents` / `powerpoint-slides`**（环境内插件）：无需安装 Office 即可读写表格、文档与演示文稿。
 - **`documents-to-markdown`**（环境内插件）：将 PDF、Office、EPUB 与 HTML 文档解析为整洁 Markdown。
-- **`browser`**（环境内插件）：控制环境内的 Chromium 浏览网页（基于 `microsoft/playwright-mcp`）。
+- **`browser`**（环境内插件）：基于 `microsoft/playwright-mcp`。使用前请检查插件对 Firefox 的支持，插件管理的浏览器会话与工作台分开。
 - **`codex-app` / `antigravity-app`**（环境内插件）：在环境中运行 Codex 或 Antigravity 的官方桌面应用，默认跟随官方最新版本。
 - **`system-status`**（环境内插件）：同时提供 MCP 工具与自定义侧栏页面，展示环境处理器、内存与磁盘状态。
 - **`clock`**（主机插件）：最小示例插件，适合作为开发模板。

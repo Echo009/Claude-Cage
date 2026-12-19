@@ -115,4 +115,4 @@ iOS 用户在自己的 Mac 上构建并为设备签名，步骤见下文。
 
 中继转发连接，不运行你的项目。它可以看到连接地址、时间和流量大小；电脑与手机在转发通道内核对身份并加密通信。自建中继需使用与手机协议匹配的部署程序，部署材料与命令行连接助手见[中继说明](https://github.com/Lee-xeo/Claude-Cage/blob/main/deploy/relay/README.md)。
 
-若手机提示默认 Claude Desktop 已删除或合并，在电脑的 Desktop 操作菜单打开“新建 Desktop”，选择“恢复默认 Desktop”并确认。旧默认应用资料会保存在客机的 `~/.local/share/cage/desktop-archives/default-*`。打开恢复的默认实例并登录，即可从手机重试。同一账号已有的编号 Desktop 会保留，两个窗口沿用这个账号的配置和出口。
+若手机提示默认 Claude Desktop 已删除或合并，在电脑上打开“Claude 账号管理”，点账号列表下方的“恢复默认 Desktop”并确认。旧默认应用资料会保存在客机的 `~/.local/share/cage/desktop-archives/default-*`。打开恢复的默认实例并登录，即可从手机重试。同一账号已有的编号 Desktop 会保留，两个窗口沿用这个账号的配置和出口。

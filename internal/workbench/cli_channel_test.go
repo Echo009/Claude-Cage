@@ -21,10 +21,12 @@ import (
 	"unicode/utf16"
 
 	"al.essio.dev/pkg/shellescape"
+	"github.com/google/uuid"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 	"github.com/Lee-xeo/Claude-Cage/internal/relay"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotelink"
-	"github.com/google/uuid"
 )
 
 func TestCLIChannelProtocol(t *testing.T) {
@@ -35,6 +37,80 @@ func TestCLIChannelProtocol(t *testing.T) {
 	cmd := exec.Command(python, "-I", "cli_channel_test.py")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("channel protocol: %v\n%s", err, output)
+	}
+}
+
+func TestPurgeRestoresOnlyAnUntouchedArchive(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		retry, previousAccount bool
+	}{
+		{name: "first preflight rejection"},
+		{name: "retry after uncertain outcome", retry: true},
+		{name: "previous account already removed", previousAccount: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, id, project := metadataFixture(t)
+			home := startTestAgentRegistry(t, s)
+			record, err := s.mobileCLI.record(s.profile, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record.Archived, record.Resume, record.Deleting = true, true, tc.retry
+			record.GuestConfig = filepath.Join(home, "empty")
+			transcript := func(config, cliID string) string {
+				t.Helper()
+				history := filepath.Join(config, "projects", "saved", cliID+".jsonl")
+				if err := os.MkdirAll(filepath.Dir(history), 0700); err != nil {
+					t.Fatal(err)
+				}
+				data, _ := json.Marshal(map[string]string{"cwd": guestPath(project)})
+				if err := os.WriteFile(history, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				return history
+			}
+			var history string
+			if tc.previousAccount {
+				first := claudeExecution{CLIID: uuid.NewString(), Config: filepath.Join(home, "previous")}
+				record.Executions = []claudeExecution{first}
+				history = transcript(first.Config, first.CLIID)
+			}
+			if err := writePrivate(mobileRecordPath(s.profile, id), record); err != nil {
+				t.Fatal(err)
+			}
+			path := "/api/cli/sessions/" + id
+			if w := request(s, "POST", path+"/purge", s.origin, `{"confirm":true}`, true); w.Code != 400 || !strings.Contains(w.Body.String(), "未找到原始会话") {
+				t.Fatalf("expected the missing history error, got %d %s", w.Code, w.Body.String())
+			}
+			if history != "" {
+				if _, err := os.Stat(history); !os.IsNotExist(err) {
+					t.Fatal("first execution's history still exists", err)
+				}
+			}
+			s.mobileCLI = mobileCLIStore{}
+			archived, err := s.mobileCLI.summaries(s.profile, map[string]bool{project: true}, true)
+			wantDeleting := tc.retry || tc.previousAccount
+			if err != nil || len(archived) != 1 || archived[0].Deleting != wantDeleting {
+				t.Fatal("unexpected archive state after restart", archived, err)
+			}
+			wantRestore := 200
+			if wantDeleting {
+				wantRestore = 400
+			}
+			if w := request(s, "POST", path+"/restore", s.origin, `{}`, true); w.Code != wantRestore {
+				t.Fatal("unexpected restore response", w.Code, w.Body.String())
+			}
+			if tc.previousAccount {
+				history = transcript(record.GuestConfig, record.CLIID)
+				if w := request(s, "POST", path+"/purge", s.origin, `{"confirm":true}`, true); w.Code != 200 {
+					t.Fatal("retry failed", w.Code, w.Body.String())
+				}
+				if _, err := os.Stat(history); !os.IsNotExist(err) {
+					t.Fatal("last execution's history still exists", err)
+				}
+			}
+		})
 	}
 }
 
@@ -264,7 +340,7 @@ func TestInstallInProgressReachesHistoryListAndOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if err := lockController(lock); err != nil {
+	if err := desktopclient.LockController(lock); err != nil {
 		t.Fatal(err)
 	}
 	list := request(s, "GET", "/api/cli/sessions", s.origin, "", true)
@@ -289,6 +365,78 @@ func TestInstallInProgressReachesHistoryListAndOpen(t *testing.T) {
 	w := request(s, "POST", "/api/cli/sessions/"+id+"/open", s.origin, "{}", true)
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "电脑未能读取会话状态") {
 		t.Fatalf("published CLI failure: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// #1490: an interrupted background self-update left the guest without its
+// executable (a dangling ~/.local/bin/claude) while no installer runs. Lists
+// and opens must name the recovery, and the saved history stay readable.
+func TestMissingCLIKeepsHistoryAndExplainsRecovery(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the guest helper reports a missing CLI on its Linux guest")
+	}
+	t.Run("dangling link", func(t *testing.T) { testMissingCLIHistory(t, false) })
+	t.Run("broken launcher", func(t *testing.T) { testMissingCLIHistory(t, true) })
+}
+
+func testMissingCLIHistory(t *testing.T, managed bool) {
+	s, id, project := metadataFixture(t)
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	config := filepath.Join(home, ".claude")
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if managed {
+		brokenManagedCLI(t, home)
+	} else if err := os.Symlink(filepath.Join(home, ".local", "share", "claude", "versions", "removed"), filepath.Join(bin, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	path := shellescape.Quote(bin) + ":/usr/bin:/bin"
+	if err := os.WriteFile(filepath.Join(home, ".bash_profile"), []byte("export PATH="+path+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mobileTestSSH(t, s, home, []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "CLAUDE_CONFIG_DIR=" + config})
+	record, err := s.mobileCLI.record(s.profile, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Resume, record.GuestConfig, record.GuestWorkspace, record.TerminalID = true, config, guestPath(project), ""
+	if err := writePrivate(mobileRecordPath(s.profile, id), record); err != nil {
+		t.Fatal(err)
+	}
+	history := filepath.Join(config, "projects", "fixture", record.CLIID+".jsonl")
+	// A sessions registry makes the history view query the (missing) CLI too.
+	for _, dir := range []string{filepath.Dir(history), filepath.Join(config, "sessions")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row, _ := json.Marshal(map[string]any{"cwd": guestPath(project), "uuid": uuid.NewString(), "type": "user", "message": map[string]string{"content": "saved before the update broke"}})
+	if err := os.WriteFile(history, append(row, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.ready = true
+	list := request(s, "GET", "/api/cli/sessions", s.origin, "", true)
+	var catalog struct {
+		Notice   string          `json:"notice"`
+		Sessions []mobileSession `json:"sessions"`
+	}
+	if err := json.Unmarshal(list.Body.Bytes(), &catalog); err != nil || list.Code != 200 || catalog.Notice != claudeMissingMessage || len(catalog.Sessions) != 1 || catalog.Sessions[0].ID != id {
+		t.Fatalf("history list: %d %s", list.Code, list.Body.String())
+	}
+	view := request(s, "GET", "/api/cli/sessions/"+id, s.origin, "", true)
+	if view.Code != 200 || !strings.Contains(view.Body.String(), "saved before the update broke") {
+		t.Fatalf("saved history unreadable: %d %s", view.Code, view.Body.String())
+	}
+	for body, status := range map[string]int{`{}`: http.StatusServiceUnavailable, `{"automatic":true}`: http.StatusConflict} {
+		w := request(s, "POST", "/api/cli/sessions/"+id+"/open", s.origin, body, true)
+		if w.Code != status || strings.TrimSpace(w.Body.String()) != claudeMissingMessage {
+			t.Fatalf("open %s: %d %s", body, w.Code, w.Body.String())
+		}
+	}
+	if _, err := os.Stat(history); err != nil {
+		t.Fatal("history removed", err)
 	}
 }
 
@@ -354,6 +502,9 @@ func TestClearedCLISessionReleasesTerminalFromOldHistory(t *testing.T) {
 	}
 	record.Connection, record.GuestWorkspace, record.Resume = connection, guestPath(project), true
 	record.CustomTitle, record.Pinned, record.MetadataSet = "旧会话命名", true, true
+	// Global scheduling defaults to ask. The cleared session must keep this
+	// terminal's own authorization rather than that default.
+	record.SwitchPolicy = "allow"
 	if err := writePrivate(mobileRecordPath(s.profile, oldID), record); err != nil {
 		t.Fatal(err)
 	}
@@ -431,6 +582,9 @@ else:
 		if old.CustomTitle != "旧会话命名" || !old.Pinned || !old.UpdatedAt.Equal(time.UnixMilli(1000*1000).UTC()) {
 			t.Fatalf("old history lost metadata or order: %+v", old)
 		}
+		if current.SwitchPolicy != "allow" || old.SwitchPolicy != "allow" {
+			t.Fatalf("cleared session did not keep the terminal switch policy: new=%q old=%q", current.SwitchPolicy, old.SwitchPolicy)
+		}
 		if len(s.terminals.sessions) != 1 || s.terminals.get(terminalID) != terminal || terminal.closed ||
 			terminal.sharedID != newID || terminal.connectionID != connection || terminal.workspace != project || terminal.kind != "claude" {
 			t.Fatalf("current PTY identity changed: %+v", terminal.summary())
@@ -463,6 +617,25 @@ else:
 	s.terminals.remove(opened.DesktopTerminalID)
 	if s.terminals.get(terminalID) != terminal || terminal.closed || !terminal.ownsConversation() {
 		t.Fatal("an old history action closed or detached the current PTY")
+	}
+	// /exit returns this PTY to the user's shell. Check both the CLI status
+	// and the workbench tab after discovery, before any conversation is opened.
+	newItem.Running = false
+	if err := writePrivate(observation, []terminalConversation{newItem}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.discoverTerminalConversations(t.Context(), []string{project}); err != nil {
+		t.Fatal(err)
+	}
+	w = request(s, "GET", "/api/status?view=runtime", "", "", true)
+	var status hostCLIStatus
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &status) != nil || status.Terminals == nil || *status.Terminals != (terminalCounts{Running: 1}) {
+		t.Errorf("CLI status after /exit should count only a shell: %+v", status.Terminals)
+	}
+	w = request(s, "GET", "/api/terminals", "", "", true)
+	var tabs []map[string]any
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &tabs) != nil || len(tabs) != 1 || tabs[0]["closed"] != false || tabs[0]["claude_running"] != false {
+		t.Fatalf("workbench after /exit should count only a shell: %s", w.Body)
 	}
 }
 

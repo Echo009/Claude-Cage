@@ -1,6 +1,9 @@
-"""Restore legacy Linux Desktop Code transcripts for a verified account."""
+"""Restore local Desktop Code history for verified identities."""
 import fcntl
+import hashlib
+from io import BytesIO
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -36,13 +39,7 @@ def session_ids(index, account, organization):
                 continue
             target = owned if (user.name, org.name) == (account, organization) else others
             for path in org.glob("local_*.json"):
-                if not regular(path):
-                    continue
-                try:
-                    row = json.loads(path.read_bytes())
-                except (UnicodeError, ValueError):
-                    continue
-                session_id = row.get("cliSessionId") if isinstance(row, dict) else None
+                session_id = read_object(path).get("cliSessionId")
                 if isinstance(session_id, str) and UUID.fullmatch(session_id):
                     target.add(session_id)
     return owned - others
@@ -51,13 +48,17 @@ def session_ids(index, account, organization):
 def copy_file(source, target):
     if not regular(source) or target.exists() or target.is_symlink():
         return False
-    # Install a complete private file without replacing a concurrently created one.
+    with source.open("rb") as stream:
+        return install_file(stream, target)
+
+
+def install_file(stream, target):
+    # Publish complete entries without replacing a concurrently created one.
     with tempfile.NamedTemporaryFile(dir=target.parent) as temporary:
-        with source.open("rb") as stream:
-            shutil.copyfileobj(stream, temporary)
+        shutil.copyfileobj(stream, temporary)
         temporary.flush()
         try:
-            target.hardlink_to(temporary.name)
+            os.link(temporary.name, target)
         except FileExistsError:
             return False
     return True
@@ -112,3 +113,108 @@ def recover(home, config, account, organization):
                 count += copy_file(transcript, destination)
         receipt.touch(mode=0o600)
         return count
+
+
+# Only the local index moves. Both identities use the original profile's
+# transcript store. Never carry a session's grants, hooks, tasks or MCP config.
+INDEX_FIELDS = ("sessionId", "cliSessionId", "title", "createdAt", "lastActivityAt",
+                "cwd", "originCwd", "worktreePath", "worktreeName", "branch",
+                "sourceBranch", "completedTurns", "titleSource")
+
+
+def read_object(path):
+    if regular(path):
+        try:
+            value = json.loads(path.read_bytes())
+            if isinstance(value, dict):
+                return value
+        except (UnicodeError, ValueError):
+            pass
+    return {}
+
+
+def subject(email, org):
+    return hashlib.sha256((email.strip().lower() + "\n" + org).encode()).hexdigest()
+
+
+def transfer(home, profile, config, runtime, old, old_org, new):
+    if not UUID.fullmatch(old_org) or not re.fullmatch("[0-9a-f]{64}", old) or old == new:
+        raise ValueError("Invalid source")
+    desktop = read_object(runtime)
+    org = desktop.get("organization", "")
+    code = read_object(config / ".claude.json").get("oauthAccount") or {}
+    user = code.get("accountUuid", "")
+    if (not desktop.get("logged_in") or not UUID.fullmatch(org) or not UUID.fullmatch(user)
+            or subject(desktop["email"], org) != new or code.get("organizationUuid") != org
+            or subject(code["emailAddress"], org) != new):
+        raise ValueError("Login changed")
+    index = profile / "claude-code-sessions"
+    projects = config / "projects"
+    if not all(directory(p) for p in (home, profile.parent, profile, config.parent, config, index, projects)):
+        return 0
+    if not any(directory(p) and directory(p / old_org) for p in index.iterdir()):
+        return 0
+    # Native login observations link the old email + organization to one UUID.
+    # Earlier default profiles already have receipts from verified recovery.
+    marker = home / ".local/state/desktop-identities" / old
+    if regular(marker):
+        owner = marker.read_text().strip()
+    else:
+        receipts = [p.name.removeprefix(".desktop-history-").removesuffix("-" + old_org)
+                    for p in config.parent.glob(f".desktop-history-*-{old_org}") if regular(p)]
+        if len(receipts) != 1 or org == old_org:
+            raise ValueError("Cannot identify the previous Desktop login")
+        owner = receipts[0]
+    if not UUID.fullmatch(owner) or (user, org) == (owner, old_org):
+        raise ValueError("Invalid previous account")
+    source = index / owner / old_org
+    if not directory(source.parent) or not directory(source):
+        return 0
+    target = index / user / org
+    with (config.parent / ".desktop-history.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ensure_directory(target.parent)
+        ensure_directory(target)
+        used = {cli for p in target.glob("local_*.json")
+                if isinstance(cli := read_object(p).get("cliSessionId"), str)}
+        transcripts = {f.stem for project in projects.iterdir() if directory(project)
+                       for f in project.glob("*.jsonl") if regular(f) and f.stat().st_size}
+        count = 0
+        for path in source.glob("local_*.json"):
+            row = read_object(path)
+            cli = row.get("cliSessionId")
+            if (row.get("sessionId") != path.stem or not UUID.fullmatch(path.stem[6:])
+                    or not isinstance(cli, str) or not UUID.fullmatch(cli) or cli in used
+                    or row.get("isArchived") or row.get("isDeleted") or not row.get("cwd")
+                    or (target / path.name).exists() or (target / ("deleted_" + cli)).exists()
+                    or (source / ("deleted_" + cli)).exists()):
+                continue
+            if cli not in transcripts:
+                continue
+            entry = {k: row[k] for k in INDEX_FIELDS if isinstance(row.get(k), (str, int))}
+            prior = row.get("priorCliSessionIds")
+            if isinstance(prior, list):
+                entry["priorCliSessionIds"] = [sid for sid in prior if isinstance(sid, str) and sid in transcripts and UUID.fullmatch(sid)]
+            folder = row.get("folderPlace")
+            if isinstance(folder, dict):
+                entry["folderPlace"] = {k: folder[k] for k in ("cwd", "realPath") if isinstance(folder.get(k), str)}
+            if read_object(runtime) != desktop:
+                raise ValueError("Desktop account changed")
+            if install_file(BytesIO(json.dumps(entry, ensure_ascii=False).encode()), target / path.name):
+                used.add(cli)
+                count += 1
+        return count
+
+
+if __name__ == "__main__":
+    import sys
+    instance, guest, old, old_org, new = sys.argv[1:]
+    home = root = Path.home()
+    profile = home / ".config/Claude"
+    runtime = Path("/run/desktop-session/account.json")
+    if instance != "default":
+        base = root / ".local/share/desktop-profiles" / instance
+        home, profile = base / "home", base / "data"
+        runtime = Path("/run/desktop-" + instance + "/account.json")
+    config = root / ".local/share/workbench/claude-accounts" / guest / "config"
+    print(transfer(home, profile, config, runtime, old, old_org, new))

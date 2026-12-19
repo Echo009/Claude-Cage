@@ -78,7 +78,7 @@ env={**os.environ,'DISABLE_AUTOUPDATER':'1','PATH':str(Path.home()/'.local/bin')
 code_server_version=re.compile(r'^v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?(?:\s|$)')
 # code-server reads a config even for --version. Use an existing, empty file
 # so a version query neither creates nor depends on the user's config.
-for name,args in {'chromium':['/usr/bin/chromium','--version'],'code_server':['code-server','--version','--config','/dev/null'],'claude':['claude','--version'],'gh':['gh','--version'],'git':['git','--version'],'mise':[str(Path.home()/'.local/bin/mise'),'--version']}.items():
+for name,args in {'firefox':['/usr/bin/firefox-esr','--version'],'code_server':['code-server','--version','--config','/dev/null'],'claude':['claude','--version'],'gh':['gh','--version'],'git':['git','--version'],'mise':[str(Path.home()/'.local/bin/mise'),'--version']}.items():
  try:
   result=subprocess.run(args,env=env,capture_output=True,text=True,timeout=4)
   lines=result.stdout.strip().splitlines() if result.returncode==0 else []
@@ -226,7 +226,10 @@ func (s *Server) synchronizeEnvironment() error {
 	if paused {
 		return nil
 	}
-	return s.runSafetyCheck()
+	if _, err := s.prepareEnvironmentProxy(false); err != nil {
+		return err
+	}
+	return s.checkNetworkIfWanted()
 }
 
 func (s *Server) toolsNetworkAllowedLocked() bool {
@@ -273,7 +276,7 @@ func (s *Server) upgradeEnvironmentTools() error {
 		s.mu.Unlock()
 		<-monitorDone
 	}
-	s.setMessage("正在更新 Chromium、编辑器和开发工具，工作台终端与磁盘保持运行…")
+	s.setMessage("正在更新 Firefox、编辑器和开发工具，工作台终端与磁盘保持运行…")
 	err := s.runCage("update-tools")
 	finishMonitor()
 	if err != nil {

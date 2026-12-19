@@ -340,7 +340,9 @@ class Handler(socketserver.StreamRequestHandler):
                     dispatch()
                 return False
 
-            GLib.idle_add(probe)
+            # Run alongside IBus events and the focus timer. Idle priority
+            # can starve until the request times out on a busy main loop.
+            GLib.idle_add(probe, priority=GLib.PRIORITY_DEFAULT)
             if not done.wait(2):
                 result = {'error': 'Input bridge timed out'}
             self.wfile.write((json.dumps(result, separators=(',', ':')) + '\n').encode())

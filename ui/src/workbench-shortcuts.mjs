@@ -1,5 +1,9 @@
 import { isMac as defaultIsMac, primaryModifier, shortcutKey } from "./platform.mjs";
 
+export function isHistoryShortcut(event, isMac = defaultIsMac) {
+  return primaryModifier(event, !isMac) && !event.shiftKey && shortcutKey(event) === (isMac ? "y" : "h");
+}
+
 // Decide which global workbench shortcut (if any) owns a keydown event.
 // On macOS, Cmd never collides with Linux terminal or guest Ctrl chords.
 // On Windows/Linux, primaryModifier is Ctrl, so terminal and remote desktop
@@ -74,9 +78,8 @@ export function resolveWorkbenchShortcut(
     return event.shiftKey ? { type: "show-favorites" } : { type: "open-project" };
   }
   if (key === "t" && !event.shiftKey) return { type: "new-page" };
-  if (key === "n" && event.shiftKey) return { type: "new-incognito" };
   if (key === "d" && !event.shiftKey) return { type: "add-favorite" };
-  if ((isMac && key === "y" && !event.shiftKey) || (!isMac && key === "h" && !event.shiftKey)) {
+  if (isHistoryShortcut(event, isMac)) {
     return { type: "show-history" };
   }
   if (key === "enter" && event.shiftKey) return { type: "new-terminal" };
@@ -91,6 +94,20 @@ export function resolveWorkbenchShortcut(
     return { type: "switch-relative", direction: ["[", "{"].includes(key) ? -1 : 1 };
   }
   return null;
+}
+
+// Readline editing sequences are for the shell. Alternate-screen programs
+// such as Vim handle the original key combinations themselves.
+export function macTerminalEditingInput(event, bufferType, isMac = defaultIsMac) {
+  if (!isMac || bufferType !== "normal" || event.type !== "keydown" ||
+      event.isComposing || event.keyCode === 229 || event.ctrlKey || event.shiftKey ||
+      event.metaKey === event.altKey) return null;
+  switch (event.key) {
+    case "ArrowLeft": return event.metaKey ? "\x01" : "\x1bb";
+    case "ArrowRight": return event.metaKey ? "\x05" : "\x1bf";
+    case "Backspace": return event.metaKey ? "\x01\x0b" : "\x1b\x7f";
+    default: return null;
+  }
 }
 
 export function terminalZoomAction(event) {

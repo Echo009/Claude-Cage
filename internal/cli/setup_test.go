@@ -9,9 +9,11 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	agentvm "github.com/Lee-xeo/Claude-Cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/state"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
@@ -104,8 +106,8 @@ func TestSetupPreinstall(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"--preinstall=default"}, "python,node,docker,chromium,gh,claude,opencode,codex,vibe,mcp-chrome"},
-		{[]string{"--preinstall", "--disk", "20"}, "python,node,docker,chromium,gh,claude,opencode,codex,vibe,mcp-chrome"},
+		{[]string{"--preinstall=default"}, "python,node,docker,firefox,gh,claude,opencode,codex,vibe"},
+		{[]string{"--preinstall", "--disk", "20"}, "python,node,docker,firefox,gh,claude,opencode,codex,vibe"},
 		{[]string{"--preinstall=none"}, ""},
 		{[]string{"--preinstall=all"}, strings.Join(software, ",")},
 		{[]string{"--preinstall=python, docker,claude"}, "python,docker,claude"},
@@ -175,22 +177,22 @@ func TestSetupWizard(t *testing.T) {
 		t.Errorf("resources not shown: %s", te.out())
 	}
 
-	// Each component: Claude and Codex as extensions only, whose Chrome
-	// DevTools MCP needs Node.js; code-server makes the default memory 4.
+	// Each component: Claude and Codex as extensions only, whose Playwright
+	// MCP needs Node.js; code-server makes the default memory 4.
 	te, stdin = wizardRun(t,
 		"n",                   // the default set
 		"", "n", "y", "n", "", // Claude, OpenCode, Codex, Vibe, Pi
 		"y", "2", // code-server, extension only
-		"n", "y", "n", "y", "", // Docker, Chromium, gh, Chrome MCP, Playwright MCP
+		"n", "y", "n", "y", // Docker, Firefox, gh, Playwright MCP
 		"n", "y", "", "", // Python, Ruby, Rust, Go
 		"n", "15", "", "3") // resources
-	if got := on(exportsOf(t, stdin)); got != "node,ruby,chromium,code-server,code-claude,code-codex,mcp-chrome" {
+	if got := on(exportsOf(t, stdin)); got != "node,ruby,firefox,code-server,code-claude,code-codex,mcp-playwright" {
 		t.Errorf("picked: %s", got)
 	}
 	if b := te.fake.VMs[vmname.Template]; b.CPUs != 3 || b.Memory != 4<<30 || b.Disk != 15<<30 {
 		t.Errorf("resources: %+v", b)
 	}
-	if !strings.Contains(te.out(), "Node.js 24: yes (Chrome DevTools MCP uses npx)") || !strings.Contains(te.out(), "  agent-vm code\n") ||
+	if !strings.Contains(te.out(), "Node.js 24: yes (Playwright MCP uses npx)") || !strings.Contains(te.out(), "  agent-vm code\n") ||
 		strings.Contains(te.out(), "  agent-vm claude\n") {
 		t.Errorf("output: %s", te.out())
 	}
@@ -200,7 +202,7 @@ func TestSetupWizard(t *testing.T) {
 		"n",                    // the default set
 		"n", "y", "n", "n", "", // Claude, OpenCode, Codex, Vibe, Pi
 		"y", "2", // code-server, extension only
-		"n", "n", "n", // Docker, Chromium, gh
+		"n", "n", "n", // Docker, Firefox, gh
 		"n", "n", "", "", "", // Python, Node, Ruby, Rust, Go
 		"", // resources
 	)
@@ -344,7 +346,8 @@ func TestCageCustomSetupUsesBashRegardlessOfGuestLoginShell(t *testing.T) {
 	if code != 0 {
 		t.Fatal(te.out())
 	}
-	t.Setenv("CLAUDE_CAGE_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+	profile := t.TempDir()
+	t.Setenv("CLAUDE_CAGE_CONFIG", filepath.Join(profile, "config.json"))
 	if err := os.WriteFile(te.state.Path("setup.sh"), []byte("set -euo pipefail\nlocal_marker=ready\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -352,6 +355,12 @@ func TestCageCustomSetupUsesBashRegardlessOfGuestLoginShell(t *testing.T) {
 	te.fake.ShellFunc = func(_ string, options vm.ShellOpts) int {
 		_, _ = io.Copy(io.Discard, options.Stdin)
 		commands = append(commands, strings.Join(options.Args, " "))
+		if len(commands) == 2 {
+			events, err := diagnostics.New(profile).EventsSince(time.Time{}, "setup")
+			if err != nil || len(events) == 0 || events[len(events)-1].Message != "Starting second-stage guest setup" {
+				t.Fatalf("second stage was not recorded before execution: %v %v", events, err)
+			}
+		}
 		return 0
 	}
 	if result := te.setupBase([]string{"setup", "--preinstall=none"}); result != 0 {
@@ -372,6 +381,39 @@ func TestCageSetupResumesExistingBuild(t *testing.T) {
 	log := te.fake.CallLog()
 	if strings.Contains(log, "create base-building") || !strings.Contains(log, "clone base-building base") {
 		t.Fatalf("partial build was recreated instead of resumed: %s", log)
+	}
+}
+
+// #1653: a build the Intel package began on Apple Silicon (QEMU, a qcow2
+// disk) is built again by the Apple Silicon package, whose vz cannot start
+// it; one whose disk fits the driver is still resumed.
+func TestCageSetupRebuildsBuildWhoseDiskTheDriverCannotUse(t *testing.T) {
+	for _, c := range []struct {
+		vmType, format string
+		rebuilt        bool
+	}{
+		{"vz", "qcow2", true},
+		{"qemu", "raw", true},
+		{"vz", "raw", false},
+		{"vz", "asif", false},
+		{"qemu", "qcow2", false},
+		{"vz", "", false},
+	} {
+		t.Run(c.vmType+"-"+c.format, func(t *testing.T) {
+			t.Setenv("CLAUDE_CAGE_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+			te := newTestEnv(t, vmtest.New())
+			te.fake.VMs[building] = &vm.Instance{Name: building, Status: vm.Stopped, VMType: c.vmType, DiskFormat: c.format, CPUs: 2, Memory: 4 << 30, Disk: 24 << 30}
+			if code := te.setupBase([]string{"setup", "--preinstall=none"}); code != 0 {
+				t.Fatalf("setup failed: %s", te.out())
+			}
+			log := te.fake.CallLog()
+			if !strings.Contains(log, "clone base-building base") {
+				t.Fatalf("no base was made: %s", log)
+			}
+			if rebuilt := strings.Contains(log, "delete base-building\ncreate base-building"); rebuilt != c.rebuilt {
+				t.Fatalf("rebuilt=%v, want %v: %s\n%s", rebuilt, c.rebuilt, log, te.out())
+			}
+		})
 	}
 }
 

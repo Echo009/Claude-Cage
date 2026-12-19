@@ -39,6 +39,49 @@ class Verified(Exception):
         self.config = str(config)
 
 
+class CLIMissing(Exception):
+    pass
+
+
+SHIM = "/usr/local/libexec/claude-wrapper"
+
+
+def claude_installing():
+    # cage_install_tool claude holds this lock while it installs or updates.
+    import fcntl
+    try:
+        lock = os.open(Path.home() / ".cache/workbench/claude-install", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(lock)
+
+
+def cli_missing(prefix):
+    # An interrupted background self-update can leave ~/.local/bin/claude
+    # dangling (#1490). Say so before binding any identity, so the session
+    # stays resumable once the CLI is reinstalled. CCS chooses its own binary.
+    if not sys.platform.startswith("linux") or prefix[0] not in ("claude", "official"):
+        return False
+    search = [str(Path.home() / ".local/bin"), *(p for p in os.environ.get("PATH", os.defpath).split(os.pathsep) if p and p != SHIM)]
+    binary = shutil.which("claude", path=os.pathsep.join(search))
+    # The launcher and its checker arrive in the same component update. An
+    # older environment can still run this controller before the update.
+    runtime = Path("/usr/local/bin/client_runtime.py")
+    if binary and runtime.is_file():
+        incomplete = runpy.run_path(runtime).get("incomplete_claude_launcher")
+        if incomplete and incomplete(binary):
+            binary = None
+    return not binary and not claude_installing()
+
+
 def single_turn_notice():
     print(json.dumps({"type": "system", "subtype": "cage_identity_single_turn"}), flush=True)
 
@@ -423,6 +466,8 @@ def main():
     sid = str(uuid.UUID(args[index]))
     if sid != args[index]:
         raise Unverified()
+    if cli_missing(prefix):
+        raise CLIMissing()
     with tempfile.TemporaryFile() as snapshot:
         if prefix[0] == "official":
             return official_turn(prefix[1], prefix[2], args, snapshot, sid, resume, verify_only)
@@ -446,6 +491,9 @@ if __name__ == "__main__":
         main()
     except Verified as result:
         print(json.dumps({"config": result.config}), flush=True)
+    except CLIMissing:
+        print(json.dumps({"type": "system", "subtype": "cage_cli_missing"}), flush=True)
+        sys.exit(2)
     except (Changed, Unverified, OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as error:
         subtype = "cage_identity_changed" if isinstance(error, Changed) else "cage_identity_unverified"
         if subtype == "cage_identity_unverified" and "--resume" not in sys.argv:

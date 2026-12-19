@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Monitor, RefreshCw, Trash2 } from "lucide-react";
 import { api, nativeAvailable } from "./api";
 import { localizeBackendMessage } from "./backend-message.mjs";
@@ -17,7 +17,7 @@ export const desktopAppPath = (plugin, app) =>
 // PluginDesktopApp is a vendor's application that a plugin runs in the
 // environment: installed from the vendor's source at its latest release,
 // updated from here, and shown in a display of its own.
-export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refreshSignal = 0, onRunningChange, onInstanceChange, status, uploads = [], visible = true, keyboard, systemClipboard = true,
+export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refreshSignal = 0, onRunningChange, onInstanceChange, onControl, status, uploads = [], visible = true, keyboard, systemClipboard = true,
   onStatus, onFallback, onConfirm, onDetails, onProjectOpened }) {
   const tr = useTranslation();
   const path = desktopAppPath(plugin, app.id);
@@ -157,6 +157,8 @@ export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refre
     instanceReport.current?.(runningInstance);
     return () => instanceReport.current?.("");
   }, [runningInstance]);
+  // DesktopPane also reports null through this callback when it unmounts.
+  const handleDesktopControl = useCallback((_id, control) => onControl?.(control), [onControl]);
   const appUploads = uploads.filter((item) => state?.id && item.desktop === state.id);
   const directoryRequest = appUploads.find((item) => item.directory && item.id !== closedChooser);
   const update = async () => {
@@ -219,7 +221,7 @@ export function PluginDesktopApp({ plugin, app, titleId, autoStart = true, refre
               systemClipboard={systemClipboard}
               onStatus={onStatus}
               onFallback={onFallback}
-              onControl={() => {}}
+              onControl={handleDesktopControl}
               busy={sessionBusy}
               close={() => run("stop")}
             />

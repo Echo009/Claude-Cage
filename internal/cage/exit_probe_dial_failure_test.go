@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,7 +59,40 @@ func dialFailureRecord(stage, cause, hop string) string {
 	if hop != "" {
 		record += " hop=" + hop
 	}
+	if stage == managedproxy.DialStageResolve {
+		record += " server=domain"
+	}
 	return record
+}
+
+func TestTargetDNSDoesNotOutvoteHandshakeTimeout(t *testing.T) {
+	store := useDiagnosticStore(t)
+	stream := managedproxy.CoreLogStream(store, t.TempDir(), "warn")
+	const dial = "[TCP] dial CAGE (match InUser/cage) 127.0.0.1:5000 --> site.example:443 error: "
+	for _, reason := range []string{
+		"dns resolve failed: context deadline exceeded",
+		"context deadline exceeded",
+		"dns resolve failed: context deadline exceeded",
+	} {
+		if _, err := stream.Write([]byte(dial + reason + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Older cores could have left a marker without any node-domain evidence.
+	if err := store.Record("warn", "proxy", "cage-dial-failure=resolve/unavailable"); err != nil {
+		t.Fatal(err)
+	}
+	failure, onlyTimeouts := coreDialFailure(time.Now().Add(-time.Minute))
+	if failure == nil || !onlyTimeouts || failure.Stage != managedproxy.DialStageHandshake || failure.Cause != "timeout" {
+		t.Fatalf("expected only a handshake timeout, got %+v, timeouts=%v", failure, onlyTimeouts)
+	}
+	err := dialFailureError(failure, nil, "", onlyTimeouts)
+	if usererror.Code(err) != "node.handshake.timeout" || !ExitProbeTransient(err) || !strings.Contains(err.Error(), "UDP") {
+		t.Fatalf("unexpected diagnosis or retry policy: %v", err)
+	}
 }
 
 func TestExitProbeReportsCoreRealityAuthFailure(t *testing.T) {
@@ -99,7 +133,7 @@ func TestExitProbeReportsCoreRealityAuthFailure(t *testing.T) {
 				t.Fatalf("expected ErrRealityAuthFailed only, got ip=%q err=%v", ip, err)
 			}
 			message := err.Error()
-			for _, want := range append([]string{"代理节点 REALITY 认证失败", "public-key", "short-id", "servername", "不是目标网站的 TLS 问题", "不会有帮助", "外网保持关闭", "备用检测服务", "（代码 node.handshake.reality）"}, tc.want...) {
+			for _, want := range append([]string{"代理节点 REALITY 认证失败", "public-key", "short-id", "servername", "support-x25519mlkem768", "不是目标网站的 TLS 问题", "不会有帮助", "外网保持关闭", "备用检测服务", "（代码 node.handshake.reality）"}, tc.want...) {
 				if !strings.Contains(message, want) {
 					t.Fatalf("missing %q: %s", want, message)
 				}
@@ -134,9 +168,9 @@ func TestExitProbeReportsTheStepTheCoreStoppedAt(t *testing.T) {
 		{managedproxy.DialStageBind, "interface-missing", ErrProxyBindFailed, "proxy_bind",
 			[]string{"网卡已不存在", "自动重新绑定"}, []string{"TLS 握手", "client-fingerprint"}},
 		{managedproxy.DialStageResolve, "not-found", ErrProxyResolveFailed, "proxy_resolve",
-			[]string{"解析代理节点地址失败", "所选代理节点的域名没有解析到地址", "节点 DNS"}, []string{"TLS", "client-fingerprint"}},
+			[]string{"解析代理节点地址失败", "所选代理节点的域名没有解析到地址", "节点 DNS"}, []string{"TLS", "client-fingerprint", "VPN"}},
 		{managedproxy.DialStageResolve, "unavailable", ErrProxyResolveFailed, "proxy_resolve",
-			[]string{"DNS 均没有应答", "不会改用系统 DNS"}, []string{"TLS", "client-fingerprint"}},
+			[]string{"未收到", "DNS 应答", "不会改用系统 DNS", "VPN", "绑定物理网卡"}, []string{"TLS", "client-fingerprint"}},
 		{managedproxy.DialStageConnect, "refused", ErrProxyConnectFailed, "proxy_connect",
 			[]string{"连接代理节点失败", "所选代理节点拒绝了连接", "端口"}, []string{"TLS", "client-fingerprint"}},
 		{managedproxy.DialStageConnect, "timeout", ErrProxyConnectFailed, "node.connect.timeout",
@@ -151,6 +185,8 @@ func TestExitProbeReportsTheStepTheCoreStoppedAt(t *testing.T) {
 			[]string{"拒绝了认证", "密码、UUID"}, []string{"client-fingerprint", "TLS"}},
 		{managedproxy.DialStageHandshake, "timeout", ErrProxyHandshakeFailed, "node.handshake.timeout",
 			[]string{"没有等到应答", "UDP", "client-fingerprint: safari"}, []string{"分段传输"}},
+		{managedproxy.DialStageHandshake, "session-closed", ErrProxyHandshakeFailed, "proxy_handshake",
+			[]string{"创建代理会话时连接已关闭", "中转节点", "最终出口"}, []string{"密码", "UUID", "拒绝了认证"}},
 		{managedproxy.DialStageHandshake, "closed", ErrProxyHandshakeFailed, "proxy_handshake",
 			[]string{"在握手完成前关闭了连接"}, []string{"client-fingerprint"}},
 	} {
@@ -387,5 +423,92 @@ func TestExitProbeSaysAResolvedNodeAddressIsUnreachable(t *testing.T) {
 				t.Fatalf("resolved-address advice = %t, want %t: %v", got, tc.want, err)
 			}
 		})
+	}
+}
+
+func TestSSHHostKeyMismatchSurvivesFallbackAndRedaction(t *testing.T) {
+	store := useDiagnosticStore(t)
+	stream := managedproxy.CoreLogStream(store, t.TempDir(), "warn")
+	const dial = "[TCP] dial CAGE --> site.example:443 error: ssh.example:22 connect error: "
+	const key = "AAAAbcd/ECH+XXX/EOF+1234"
+	for _, cause := range []string{"connection refused", "ssh: handshake failed: host key mismatch, server send: ssh-ed25519 " + key} {
+		if _, err := stream.Write([]byte(dial + cause + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	since := time.Now().Add(-time.Minute)
+	f, onlyTimeouts := coreDialFailure(since)
+	if f == nil || onlyTimeouts {
+		t.Fatalf("missing SSH diagnosis: %v", f)
+	}
+	err := dialFailureError(f, nil, "", onlyTimeouts)
+	if usererror.Code(err) != "node.handshake.host-key" || !errors.Is(err, ErrProxyHandshakeFailed) || ExitProbeTransient(err) || !strings.Contains(err.Error(), "host-key-algorithms") {
+		t.Fatalf("unexpected SSH diagnosis: %v", err)
+	}
+	events, err := store.EventsSince(since, "proxy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range events {
+		if strings.Contains(e.Message, key) {
+			t.Fatal("server key appeared in diagnostics")
+		}
+	}
+}
+
+func TestResetAfterResolvingSingleNodeDoesNotBlameDNS(t *testing.T) {
+	for _, tc := range []struct {
+		domain   bool
+		hop      string
+		resolved bool
+	}{
+		{true, managedproxy.RouteHopSingle, true},
+		{false, managedproxy.RouteHopSingle, false},
+		{true, "", false},
+		{true, managedproxy.RouteHopExit, false},
+	} {
+		failure := &managedproxy.DialFailure{Stage: managedproxy.DialStageConnect, Cause: "reset", DomainServer: tc.domain, Hop: tc.hop}
+		err := dialFailureError(failure, nil, "外网保持关闭。", false)
+		if !errors.Is(err, ErrProxyConnectFailed) || usererror.Code(err) != "node.connect.reset" ||
+			strings.Contains(err.Error(), "节点域名已解析成功") != tc.resolved || strings.Contains(err.Error(), "不可达") ||
+			!strings.Contains(err.Error(), "连接被重置") || !strings.Contains(err.Error(), "外网保持关闭") {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}
+
+// #1576: a second attempt reached the exit and received a redirect.
+func TestExitRedirectExplainsSameHopTimeout(t *testing.T) {
+	store := useDiagnosticStore(t)
+	profile := t.TempDir()
+	const chain = `proxies:
+  - {name: relay, server: relay.example, port: 1080}
+  - {name: exit, server: exit.example, port: 443, dialer-proxy: relay}
+proxy-groups: [{name: CAGE, proxies: [exit]}]`
+	if err := managedproxy.Write(filepath.Join(managedproxy.Dir(profile), "config.yaml"), []byte(chain)); err != nil {
+		t.Fatal(err)
+	}
+	stream := managedproxy.CoreLogStream(store, profile, "warn")
+	const dial = "[TCP] dial CAGE --> site.example:443 error: exit.example:443 connect error: "
+	for _, cause := range []string{"context deadline exceeded", "unexpected status: 302 Moved temporarily"} {
+		if _, err := stream.Write([]byte(dial + cause + "\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f, onlyTimeouts := coreDialFailure(time.Now().Add(-time.Minute))
+	if f == nil || onlyTimeouts {
+		t.Fatalf("redirect mistaken for a timeout: %+v", f)
+	}
+	err := dialFailureError(f, nil, "外网保持关闭。", onlyTimeouts)
+	message := diagnostics.Redact(err.Error())
+	if !strings.Contains(message, "最终出口节点") || !strings.Contains(message, "HTTP 302") ||
+		!strings.Contains(message, "node.handshake.http-302") || strings.Contains(message, "exit.example") || ExitProbeTransient(err) {
+		t.Fatal(message)
 	}
 }

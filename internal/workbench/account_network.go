@@ -5,40 +5,15 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
-	_ "embed"
 	"errors"
-	"fmt"
 	"io"
 	"net"
-	"os/exec"
-	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
-	"github.com/Lee-xeo/Claude-Cage/internal/cage"
-	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
-	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
-
-//go:embed account-network.sh
-var setupAccountNetwork string
-
-//go:embed account-relay.py
-var accountRelay string
-
-type accountNetworkLink struct {
-	pid    int
-	node   string
-	done   chan struct{}
-	cancel context.CancelFunc
-}
-type accountNetworks struct {
-	mu    sync.Mutex
-	links map[string]*accountNetworkLink
-}
 
 var (
 	errUnsupportedAccountNetwork = errors.New("当前环境不支持这个账号出口")
@@ -211,227 +186,6 @@ func (b *accountNetworkBridge) handle(client net.Conn, target string) {
 	<-done
 }
 
-// Guest profile IDs can outlive registry IDs after recovery. The default
-// profile can represent different subscriptions, so match its known subject.
-func (s *Server) boundGuestAccount(id, subject string) (*claudeAccount, error) {
-	// Recovery can already hold the account mutex. The registry is replaced atomically.
-	list, err := s.loadClaudeAccounts()
-	if err != nil {
-		return nil, err
-	}
-	if id != "" && id == list.PendingLogin && list.PendingProxyNode != "" {
-		if !s.accountDesktopsSupported() {
-			return nil, errUnsupportedAccountNetwork
-		}
-		return &claudeAccount{ID: id, ProxyNodeID: list.PendingProxyNode}, nil
-	}
-	for i := range list.Accounts {
-		a := &list.Accounts[i]
-		if a.guestID() == id && a.ProxyNodeID != "" && (id != "default" || subject == "" || claudeIdentityHash(a.Email, a.Organization) == subject) {
-			if !s.accountDesktopsSupported() {
-				return nil, errUnsupportedAccountNetwork
-			}
-			return a, nil
-		}
-	}
-	return nil, nil
-}
-
-func (s *Server) ensureAccountNetwork(ctx context.Context, id, node string) error {
-	if !validClaudeID(id) || !validClaudeID(node) || !s.accountDesktopsSupported() {
-		return errUnsupportedAccountNetwork
-	}
-	if err := s.validateAccountNode(node); err != nil {
-		return err
-	}
-	m := &s.accountNetworks
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	gate, err := cage.OpenGateClient(s.instanceDir())
-	if err != nil {
-		return err
-	}
-	target, err := gate.PrepareAccountNode(ctx, node)
-	if err != nil {
-		diagnostics.Log("warn", "account-network", fmt.Sprintf("prepare node failed err=%v", err))
-		return &accountRouteError{
-			message: "账号节点尚未就绪，请更新 Cage 环境并应用代理配置",
-			cause:   err,
-		}
-	}
-	if old := m.links[id]; old != nil {
-		select {
-		case <-old.done:
-		default:
-			if old.node == node {
-				return nil
-			}
-			old.cancel()
-			select {
-			case <-old.done:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-	}
-	ns := "net-" + id
-	remote := "/tmp/socket-" + randomToken()[:24]
-	forwardTarget := target
-	relayFlags := ""
-	var bridge *accountNetworkBridge
-	if runtime.GOOS == "windows" {
-		bridge, err = startAccountNetworkBridge(target)
-		if err != nil {
-			diagnostics.Log("warn", "account-network", fmt.Sprintf("windows bridge listen failed err=%v", err))
-			return &accountRouteError{
-				message: "账号专属网络本地中继启动失败，已阻止回落到环境出口",
-				cause:   err,
-			}
-		}
-		forwardTarget = bridge.addr()
-		relayFlags = " --stdin-auth"
-	}
-	relayArgs := remote + " /run/account-routes/" + id + "/browser.sock " + hostToolsSocket + " " + strconv.Itoa(hostToolsPort) + relayFlags
-	cmdline := "set -eu; sudo /bin/bash -c " + shellescape.Quote(setupAccountNetwork) + " -- " + id +
-		"; exec sudo ip netns exec " + ns + " setpriv --reuid=\"$(id -u)\" --regid=\"$(id -g)\" --init-groups python3 -I -c " + shellescape.Quote(accountRelay) + " " + relayArgs
-	life, cancel := context.WithCancel(s.lifetimeContext())
-	cmd := s.sshCommandWithForwarding(life, "-T", "-o", "ExitOnForwardFailure=yes", "-R", remote+":"+forwardTarget, s.sshTarget(), "--", "/bin/bash -c "+shellescape.Quote(cmdline))
-	stderr := &limitedBuffer{max: 2048}
-	cmd.Stderr = stderr
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		cancel()
-		if bridge != nil {
-			bridge.close()
-		}
-		return err
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		in.Close()
-		cancel()
-		if bridge != nil {
-			bridge.close()
-		}
-		return err
-	}
-	startedAt := time.Now()
-	if err = cmd.Start(); err != nil {
-		cancel()
-		in.Close()
-		if bridge != nil {
-			bridge.close()
-		}
-		diagnostics.Log("warn", "account-network", fmt.Sprintf("ssh start failed err=%v", err))
-		return &accountRouteError{
-			message: "账号专属网络启动失败，已阻止回落到环境出口",
-			cause:   err,
-		}
-	}
-	if bridge != nil {
-		if _, writeErr := io.WriteString(in, bridge.token+"\n"); writeErr != nil {
-			cancel()
-			in.Close()
-			bridge.close()
-			_ = cmd.Wait()
-			diagnostics.Log("warn", "account-network", fmt.Sprintf("relay auth write failed err=%v", writeErr))
-			return &accountRouteError{
-				message: "账号专属网络启动失败，已阻止回落到环境出口",
-				cause:   writeErr,
-			}
-		}
-	}
-	link := &accountNetworkLink{node: node, done: make(chan struct{}), cancel: cancel}
-	type readySignal struct {
-		pid     int
-		readErr error
-	}
-	ready := make(chan readySignal, 1)
-	waitDone := make(chan error, 1)
-	go func() {
-		reader := bufio.NewReader(out)
-		line, readErr := reader.ReadString('\n')
-		prefix, ok := strings.CutPrefix(strings.TrimSpace(line), "ready ")
-		pid := 0
-		if ok {
-			pid, _ = strconv.Atoi(prefix)
-		}
-		ready <- readySignal{pid: pid, readErr: readErr}
-		io.Copy(io.Discard, reader)
-		waitErr := cmd.Wait()
-		waitDone <- waitErr
-		in.Close()
-		cancel()
-		if bridge != nil {
-			bridge.close()
-		}
-		close(link.done)
-		m.mu.Lock()
-		if m.links[id] == link {
-			delete(m.links, id)
-		}
-		m.mu.Unlock()
-	}()
-	timer := time.NewTimer(25 * time.Second)
-	defer timer.Stop()
-	var failStage string
-	var cause error
-	select {
-	case sig := <-ready:
-		if sig.pid > 0 {
-			link.pid = sig.pid
-			if m.links == nil {
-				m.links = map[string]*accountNetworkLink{}
-			}
-			m.links[id] = link
-			return nil
-		}
-		failStage = "handshake"
-		cause = sig.readErr
-	case <-ctx.Done():
-		failStage = "canceled"
-		cause = ctx.Err()
-	case <-timer.C:
-		failStage = "timeout"
-		cause = context.DeadlineExceeded
-	}
-	cancel()
-	in.Close()
-	if bridge != nil {
-		bridge.close()
-	}
-	var waitErr error
-	select {
-	case waitErr = <-waitDone:
-	case <-time.After(1 * time.Second):
-	}
-	exitCode := -1
-	var exitErr *exec.ExitError
-	if errors.As(waitErr, &exitErr) {
-		exitCode = exitErr.ExitCode()
-	}
-	if cause == nil {
-		cause = waitErr
-	}
-	stderrSummary := sanitizeAccountNetworkStderr(stderr.String())
-	diagnostics.Log("warn", "account-network", fmt.Sprintf(
-		"stage=%s elapsed_ms=%d exit=%d err=%v stderr=%q",
-		failStage, time.Since(startedAt).Milliseconds(), exitCode, cause, stderrSummary,
-	))
-	msg := "账号专属网络启动失败，已阻止回落到环境出口"
-	switch failStage {
-	case "timeout":
-		msg += "（等待客机专属通道就绪超时）"
-	case "canceled":
-		msg += "（请求已取消）"
-	default:
-		if exitCode >= 0 {
-			msg += fmt.Sprintf("（SSH 通道退出码 %d）", exitCode)
-		}
-	}
-	return &accountRouteError{message: msg, cause: cause}
-}
-
 func sanitizeAccountNetworkStderr(raw string) string {
 	lines := strings.FieldsFunc(raw, func(r rune) bool { return r == '\r' || r == '\n' })
 	var kept []string
@@ -467,47 +221,31 @@ func (s *Server) accountForRoute(id string) (claudeAccount, error) {
 		if list.PendingLogin != id {
 			return claudeAccount{}, errors.New("账号记录已变化，请重新选择账号")
 		}
-		return claudeAccount{ID: id, ProxyNodeID: list.PendingProxyNode}, nil
+		return claudeAccount{ID: id}, nil
 	}
 	return *a, nil
 }
 
-// Namespace entry happens outside the interactive shell and the Claude runner,
-// preserving PTYs, supervision and the official CLI's complete process tree.
+// Bind login URLs to the account browser without changing the environment network.
 func (s *Server) routeAccountCommand(ctx context.Context, id, command string) (string, error) {
 	a, err := s.accountForRoute(id)
 	if err != nil {
 		return "", err
 	}
+	if !a.BrowserProfile && a.Source != "" && s.accountDesktopsSupported() {
+		a, err = s.prepareAccountBrowser(a.ID, a.guestID())
+		if err != nil {
+			return "", err
+		}
+	}
 	if a.BrowserProfile {
-		command = "export LOGIN_OWNER=" + a.DesktopInstanceID + " ACCOUNT_BROWSER=" + accountBrowserOpener + "; " + command
+		command = "export LOGIN_OWNER=" + a.BrowserInstanceID + " ACCOUNT_BROWSER=" + accountBrowserOpener + "; " + command
 	} else if a.Source != "" {
 		command = "export LOGIN_OWNER=" + a.ID + "; " + command
 	}
-	if a.ProxyNodeID == "" {
-		return command, nil
-	}
-	return s.routeSelected(ctx, a, command)
+	return command, nil
 }
 
-func (s *Server) routeSelected(ctx context.Context, a claudeAccount, command string) (string, error) {
-	if err := s.ensureAccountNetwork(ctx, a.ID, a.ProxyNodeID); err != nil {
-		return "", err
-	}
-	opener := "/usr/local/lib/account-routes/" + a.ID + "/open"
-	regionExports, setup := "", ""
-	if tz, _ := s.accountRegionOverrides(a.ProxyNodeID); tz != "" {
-		regionExports = " TZ=" + shellescape.Quote(tz)
-		setup = accountTimezoneEnvironment(tz)
-	}
-	return wrapAccountNamespace("ip netns exec net-"+a.ID+" unshare -m", setup, "export ACCOUNT_BROWSER="+opener+" BROWSER="+opener+regionExports+"; "+command), nil
-}
-
-// Every login shell resets TZ from the guest environment file. Inside the
-// account's private mount namespace that file is replaced by a copy carrying
-// the node timezone, so nested login shells and tmux windows keep it without
-// another variable in the user's environment. A failure keeps the
-// environment's timezone rather than blocking the command.
 func accountTimezoneEnvironment(tz string) string {
 	return `environment=/etc/workbench/environment
 if [ ! -f "$environment" ] && [ -f /etc/claude-cage/environment ]; then
@@ -565,91 +303,6 @@ func wrapOfflineAccountNamespace(command string) string {
 		"exec unshare -Urnm /bin/bash -c " + shellescape.Quote(enterDirect)
 }
 
-func (s *Server) setLoginDraftNode(id, node string) error {
-	m := &s.claudeAccounts
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	list, err := s.loadClaudeAccounts()
-	if err != nil {
-		return err
-	}
-	if id == "" || list.PendingLogin != id {
-		return errors.New("新增账号授权已结束，请刷新")
-	}
-	if node != "" {
-		if err := s.validateAccountNode(node); err != nil {
-			return err
-		}
-	}
-	if node == list.PendingProxyNode {
-		return nil
-	}
-	if s.claudeLoginActive(id) {
-		return errors.New("已有授权正在进行，请先完成或取消")
-	}
-	list.PendingProxyNode = node
-	return s.saveClaudeAccounts(list)
-}
-
-func (s *Server) validateAccountNode(node string) error {
-	store, err := managedproxy.Load(s.profile)
-	if err != nil {
-		return err
-	}
-	if !validClaudeID(node) {
-		return errors.New("代理节点无效，请重新选择")
-	}
-	_, err = store.NodeEndpoint(node)
-	return err
-}
-
-// The caller holds the operation and account locks, also used by terminal admission.
-func (s *Server) setAccountNode(list *claudeAccountList, in claudeAccountInput) error {
-	a := list.find(in.ID)
-	if a == nil || in.Action != "update" || !s.accountDesktopsSupported() {
-		return errors.New("当前环境不支持账号出口")
-	}
-	node := *in.ProxyNodeID
-	if node != "" {
-		if err := s.validateAccountNode(node); err != nil {
-			return err
-		}
-	}
-	if node == a.ProxyNodeID && !a.DesktopDedicatedNetwork {
-		return nil
-	}
-	for _, t := range s.terminals.snapshot() {
-		if t["claude_account_id"] == a.ID && t["closed"] == false {
-			return errors.New("请先关闭该账号的终端，再切换出口")
-		}
-	}
-	if s.mobileCLI.activeAccounts()[a.ID] > 0 {
-		return errors.New("请等待该账号的手机任务结束后再切换出口")
-	}
-	if s.vmRunning() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		stopped, err := s.accountDesktopsStopped(ctx, list, a)
-		if err != nil {
-			return errors.New("无法确认账号 Desktop 状态，暂未更改出口")
-		}
-		if !stopped {
-			if a.BrowserProfile {
-				return errors.New("请先关闭账号浏览器和 Desktop。")
-			}
-			return errors.New("请先关闭该账号的 Desktop，再切换出口")
-		}
-		if a.ProxyNodeID != "" {
-			if err := s.checkAccountNetworkIdle(ctx, a.ID, "无法确认账号进程状态，暂未更改出口", "该账号仍有后台进程，请结束后再切换出口"); err != nil {
-				return err
-			}
-		}
-	}
-	a.ProxyNodeID = node
-	a.DesktopDedicatedNetwork = false
-	return nil
-}
-
 func (s *Server) accountDesktopsStopped(ctx context.Context, list *claudeAccountList, a *claudeAccount) (bool, error) {
 	id := a.DesktopInstanceID
 	if id == "" {
@@ -660,6 +313,9 @@ func (s *Server) accountDesktopsStopped(ctx context.Context, list *claudeAccount
 		units[0] = "desktop-session.service"
 	} else if list.RestoredDefault != nil && list.RestoredDefault.AccountID == a.ID {
 		units = append(units, "desktop-session.service")
+	}
+	if a.BrowserProfile && a.BrowserInstanceID != id {
+		units = append(units, "desktop-"+a.BrowserInstanceID+".service")
 	}
 	for _, unit := range units {
 		state, err := s.guest(ctx, "systemctl show --property=ActiveState --value "+unit)
@@ -676,39 +332,13 @@ func (s *Server) accountDesktopsStopped(ctx context.Context, list *claudeAccount
 }
 
 func (s *Server) checkAccountNetworkIdle(ctx context.Context, id, probeErrMsg, busyErrMsg string) error {
-	m := &s.accountNetworks
-	m.mu.Lock()
-	relayPID := 0
-	if link := m.links[id]; link != nil {
-		select {
-		case <-link.done:
-		default:
-			relayPID = link.pid
-		}
-	}
-	m.mu.Unlock()
 	ns := "net-" + id
 	pids, err := s.guest(ctx, "if test -e /run/netns/"+ns+"; then sudo ip netns pids "+ns+"; fi")
 	if err != nil {
 		return errors.New(probeErrMsg)
 	}
-	for _, pid := range strings.Fields(string(pids)) {
-		if pid != strconv.Itoa(relayPID) {
-			return errors.New(busyErrMsg)
-		}
+	if strings.TrimSpace(string(pids)) != "" {
+		return errors.New(busyErrMsg)
 	}
 	return nil
-}
-
-func (s *Server) stopAccountNetworkLink(id string) {
-	m := &s.accountNetworks
-	m.mu.Lock()
-	link := m.links[id]
-	if link != nil {
-		delete(m.links, id)
-	}
-	m.mu.Unlock()
-	if link != nil && link.cancel != nil {
-		link.cancel()
-	}
 }

@@ -411,12 +411,17 @@ func generatePassword(length int) (string, error) {
 	return password.Generate(length, length/4, 0, false, false)
 }
 
-func (a *HostAgent) Run(ctx context.Context) error {
+func (a *HostAgent) Run(ctx context.Context) (err error) {
 	defer func() {
 		exitingEv := events.Event{
 			Status: events.Status{
 				Exiting: true,
 			},
+		}
+		// The start command reads only the events: without the reason it
+		// reports nothing but Exiting:true.
+		if err != nil {
+			exitingEv.Status.Errors = []string{err.Error()}
 		}
 		a.emitEvent(ctx, exitingEv)
 	}()

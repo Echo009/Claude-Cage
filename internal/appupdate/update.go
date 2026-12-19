@@ -22,10 +22,8 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/appupdate/catalog"
-	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
-	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
@@ -50,23 +48,23 @@ type candidate = catalog.Candidate
 // State is one line of the native launcher's private update process protocol.
 // ArchivePath is returned only to the native launcher, never as a download URL.
 type State struct {
-	Phase          string `json:"phase"`
-	CurrentVersion string `json:"currentVersion"`
-	LatestVersion  string `json:"latestVersion,omitempty"`
-	ReceivedBytes  int64  `json:"receivedBytes,omitempty"`
-	TotalBytes     int64  `json:"totalBytes,omitempty"`
-	Message        string `json:"message,omitempty"`
-	Retryable      bool   `json:"retryable,omitempty"`
-	RetryAt        string `json:"retryAt"`
-	ArchivePath    string `json:"archivePath,omitempty"`
-	SHA256         string `json:"sha256,omitempty"`
+	Phase          string     `json:"phase"`
+	CurrentVersion string     `json:"currentVersion"`
+	LatestVersion  string     `json:"latestVersion,omitempty"`
+	ReceivedBytes  int64      `json:"receivedBytes,omitempty"`
+	TotalBytes     int64      `json:"totalBytes,omitempty"`
+	Message        string     `json:"message,omitempty"`
+	Retryable      bool       `json:"retryable,omitempty"`
+	RetryAt        string     `json:"retryAt"`
+	ArchivePath    string     `json:"archivePath,omitempty"`
+	SHA256         string     `json:"sha256,omitempty"`
 	selected       *candidate // original catalog entry, never accepted from JSON or flags
 }
 
 // Check uses the same release channel and transport as the native updaters.
 // Checking a fresh installation does not require creating a profile.
-func Check(ctx context.Context, configPath string) (State, error) {
-	client := updateClient(configPath)
+func (u Updater) Check(ctx context.Context, configPath string) (State, error) {
+	client := u.updateClient(configPath)
 	defer client.CloseIdleConnections()
 	state, selected, err := checkRelease(ctx, client)
 	state.selected = selected
@@ -90,18 +88,18 @@ func checkRelease(ctx context.Context, client *http.Client) (State, *candidate, 
 	return state, release, nil
 }
 
-type proxyUnavailableError struct{ message string }
+type ProxyUnavailableError struct{ Message string }
 
-func (e *proxyUnavailableError) Error() string { return e.message }
+func (e *ProxyUnavailableError) Error() string { return e.Message }
 
 // Run only accepts fixed operations. URLs and destinations come from the
 // verified repository response and the current private profile.
-func Run(configPath string, args []string, output io.Writer) int {
+func (u Updater) Run(configPath string, args []string, output io.Writer) int {
 	enc := json.NewEncoder(output)
 	state := State{CurrentVersion: version.Version}
 	emit := func() { _ = enc.Encode(state) }
 	fail := func(err error) int {
-		var unavailable *proxyUnavailableError
+		var unavailable *ProxyUnavailableError
 		if len(args) == 1 && args[0] == "check" && errors.As(err, &unavailable) {
 			state.Phase, state.Message, state.Retryable = "waiting", err.Error(), true
 			emit()
@@ -117,7 +115,7 @@ func Run(configPath string, args []string, output io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	client := updateClient(configPath)
+	client := u.updateClient(configPath)
 	defer client.CloseIdleConnections()
 	state.Phase, state.Message = "checking", "正在检查更新"
 	emit()
@@ -185,26 +183,6 @@ func fetchArchive(ctx context.Context, client *http.Client, configPath string, c
 	}
 	state.Phase, state.Message, state.ArchivePath, state.SHA256 = "downloaded", "下载摘要已校验，正在验证应用", archive, digest
 	return state, nil
-}
-
-func managedClient(ctx context.Context, configPath string) (*http.Client, error) {
-	cfg, err := cage.Load(configPath)
-	if err != nil {
-		return nil, errors.New("Cage 所选代理尚未配置")
-	}
-	profile := filepath.Dir(configPath)
-	p, err := managedproxy.Applied(profile, cfg.ProxyURL, cfg.ProxyRevision)
-	if err != nil {
-		return nil, &proxyUnavailableError{"Cage 所选代理尚未应用"}
-	}
-	if !managedproxy.Running(ctx, profile, p) {
-		return nil, &proxyUnavailableError{"Cage 所选代理未运行"}
-	}
-	egress, err := cage.NewEgress(cfg)
-	if err != nil {
-		return nil, errors.New("更新代理配置无效")
-	}
-	return updateHTTPClient(&http.Transport{Proxy: nil, DialContext: egress.DialContext, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 15 * time.Second, ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 10 * time.Second}), nil
 }
 
 func allowedURL(u *url.URL, redirect bool) bool {

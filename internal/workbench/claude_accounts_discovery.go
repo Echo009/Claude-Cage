@@ -25,11 +25,13 @@ type claudeDetected struct {
 
 // The panel adds runtime-only fields to the saved account entries.
 type claudePanelAccount struct {
+	DesktopImportFailed bool `json:"desktop_import_failed,omitempty"`
 	claudeAccount
 	Notices []claudeAccountNotice `json:"notices,omitempty"`
 }
 
 type claudePanel struct {
+	Replacement            *claudeReplacement   `json:"replacement,omitempty"`
 	Scheduling             claudeScheduling     `json:"scheduling"`
 	UsagePanelRunning      bool                 `json:"usage_panel_running"`
 	UsageUnavailableReason string               `json:"usage_unavailable_reason,omitempty"`
@@ -208,6 +210,15 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 	for i := range view.Accounts {
 		view.Accounts[i].claudeAccount = list.Accounts[i]
 		a := &view.Accounts[i]
+		if a.Rebind != nil && a.Rebind.Desktop != nil {
+			a.DesktopImportFailed = a.Rebind.Desktop.Failed
+		}
+		a.Rebind = nil
+		if a.Status == "changed" && m.replacement != nil && m.replacement.ID == a.ID {
+			view.Replacement = m.replacement
+		}
+		// Keep legacy routes on disk only. Older clients must not show them as active.
+		a.ProxyNodeID, a.DesktopDedicatedNetwork = "", false
 		a.UsageChecking = !a.CodeUnlinked && m.usageActive[claudeIdentityHash(a.Email, a.Organization)] != nil
 		a.Notices = notices[a.guestID()]
 	}

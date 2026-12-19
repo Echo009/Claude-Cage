@@ -66,7 +66,7 @@ export function EnvironmentVersions({ status, onConfirm }) {
     }
   };
   const componentLabels = { current: "已同步", update_required: "需要更新", stopped: "环境已停止", unknown: "暂时无法确认" };
-  const toolNames = { chromium: "浏览器", code_server: "文件编辑器", claude: "Claude Code", mise: "工具版本管理器", node: "Node.js", python: "Python", git: "Git", gh: "GitHub CLI", proxy: "代理核心" };
+  const toolNames = { firefox: "浏览器", code_server: "文件编辑器", claude: "Claude Code", mise: "工具版本管理器", node: "Node.js", python: "Python", git: "Git", gh: "GitHub CLI", proxy: "代理核心" };
   const toolRows = data?.tools ? Object.entries(toolNames).filter(([key]) => data.tools[key]) : [];
   return (
     <section className="environment-versions" aria-label={tr("环境版本")}>

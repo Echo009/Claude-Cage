@@ -2,15 +2,8 @@
 set -euo pipefail
 missing_tool() {
   echo "Missing $1; this environment may have been created from an older base." >&2
-  case "$1" in
-    chromium) echo 'Update the environment tools from Cage settings or run cage update-tools, then cage start.' >&2 ;;
-  esac
-  echo 'To rebuild from the base, run cage setup --preinstall=default, then cage start --reset (files and logins on its disk are lost).' >&2
   exit 1
 }
-if [[ ! -x /usr/bin/chromium ]]; then
-  missing_tool chromium
-fi
 for app in Xtigervnc openbox; do
   command -v "$app" >/dev/null || missing_tool "$app"
 done
@@ -48,15 +41,11 @@ fi
 sudo install -d -o cage-browser -g cage-browser -m 0700 /home/cage-browser/.vnc
 cat "$HOME/.config/workbench/browser-password" | sudo -u cage-browser sh -c 'umask 077; tigervncpasswd -f > "$HOME/.vnc/passwd"'
 sudo systemctl stop browser-session || true
-# Existing images may predate the explicit locale dependency. The scoped
-# maintenance channel can install it while business networking stays closed.
-if ! dpkg-query -W -f='${Status}' chromium-l10n 2>/dev/null | grep -qx 'install ok installed'; then
-  # APT can reuse an empty Packages file after an InRelease cache hit. Clear
-  # empty package indexes under APT's lists lock so they are fetched again.
-  sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get \
-    -o 'APT::Update::Pre-Invoke::=find /var/lib/apt/lists -maxdepth 1 -type f -name "*_Packages*" -empty -delete' \
-    -o APT::Update::Error-Mode=any update </dev/null
-  sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get install -y --no-install-recommends --no-remove chromium-l10n </dev/null
+# Upgrade existing disks in place without changing personal profiles.
+cage_pin_firefox
+if ! cage_firefox_ready; then
+  cage_apt_get update
+  cage_install_firefox cage_apt_get
 fi
 # Publish per-VM control credentials for the browser process and SSH owner only.
 sudo env CAGE_DISPLAY_SCALE="${CAGE_DISPLAY_SCALE:-2}" CAGE_WORKSPACE="$PWD" CAGE_USER_HOME="$HOME" python3 - <<'PYCONTROL'
@@ -105,62 +94,6 @@ d['editorPassword']=next(line.split(':',1)[1].strip() for line in yaml.read_text
 atomic_write(p, json.dumps(d), 0o640, grp.getgrnam('cage-browser').gr_gid)
 atomic_write(p.with_name('desktop-downloads.json'), json.dumps({'workspace': d['workspace']}), 0o644)
 PYCONTROL
-sudo -u cage-browser env BROWSER_LANG="$BROWSER_LANG" GUEST_THEME="${GUEST_THEME:-}" python3 - <<'PYCODE'
-import json, os
-from pathlib import Path
-p = Path.home() / "profile/Default/Preferences"
-import tempfile
-p.parent.mkdir(parents=True, exist_ok=True)
-try:
-    loaded = json.loads(p.read_text()) if p.exists() else {}
-except (OSError, ValueError):
-    loaded = None
-d = loaded if isinstance(loaded, dict) else {}
-if p.exists() and not isinstance(loaded, dict) and p.stat().st_size > 0:
-    # Keep a damaged file beside the new one instead of losing its settings.
-    import time
-    backup = p.with_name("%s.corrupt-%s-%d" % (p.name, time.strftime("%Y%m%d%H%M%S"), os.getpid()))
-    os.replace(p, backup)
-if not isinstance(d.get("intl"), dict):
-    d["intl"] = {}
-# A stock Chromium lists the base language after a regional tag (en-US, en).
-language = os.environ["BROWSER_LANG"]
-languages = ",".join(dict.fromkeys([language, language.split("-")[0]]))
-d["intl"]["accept_languages"] = languages
-d["intl"]["selected_languages"] = languages
-if not isinstance(d.get("translate"), dict):
-    d["translate"] = {}
-d["translate"]["enabled"] = False
-d["credentials_enable_service"] = False
-if not isinstance(d.get("profile"), dict):
-    d["profile"] = {}
-d["profile"]["password_manager_enabled"] = False
-theme = os.environ.get("GUEST_THEME", "")
-if theme in ("light", "dark"):
-    if not isinstance(d.get("browser"), dict):
-        d["browser"] = {}
-    if not isinstance(d["browser"].get("theme"), dict):
-        d["browser"]["theme"] = {}
-    d["browser"]["theme"]["color_scheme2"] = 2 if theme == "dark" else 1
-fd, name = tempfile.mkstemp(prefix=".Preferences-", dir=p.parent)
-try:
-    with os.fdopen(fd, "w") as f:
-        f.write(json.dumps(d))
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(name, p)
-    directory = os.open(p.parent, os.O_RDONLY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
-except Exception:
-    try:
-        os.unlink(name)
-    except OSError:
-        pass
-    raise
-PYCODE
 if [ "${GUEST_THEME:-}" = light ] || [ "${GUEST_THEME:-}" = dark ]; then
   # Appearance never decides whether the session starts.
   sudo -u cage-browser env GUEST_THEME="$GUEST_THEME" python3 - <<'PYTHEME' || echo 'theme: browser preference not updated' >&2
@@ -206,7 +139,7 @@ if ! systemctl is-active --quiet code-editor.service; then
 fi
 sudo systemctl reset-failed code-editor.socket code-editor-forward.service code-editor.service browser-web-viewer.socket 2>/dev/null || true
 sudo systemctl start code-editor.socket browser-web-viewer.socket
-# Restored editor tabs can request their original URL as soon as Chromium starts.
+# Restored editor tabs can request their original URL as soon as Firefox starts.
 sudo systemctl restart browser-display browser-window-manager browser-session
 if [ "${GUEST_THEME:-}" = light ] || [ "${GUEST_THEME:-}" = dark ]; then
   /usr/local/libexec/apply-theme "$GUEST_THEME" || echo 'theme: some preferences not updated' >&2

@@ -96,6 +96,38 @@ try {
   await page.getByText("隔离 UI 测试主机", { exact: true }).waitFor();
   const saved = JSON.parse(await readFile(join(profile, "remote-hosts.json"), "utf8"));
   assert.equal(saved.hosts.length, 1); assert.equal(saved.hosts[0].port, 9);
+  // Hold a first deployment at a known upload percentage. Reconnecting here
+  // would disconnect this generation and discard the in-flight upload.
+  const pending = { host_id: saved.hosts[0].id, connection_id: "upload-1", state: "connecting", phase: "cloud_upload_47" };
+  let inFlight = true;
+  let cancelled;
+  await page.route("**/api/client/context", async route => {
+    const response = await route.fetch();
+    const context = await response.json();
+    if (inFlight) Object.assign(context, { mode: "remote", host_id: pending.host_id, connection_id: pending.connection_id, connection: pending });
+    await route.fulfill({ response, json: context });
+  });
+  await page.route("**/api/client/disconnect", async route => {
+    cancelled = route.request().postDataJSON();
+    inFlight = false;
+    await route.fulfill({ json: { mode: "none", connection_id: "" } });
+  });
+  await page.reload();
+  await page.getByText("隔离 UI 测试主机", { exact: true }).waitFor();
+  const progress = sidebar.getByRole("button", { name: "正在上传部署包 47%" });
+  await progress.waitFor({ timeout: 4000 });
+  assert.ok(await progress.isDisabled(), "connecting again would abort deployment");
+  assert.equal(await page.getByRole("heading", { name: "重新连接 SSH 主机" }).count(), 0, "an upload is still connected");
+  assert.equal(await sidebar.getByText("连接已断开。请重新连接并核对云端任务。").count(), 0);
+  assert.equal(await sidebar.getByRole("button", { name: "连接此主机" }).count(), 0);
+  assert.ok(await sidebar.getByRole("button", { name: "添加远程主机" }).isDisabled(), "adding another host would move the upload controls");
+  assert.equal(cancelled, undefined);
+  await page.screenshot({ path: join(artifacts, "remote-host-upload.png"), fullPage: true });
+  await sidebar.getByRole("button", { name: "取消此次连接" }).click();
+  await sidebar.getByRole("button", { name: "连接此主机" }).waitFor();
+  assert.deepEqual(cancelled, { connection_id: pending.connection_id });
+  await page.unroute("**/api/client/context");
+  await page.unroute("**/api/client/disconnect");
   await page.getByRole("button", { name: "连接此主机" }).click();
   await page.getByText("SSH 密钥不存在或文件权限不安全", { exact: true }).waitFor();
   assert.equal(await page.getByRole("complementary", { name: "SSH 主机", exact: true }).count(), 1, "failed remote connection must retain host management");
@@ -134,7 +166,7 @@ try {
   await page.getByText("还没有远程主机", { exact: true }).waitFor();
   assert.deepEqual(JSON.parse(await readFile(join(profile, "remote-hosts.json"), "utf8")).hosts, []);
   assert.deepEqual(errors, []);
-  const result = { ok: true, scope: "真实本地 cage-client 服务和 Chromium；独立临时配置；连接失败路径", checks: ["refresh-after-external-agent-create", "refresh-after-external-host-edit", "thin-client-no-local-account", "host-crud-and-persistence", "inline-dropdown-layout", "keyboard-choice", "mobile-layout", "connection-error-no-local-fallback", "remove-cancel-and-confirm"], notTested: ["真实云端服务器连接与容器工作负载", "macOS、Windows、Linux 原生窗口交互"], pageErrors: errors };
+  const result = { ok: true, scope: "真实本地 cage-client 服务和 Chromium；独立临时配置；连接失败路径", checks: ["refresh-after-external-agent-create", "refresh-after-external-host-edit", "thin-client-no-local-account", "host-crud-and-persistence", "inline-dropdown-layout", "keyboard-choice", "mobile-layout", "upload-progress-and-explicit-cancellation", "connection-error-no-local-fallback", "remove-cancel-and-confirm"], notTested: ["真实云端服务器连接与容器工作负载", "macOS、Windows、Linux 原生窗口交互"], pageErrors: errors };
   await writeFile(join(artifacts, "result.json"), JSON.stringify(result, null, 2));
   console.log(JSON.stringify({ ...result, artifacts }));
 } catch (error) {

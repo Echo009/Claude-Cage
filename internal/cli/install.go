@@ -1,3 +1,5 @@
+//go:build !cage_cloud
+
 package cli
 
 import (
@@ -49,15 +51,6 @@ func binLink() (string, error) {
 		return "", errors.New("cannot find your home folder: set AGENT_VM_BIN_DIR to the folder to install in")
 	}
 	return filepath.Join(home, ".local", "bin", binName()), nil
-}
-
-// self is this executable, links resolved.
-func self() (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(exe)
 }
 
 // ours reports whether link is what install puts there for exe: a link to

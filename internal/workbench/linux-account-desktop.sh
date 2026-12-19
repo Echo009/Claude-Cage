@@ -10,7 +10,7 @@ action=${5:-start}
 if [[ $id == default && $action == restore-default ]]; then
   # Archive only the original Electron profile. Account-specific Desktop
   # homes, Claude Code data and the user's keyrings are separate.
-  if systemctl cat desktop-session.service >/dev/null 2>&1; then sudo systemctl stop desktop-session.service; fi
+  stop_default_desktop
   python3 - <<'PYRESTORE'
 import os
 import tempfile
@@ -79,8 +79,13 @@ if [[ $scope == delete ]]; then
   sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
   if [[ -d $base ]]; then
     exec 9>&-
-    chmod -R u+rwX -- "$base" 2>/dev/null || :
-    rm -rf -- "$base"
+    if [[ $profile == persistent ]]; then
+      # Firefox and its keyring in home/ still belong to the account.
+      rm -rf -- "$base/data" "$base/home/.config/Claude" "$base/home/.cache/Claude" "$base/home/.local/share/Claude"
+    else
+      chmod -R u+rwX -- "$base" 2>/dev/null || :
+      rm -rf -- "$base"
+    fi
   fi
   exit 0
 fi
@@ -93,50 +98,76 @@ if [[ $scope == stop ]]; then
   fi
   exit 0
 fi
+# An interactive login can be waiting for the socket before systemd even
+# creates the runtime directory. Publish failures outside that directory.
+finish_launch() {
+  local status=$?
+  if [[ $action == browser ]]; then
+    if [[ $status != 0 || -n $launch_pending ]]; then
+      touch "$base/browser-start.failed" || :
+    else
+      rm -f -- "$base/browser-start.failed" || :
+    fi
+  fi
+  if [[ -n $program ]]; then
+    if [[ -n $launch_pending ]]; then
+      sudo systemctl stop "$unit.service" >/dev/null 2>&1 || :
+    fi
+    rm -f -- "$program"
+  fi
+}
+program=
+launch_pending=
+trap finish_launch EXIT
 if [[ $action != browser ]]; then
   test -x /usr/bin/claude-desktop
 else
   [[ $profile == persistent ]]
 fi
 if systemctl is-active --quiet "$unit.service"; then
+  if [[ $action == browser && ! -S "$runtime/account-browser.sock" ]]; then
+    echo '请先关闭该账号的 Desktop，再启用浏览器' >&2
+    exit 1
+  fi
   if [[ $action != start || ! -f "$runtime/browser-only" ]]; then exit 0; fi
   # Switch from the standalone browser to Desktop. Both use the existing
-  # Chromium directory and the same network scope.
+  # Firefox directory and the same network scope.
   sudo systemctl stop "$unit.service"
 fi
 sudo systemctl reset-failed "$unit.service" 2>/dev/null || :
-# The controller creates node namespaces. Older administrator-managed
-# namespaces keep their Desktop-only binding until the account is changed.
+# Isolate account data and displays while inheriting the environment network.
+[[ $scope == shared ]] || exit 2
 props=("--property=EnvironmentFile=-/etc/workbench/environment")
-if [[ $scope == dedicated || $scope == node-* ]]; then
-  namespace=$unit
-  if [[ $scope == node-* ]]; then route=${scope#node-}; [[ $route =~ ^[0-9a-f]{24}$ ]]; namespace="net-$route"; fi
-  test -e "/run/netns/$namespace" || { echo '专属网络尚未就绪'; exit 1; }
-  props+=("--property=NetworkNamespacePath=/run/netns/$namespace")
-  [[ -s /etc/netns/$namespace/resolv.conf ]] || { echo '专属网络尚未就绪'; exit 1; }
-  bindings="/etc/netns/$namespace/resolv.conf:/etc/resolv.conf"
-  if [[ $scope == node-* ]]; then
-    [[ -s /etc/netns/$namespace/nsswitch.conf ]] || { echo '专属网络尚未就绪'; exit 1; }
-    bindings+=" /etc/netns/$namespace/nsswitch.conf:/etc/nsswitch.conf"
+if [[ $profile == persistent ]]; then
+  # Only this display sees the packaged Firefox system extension. Leave the
+  # shared browser and other applications' extension directories untouched.
+  props+=("--property=BindReadOnlyPaths=/usr/local/share/browser-extensions:/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")
+  # Explicit multipliers override the defaults. Keep the original step count
+  # for those profiles so their preferred speed isn't multiplied again.
+  if ! grep -qsE 'mousewheel\.default\.delta_multiplier_[xy]' "$base/home/.mozilla/firefox/default/"{prefs,user}.js; then
+    props+=("--property=BindReadOnlyPaths=-/usr/local/share/browser-wheel.js:/usr/lib/firefox-esr/defaults/pref/wheel.js")
   fi
-  props+=("--property=BindReadOnlyPaths=$bindings"
-          "--property=InaccessiblePaths=-/run/systemd/resolve/io.systemd.Resolve -/run/dbus/system_bus_socket -/run/nscd/socket")
-elif [[ $scope != shared ]]; then exit 2; fi
-if [[ "${CAGE_ACCOUNT_TZ:-}" =~ ^[A-Za-z0-9_/+.-]{1,64}$ && "${CAGE_ACCOUNT_TZ}" != *..* ]]; then
-  props+=("--property=Environment=account_tz=${CAGE_ACCOUNT_TZ}")
-fi
-if [[ "${CAGE_ACCOUNT_LANGUAGE:-}" =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$ ]]; then
-  props+=("--property=Environment=account_language=${CAGE_ACCOUNT_LANGUAGE}")
 fi
 program=$(mktemp "$base/session.XXXXXX")
-trap 'rm -f -- "$program"' EXIT
 cat >"$program" <<'SESSION'
 set -euo pipefail
 umask 077
+# Only desktop_follow may signal readiness. Otherwise the session bus can
+# report a ready unit before Firefox accepts the first login request.
+if [[ $1 != --session && $1 != --apps ]]; then
+  ready_socket=$NOTIFY_SOCKET
+  unset NOTIFY_SOCKET
+  exec /usr/bin/dbus-run-session -- /bin/bash "$0" --session "$ready_socket" "$@"
+fi
+stage=$1
+notify=$2
+shift 2
 base=$1
 code=$2
 profile=${3:-legacy}
 action=${4:-start}
+desktop_lang=${5:-}
+prepare_display() {
 if [[ $code == default ]]; then
   config="$base/code"
 else
@@ -161,20 +192,6 @@ work_home=$HOME
 export HOME="$base/home" XDG_RUNTIME_DIR="$RUNTIME_DIRECTORY"
 unset RUNTIME_DIRECTORY INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID
 rm -f "$XDG_RUNTIME_DIR/stopping"
-app=
-# shellcheck disable=SC2329
-on_term() {
-  if [[ -n "$app" ]]; then
-    kill -TERM "$app" 2>/dev/null || :
-  fi
-  if [[ -f "$XDG_RUNTIME_DIR/stopping" ]]; then
-    rm -f "$XDG_RUNTIME_DIR/stopping"
-    exit 0
-  fi
-  trap - TERM
-  kill -TERM "$$"
-}
-trap on_term TERM
 export PATH=/usr/bin:/bin XDG_CURRENT_DESKTOP=Openbox
 mkdir -p "$HOME" "$base/data" "$HOME/.local/share/applications" "$HOME/.config"
 # Give the login browser the same profile, network namespace and callback
@@ -249,18 +266,13 @@ Xtigervnc -displayfd 3 3>"$XDG_RUNTIME_DIR/display" -geometry "$geometry" -depth
 for _ in {1..100}; do test -s "$XDG_RUNTIME_DIR/display" && break; sleep .05; done
 export DISPLAY=":$(cat "$XDG_RUNTIME_DIR/display")"
 xauth -f "$XAUTHORITY" add "$DISPLAY" . "$cookie"
-# The environment file's values win over the unit's own Environment=, so the
-# account's region arrives under other names and is applied here.
-if [[ -n "${account_tz:-}" ]]; then export TZ=$account_tz; fi
-browser_lang="${account_language:-}"
-if [[ -z "$browser_lang" && -r /etc/workbench/browser.env ]]; then
+browser_lang=""
+if [[ -r /etc/workbench/browser.env ]]; then
   browser_lang=$(sed -n 's/^BROWSER_LANG=//p' /etc/workbench/browser.env | head -n1)
 fi
-unset account_tz account_language
 desktop_lang=""
 if [[ "$browser_lang" =~ ^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$ ]]; then
   desktop_lang="$browser_lang"
-  printf '%s\n' "$desktop_lang" > "$XDG_RUNTIME_DIR/browser-language"
 fi
 unset browser_lang
 dbus-update-activation-environment DISPLAY XAUTHORITY HOME XDG_RUNTIME_DIR TZ LANG LC_ALL
@@ -273,7 +285,7 @@ XML
 openbox --config-file "$XDG_RUNTIME_DIR/windows.xml" >/dev/null 2>&1 &
 # Pace this instance's display independently of the other Desktop sessions.
 if [ -x /usr/local/libexec/display-governor ]; then
-  /usr/local/libexec/display-governor &
+  DISPLAY_ACTIVITY_SOCKET="$XDG_RUNTIME_DIR/activity.sock" /usr/local/libexec/display-governor &
 fi
 # Settings that stay as they are when the density changes. Electron draws its
 # own GTK controls; Openbox decorations alone do not hide them.
@@ -339,16 +351,39 @@ if [[ -x /usr/local/libexec/desktop-files ]]; then
   test -S "$XDG_RUNTIME_DIR/files.sock"
   export GTK_USE_PORTAL=1
 fi
-notify=$NOTIFY_SOCKET
-unset NOTIFY_SOCKET
 cd "$HOME"
+}
+# Start one input bridge per display, after X is ready and before either
+# application starts. Both Firefox and Desktop inherit this account's bus.
+if [[ $stage == --session ]]; then
+  prepare_display
+  if [[ -x /usr/local/libexec/input-session ]]; then
+    exec /usr/local/libexec/input-session /bin/bash "$0" --apps "$notify" "$base" "$code" "$profile" "$action" "$desktop_lang"
+  fi
+fi
+app=
+# shellcheck disable=SC2329
+on_term() {
+  if [[ -n "$app" ]]; then
+    kill -TERM "$app" 2>/dev/null || :
+  fi
+  if [[ -f "$XDG_RUNTIME_DIR/stopping" ]]; then
+    rm -f "$XDG_RUNTIME_DIR/stopping"
+    exit 0
+  fi
+  trap - TERM
+  kill -TERM "$$"
+}
+trap on_term TERM
 if [[ $profile == persistent ]]; then
   touch "$XDG_RUNTIME_DIR/account-browser"
+  # Only advertise the finer steps if this running display has the defaults.
+  if [[ -s /usr/lib/firefox-esr/defaults/pref/wheel.js ]]; then touch "$XDG_RUNTIME_DIR/fine-wheel"; fi
   if [[ $action == browser ]]; then touch "$XDG_RUNTIME_DIR/browser-only"; fi
-  /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --serve "$action" &
+  /usr/bin/python3 -I /usr/local/lib/desktop-auth-browser.py --serve-tabs "$action" &
   browser_pid=$!
   if [[ $action == start ]]; then
-    # Keep this display and its session bus alive until Chromium has flushed
+    # Keep this display and its session bus alive until Firefox has flushed
     # the profile, including when the user closes Desktop's own window.
     finish_browser() {
       kill -TERM "$browser_pid" 2>/dev/null || :
@@ -357,18 +392,19 @@ if [[ $profile == persistent ]]; then
     trap finish_browser EXIT
   fi
   printf '%s\n' "$browser_pid" > "$XDG_RUNTIME_DIR/account-browser-pid"
-  for _ in {1..100}; do
+  # A standalone browser publishes its socket only after Firefox responds.
+  # Its controller and the unit already bound startup. Shared Desktop only
+  # starts the opener here and keeps the existing five-second socket budget.
+  for ((i=0; ; i++)); do
     kill -0 "$browser_pid"
-    if [[ -S "$XDG_RUNTIME_DIR/account-browser.sock" ]]; then break; fi
+    if [[ -S "$XDG_RUNTIME_DIR/account-browser.sock" && -S "$XDG_RUNTIME_DIR/tabs.sock" ]]; then break; fi
+    if [[ $action != browser && $i -ge 100 ]]; then exit 1; fi
     sleep .05
   done
-  test -S "$XDG_RUNTIME_DIR/account-browser.sock"
 fi
 # Desktop emits the active identity from its native account provider after
 # the renderer confirms the login. Keep the filtered stream in the unit's
 # private, ephemeral runtime directory; no callback or cookie is inspected.
-input_session=()
-if [[ -x /usr/local/libexec/input-session ]]; then input_session=(/usr/local/libexec/input-session); fi
 lang_args=()
 if [[ -n "${desktop_lang:-}" ]]; then lang_args=("--lang=${desktop_lang}"); fi
 # The neutral launcher renames the audio and input socket paths the client
@@ -378,7 +414,7 @@ if [[ -r /usr/local/bin/client_runtime.py ]]; then client_runtime=(/usr/bin/pyth
 if [[ $action == browser ]]; then
   app=$browser_pid
 else
-  DESKTOP_LOG_LEVEL=debug CLAUDE_ENABLE_LOGGING=1 DEBUG='*current-account*' ${input_session[@]+"${input_session[@]}"} ${client_runtime[@]+"${client_runtime[@]}"} claude-desktop "--user-data-dir=$base/data" ${lang_args[@]+"${lang_args[@]}"} --password-store=gnome-libsecret --xdg-portal-required-version=3 > >(/usr/bin/python3 -I /usr/local/lib/desktop-identity.py "$XDG_RUNTIME_DIR/account.json") &
+  DESKTOP_LOG_LEVEL=debug CLAUDE_ENABLE_LOGGING=1 DEBUG='*current-account*' ${client_runtime[@]+"${client_runtime[@]}"} claude-desktop "--user-data-dir=$base/data" ${lang_args[@]+"${lang_args[@]}"} --password-store=gnome-libsecret --xdg-portal-required-version=3 > >(/usr/bin/python3 -I /usr/local/lib/desktop-identity.py "$XDG_RUNTIME_DIR/account.json") &
   app=$!
 fi
 printf '%s\n' "$app" > "$XDG_RUNTIME_DIR/app-pid"
@@ -386,15 +422,16 @@ printf '%s\n' "$app" > "$XDG_RUNTIME_DIR/app-pid"
 desktop_follow "$app" "$notify"
 SESSION
 user=$(id -un)
-ok=
-trap 'if [[ -z "$ok" ]]; then sudo systemctl stop "$unit.service" >/dev/null 2>&1 || :; fi; rm -f -- "$program"' EXIT
+launch_pending=1
 # No limit of its own: waits while the unit starts or runs (see desktop_start
 # in /usr/local/lib/desktop-start.sh).
 . /usr/local/lib/desktop-start.sh
+start_timeout=45
+if [[ $action == start ]]; then start_timeout=@desktop_start_seconds@; fi
 desktop_start "$runtime" "$unit.service" sudo systemd-run --quiet --collect --unit="$unit" --service-type=notify \
   --property="User=$user" --property="RuntimeDirectory=$unit" --property=RuntimeDirectoryMode=0700 \
-  --property=NotifyAccess=all --property=TimeoutStartSec=45 --property=TimeoutStopSec=8 \
+  --property=NotifyAccess=all --property="TimeoutStartSec=$start_timeout" --property=TimeoutStopSec=8 \
   --property="ExecStop=/bin/bash /usr/local/lib/desktop-finish.sh $runtime $unit.service" \
   --property=KillMode=control-group --property=PrivateTmp=yes ${props[@]+"${props[@]}"} \
-  /usr/bin/dbus-run-session -- /bin/bash "$program" "$base" "$code" "$profile" "$action"
-ok=1
+  /bin/bash "$program" "$base" "$code" "$profile" "$action"
+launch_pending=

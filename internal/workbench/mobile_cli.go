@@ -131,6 +131,7 @@ func (s *Server) prepareMobileLaunch(record *mobileRecord) (claudeSelection, str
 		if err != nil {
 			return selection, "", empty, err
 		}
+		selection = list.resumeSelection(selection)
 		account := list.find(selection.ID)
 		if account == nil || !account.Enabled || account.Status != "ready" || account.guestID() != selection.GuestID || claudeIdentityHash(account.Email, account.Organization) != selection.Subject {
 			return selection, "", empty, errors.New("原会话的 Claude 账号已停用或发生变化")

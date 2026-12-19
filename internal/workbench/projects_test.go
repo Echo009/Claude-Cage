@@ -3,6 +3,7 @@ package workbench
 import (
 	"encoding/json"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"io"
 	"net"
 	"net/http"
@@ -375,7 +376,7 @@ func TestPrepareProjectMountCommandUnmountsStaleFuse(t *testing.T) {
 		t.Skip("guest mount commands execute in Linux guests")
 	}
 	target := filepath.Join(t.TempDir(), "Vibe coding", "项目 dir")
-	script := prepareProjectMountCommand(shellescape.Quote(target))
+	script := containerenv.NewShareMount(t.TempDir(), target).Prepare()
 
 	runCase := func(t *testing.T, findmntScript, fusermountScript, sudoScript string) (string, error) {
 		t.Helper()

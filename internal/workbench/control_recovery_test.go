@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 // Reusing a dead controller's port must not turn an old token into a
@@ -27,7 +30,7 @@ func TestDesktopRecoversStaleRecordOnReusedPort(t *testing.T) {
 			defer server.Close()
 			_, portText, _ := net.SplitHostPort(server.Listener.Addr().String())
 			port, _ := strconv.Atoi(portText)
-			if err := writePrivate(filepath.Join(profile, "control.json"), controlFile{Port: port, PID: os.Getpid(), Token: strings.Repeat("a", 64)}); err != nil {
+			if err := writePrivate(filepath.Join(profile, "control.json"), desktopclient.ControlFile{Port: port, PID: os.Getpid(), Token: strings.Repeat("a", 64)}); err != nil {
 				t.Fatal(err)
 			}
 			lock, err := os.OpenFile(filepath.Join(profile, "control.lock"), os.O_CREATE|os.O_RDWR, 0600)
@@ -36,16 +39,16 @@ func TestDesktopRecoversStaleRecordOnReusedPort(t *testing.T) {
 			}
 			defer lock.Close()
 			if held {
-				if err := lockController(lock); err != nil {
+				if err := desktopclient.LockController(lock); err != nil {
 					t.Fatal(err)
 				}
-				defer unlockController(lock)
-				if c, err := connectController(profile); c != nil || err == nil || errors.Is(err, errControllerUnavailable) {
+				defer desktopclient.UnlockController(lock)
+				if c, err := desktopclient.ConnectController(profile); c != nil || err == nil || errors.Is(err, desktopclient.ErrControllerUnavailable) {
 					t.Fatalf("an unchanged unauthenticated owner was accepted or queued for retry: %v", err)
 				}
 			}
 			started := errors.New("replacement started")
-			_, err = desktopLaunch(profile, false, DesktopOptions{}, func() error { return started })
+			_, err = workloadLauncher.DesktopLaunch(profile, false, DesktopOptions{}, func() error { return started })
 			if held && (err == nil || errors.Is(err, started)) {
 				t.Fatalf("replaced a locked unauthenticated controller: %v", err)
 			}
@@ -85,10 +88,10 @@ func TestControllerRestartAfterGracefulAndForcedExit(t *testing.T) {
 				t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 				return cmd
 			}
-			waitReady := func() *controllerClient {
+			waitReady := func() *desktopclient.Controller {
 				deadline := time.Now().Add(10 * time.Second)
 				for time.Now().Before(deadline) {
-					c, err := connectController(profile)
+					c, err := desktopclient.ConnectController(profile)
 					if err == nil {
 						return c
 					}
@@ -97,10 +100,10 @@ func TestControllerRestartAfterGracefulAndForcedExit(t *testing.T) {
 				t.Fatal("controller never became ready")
 				return nil
 			}
-			stop := func(c *controllerClient) {
+			stop := func(c *desktopclient.Controller) {
 				deadline := time.Now().Add(3 * time.Second)
 				for {
-					status, err := c.call("POST", "/api/handoff", map[string]string{"token": c.record.Token}, nil)
+					status, err := c.Call("POST", "/api/handoff", map[string]string{"token": c.Record.Token}, nil)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -112,13 +115,13 @@ func TestControllerRestartAfterGracefulAndForcedExit(t *testing.T) {
 					}
 					time.Sleep(25 * time.Millisecond)
 				}
-				if err := c.waitForExit(); err != nil {
+				if err := c.WaitForExit(); err != nil {
 					t.Fatal(err)
 				}
 			}
 			cmd := start()
 			c := waitReady()
-			old := c.record
+			old := c.Record
 			if forced {
 				if err := cmd.Process.Kill(); err != nil {
 					t.Fatal(err)
@@ -136,8 +139,8 @@ func TestControllerRestartAfterGracefulAndForcedExit(t *testing.T) {
 					t.Fatalf("normal exit left a connection record: %v", err)
 				}
 			}
-			c.close()
-			if !controllerLockFree(profile) {
+			c.Close()
+			if !desktopclient.ControllerLockFree(profile) {
 				t.Fatal("exited process left the OS lock held")
 			}
 			// Occupy the old port with a different service while reopening Cage.
@@ -150,13 +153,13 @@ func TestControllerRestartAfterGracefulAndForcedExit(t *testing.T) {
 			foreign.Listener = listener
 			foreign.Start()
 			defer foreign.Close()
-			_, err = desktopLaunch(profile, false, DesktopOptions{}, func() error { cmd = start(); return nil })
+			_, err = workloadLauncher.DesktopLaunch(profile, false, DesktopOptions{}, func() error { cmd = start(); return nil })
 			if err != nil {
 				t.Fatalf("reopen failed: %v", err)
 			}
 			c = waitReady()
-			defer c.close()
-			if c.record.PID == old.PID || c.record.Token == old.Token {
+			defer c.Close()
+			if c.Record.PID == old.PID || c.Record.Token == old.Token {
 				t.Fatal("reopen reused a dead controller's identity")
 			}
 			stop(c)
@@ -181,7 +184,7 @@ func TestDesktopRecoveryRejectsNonRegularLock(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(profile, "control.json"), []byte("invalid"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := desktopLaunch(profile, false, DesktopOptions{}, func() error {
+	_, err := workloadLauncher.DesktopLaunch(profile, false, DesktopOptions{}, func() error {
 		t.Fatal("started with an unusable lock")
 		return nil
 	})
@@ -192,20 +195,20 @@ func TestDesktopRecoveryRejectsNonRegularLock(t *testing.T) {
 
 func TestDesktopWaitsForRetiringController(t *testing.T) {
 	profile := t.TempDir()
-	lock, err := openControllerLock(profile, os.O_CREATE|os.O_RDWR)
+	lock, err := desktopclient.OpenControllerLock(profile, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if err := lockController(lock); err != nil {
+	if err := desktopclient.LockController(lock); err != nil {
 		t.Fatal(err)
 	}
 	released := make(chan struct{})
-	go func() { time.Sleep(100 * time.Millisecond); _ = unlockController(lock); close(released) }()
+	go func() { time.Sleep(100 * time.Millisecond); _ = desktopclient.UnlockController(lock); close(released) }()
 	defer func() { <-released }()
 	started := errors.New("new controller started")
-	_, err = desktopLaunch(profile, false, DesktopOptions{}, func() error {
-		if !controllerLockFree(profile) {
+	_, err = workloadLauncher.DesktopLaunch(profile, false, DesktopOptions{}, func() error {
+		if !desktopclient.ControllerLockFree(profile) {
 			t.Error("started before the retiring controller released its lock")
 		}
 		return started
@@ -217,23 +220,23 @@ func TestDesktopWaitsForRetiringController(t *testing.T) {
 
 func TestPrepareUpdateWaitsForRetiringController(t *testing.T) {
 	profile := t.TempDir()
-	lock, err := openControllerLock(profile, os.O_CREATE|os.O_RDWR)
+	lock, err := desktopclient.OpenControllerLock(profile, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if err := lockController(lock); err != nil {
+	if err := desktopclient.LockController(lock); err != nil {
 		t.Fatal(err)
 	}
 	// Shutdown has removed control.json but has not released the profile yet.
 	released := make(chan struct{})
-	go func() { time.Sleep(100 * time.Millisecond); _ = unlockController(lock); close(released) }()
+	go func() { time.Sleep(100 * time.Millisecond); _ = desktopclient.UnlockController(lock); close(released) }()
 	defer func() { <-released }()
-	result, err := PrepareUpdate(filepath.Join(profile, "config.json"), false)
+	result, err := workloadLauncher.PrepareUpdate(filepath.Join(profile, "config.json"), false)
 	if err != nil || result.Status != "prepared" {
 		t.Fatalf("retiring controller prevented update: %+v %v", result, err)
 	}
-	if !controllerLockFree(profile) {
+	if !desktopclient.ControllerLockFree(profile) {
 		t.Fatal("update accepted before the controller released its lock")
 	}
 }
@@ -244,8 +247,8 @@ func TestPrepareUpdateWaitsForRetiringController(t *testing.T) {
 func TestControllerStartIgnoresStaleRecordOnFreedPort(t *testing.T) {
 	profile := t.TempDir()
 	port := 0
-	for p := controllerFirstPort; p < controllerFirstPort+controllerPortCount; p++ {
-		if listener, err := listenLoopback(p); err == nil {
+	for p := desktopclient.ControllerFirstPort; p < desktopclient.ControllerFirstPort+desktopclient.ControllerPortCount; p++ {
+		if listener, err := desktopclient.ListenLoopback(p); err == nil {
 			listener.Close()
 			port = p
 			break
@@ -254,7 +257,7 @@ func TestControllerStartIgnoresStaleRecordOnFreedPort(t *testing.T) {
 	if port == 0 {
 		t.Skip("no preferred controller port is free")
 	}
-	stale := controlFile{Port: port, PID: os.Getpid(), Token: strings.Repeat("a", 64)}
+	stale := desktopclient.ControlFile{Port: port, PID: os.Getpid(), Token: strings.Repeat("a", 64)}
 	if err := writePrivate(filepath.Join(profile, "control.json"), stale); err != nil {
 		t.Fatal(err)
 	}
@@ -264,21 +267,29 @@ func TestControllerStartIgnoresStaleRecordOnFreedPort(t *testing.T) {
 	}
 	cmd := exec.Command(exe, "-test.run=^TestServeShutdownHandoff$", "-test.timeout=30s")
 	cmd.Env = append(os.Environ(), "CAGE_TEST_SHUTDOWN_CONFIG="+filepath.Join(profile, "config.json"))
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		if t.Failed() {
+			t.Log(output.String())
+		}
+	})
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		c, err := connectController(profile)
+		c, err := desktopclient.ConnectController(profile)
 		if err == nil {
-			defer c.close()
-			if c.record.Token == stale.Token {
+			defer c.Close()
+			if c.Record.Token == stale.Token {
 				t.Fatal("connected with the dead controller's record")
 			}
 			return
 		}
-		if !errors.Is(err, errControllerUnavailable) {
+		if !errors.Is(err, desktopclient.ErrControllerUnavailable) {
 			t.Fatalf("starting controller was treated as an unauthenticated owner: %v", err)
 		}
 		if time.Now().After(deadline) {
@@ -293,18 +304,18 @@ func TestControllerStartIgnoresStaleRecordOnFreedPort(t *testing.T) {
 func TestControllerRecordReplacedDuringLaunch(t *testing.T) {
 	s := testServer(t)
 	profile := s.profile
-	lock, err := openControllerLock(profile, os.O_CREATE|os.O_RDWR)
+	lock, err := desktopclient.OpenControllerLock(profile, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if err := lockController(lock); err != nil {
+	if err := desktopclient.LockController(lock); err != nil {
 		t.Fatal(err)
 	}
-	defer unlockController(lock)
+	defer desktopclient.UnlockController(lock)
 
-	s.identity = ControllerIdentity{PID: os.Getpid(), Protocol: controlProtocol}
-	next := controlFile{PID: os.Getpid(), Token: s.token, Controller: s.identity}
+	s.identity = ControllerIdentity{PID: os.Getpid(), Protocol: desktopclient.ControlProtocol}
+	next := desktopclient.ControlFile{PID: os.Getpid(), Token: s.token, Controller: s.identity}
 	handler := s.handler()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := writePrivate(filepath.Join(profile, "control.json"), next); err != nil {
@@ -320,20 +331,20 @@ func TestControllerRecordReplacedDuringLaunch(t *testing.T) {
 	if err := writePrivate(filepath.Join(profile, "control.json"), old); err != nil {
 		t.Fatal(err)
 	}
-	c, err := connectController(profile)
+	c, err := desktopclient.ConnectController(profile)
 	if c != nil {
-		c.close()
+		c.Close()
 		t.Fatal("launch was not authenticated")
 	}
-	if !errors.Is(err, errControllerUnavailable) {
+	if !errors.Is(err, desktopclient.ErrControllerUnavailable) {
 		t.Fatalf("changed record should be retried: %v", err)
 	}
-	c, err = connectController(profile)
+	c, err = desktopclient.ConnectController(profile)
 	if err != nil {
 		t.Fatalf("new private record did not authenticate: %v", err)
 	}
-	defer c.close()
-	if c.record.Token != next.Token || c.launch.Controller != next.Controller {
+	defer c.Close()
+	if c.Record.Token != next.Token || c.Launch.Controller != next.Controller {
 		t.Fatal("did not authenticate the replacement controller")
 	}
 

@@ -105,6 +105,11 @@ func (m HostMemory) Describe() string {
 // minimum guest plus the host reserve. An unknown observation never blocks.
 func (m HostMemory) StartupShortfall() error {
 	if m.Physical > 0 && m.Physical < startupMemoryFloor {
+		// The rounded sample shown to the user cannot distinguish the
+		// boundary. Decide once here, before formatting or logging it.
+		if m.Physical >= MinGuestMemoryGiB<<30 && m.CommitKnown && m.Commit >= startupMemoryFloor {
+			return fmt.Errorf("%s（%s）。%s", WindowsStartupMemoryLow, m.Describe(), WindowsManualMemoryHint)
+		}
 		return fmt.Errorf("%s（%s）", WindowsStartupMemoryLow, m.Describe())
 	}
 	if m.CommitKnown && m.Commit < startupMemoryFloor {
@@ -133,6 +138,7 @@ const QEMUGuestMemoryFailure = "cannot set up guest memory"
 const (
 	WindowsStartupMemoryLow = "Windows 可用物理内存不足 3 GiB"
 	WindowsCommitLow        = "Windows 系统提交余量不足 3 GiB"
+	WindowsManualMemoryHint = "自动模式为 Windows 和虚拟机进程预留 1 GiB。请先关闭占用内存的应用。也可在“计算资源”中手动重新输入内存上限 2 GiB 并保存，但电脑可能会卡顿。"
 )
 
 // StartLimits sizes the VM about to start from a fresh sample. Only an

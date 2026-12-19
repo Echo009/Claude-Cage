@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/mounts"
 )
 
@@ -25,7 +26,7 @@ func TestWindowsJunctionCannotExposePrivateDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{alias, filepath.Join(alias, "stored-data")} {
-		if _, err := validateWorkspace(dir, s.profile); err == nil {
+		if _, err := desktopclient.ValidateWorkspace(dir, s.profile); err == nil {
 			t.Fatal("private alias accepted as a workbench project", dir)
 		}
 		if _, denied := mounts.UnsafeProject(dir, mounts.Refs("", "", s.profile)); !denied {

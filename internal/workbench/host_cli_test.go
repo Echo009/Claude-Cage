@@ -18,7 +18,29 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
+
+// The opt-in travels only when set, so default requests keep their exact
+// wire form, and it is refused for commands other than cage claude.
+func TestHostCLICloseOnDisconnectRequest(t *testing.T) {
+	plain, err := json.Marshal(hostCLIRequest{Action: "run", Args: []string{"--", "-c"}, TTY: true})
+	if err != nil || bytes.Contains(plain, []byte("CloseOnDisconnect")) {
+		t.Fatalf("default request changed: %s %v", plain, err)
+	}
+	var decoded hostCLIRequest
+	opted, _ := json.Marshal(hostCLIRequest{Action: "run", TTY: true, CloseOnDisconnect: true})
+	if err := json.Unmarshal(opted, &decoded); err != nil || !decoded.CloseOnDisconnect {
+		t.Fatalf("opt-in lost: %s %v", opted, err)
+	}
+	for _, action := range []string{"run-by-name", "start", "status", "login", "account"} {
+		code, err := HostCLIWithOptions(context.Background(), filepath.Join(t.TempDir(), "config.json"), action, nil, HostCLIOptions{CloseOnDisconnect: true}, nil, nil, nil)
+		if code != 2 || err == nil {
+			t.Errorf("%s accepted the option: %d %v", action, code, err)
+		}
+	}
+}
 
 func TestHostCLIAccountNamesAndRenaming(t *testing.T) {
 	s := agentTestController(t)
@@ -247,7 +269,7 @@ func TestHostCLIConcurrentLaunchersSpawnOneService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	t.Cleanup(func() {
-		if _, err := PrepareUpdate(config, false); err != nil {
+		if _, err := workloadLauncher.PrepareUpdate(config, false); err != nil {
 			t.Error(err)
 		}
 	})
@@ -262,11 +284,11 @@ func TestHostCLIConcurrentLaunchersSpawnOneService(t *testing.T) {
 	for range count {
 		go func() {
 			<-begin
-			c, started, err := startControllerExecutable(ctx, config, exe)
+			c, started, err := workloadLauncher.StartControllerExecutable(ctx, config, exe)
 			r := launch{started: started, err: err}
 			if c != nil {
-				r.pid = c.record.PID
-				c.close()
+				r.pid = c.Record.PID
+				c.Close()
 			}
 			results <- r
 		}()
@@ -406,7 +428,7 @@ func TestHostCLIInitialBufferedStatusIsLive(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		if err := serveHostCLITerminal(r.Context(), &hostCLIConn{Conn: conn}, session); err != nil {
+		if err := serveHostCLITerminal(r.Context(), &hostCLIConn{Conn: conn}, session, false); err != nil {
 			t.Error(err)
 		}
 	}))
@@ -436,27 +458,14 @@ func TestHostCLILoginUsesGuestBrowserAndSelectsVerifiedAccount(t *testing.T) {
 	s.claudeAccounts.probe = func(context.Context, string) (claudeGuestSnapshot, error) {
 		return claudeGuestSnapshot{LoggedIn: true, Email: "fixture@example.test", Organization: "test"}, nil
 	}
-	type openTab struct{ URL, Account string }
-	requested := make(chan openTab, 1)
-	guest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var opened openTab
-		if r.URL.Path != "/new" || r.Method != "POST" || json.NewDecoder(r.Body).Decode(&opened) != nil {
-			http.Error(w, "invalid guest browser request", 400)
-			return
-		}
-		requested <- opened
-		_, _ = w.Write([]byte(`{"id":"fixture-browser-tab"}`))
-	}))
-	defer guest.Close()
-	s.browserControl = localBrowserClient(t, s.lifetimeContext(), guest)
-	defer s.browserControl.close()
+	requested := captureBrowserLinks(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	client, err := agentConnect(ctx, s.configPath)
+	client, err := desktopclient.AgentConnect(ctx, s.configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.close()
+	defer client.Close()
 	call := func(action, selector string) string {
 		t.Helper()
 		var out, stderr bytes.Buffer
@@ -472,7 +481,7 @@ func TestHostCLILoginUsesGuestBrowserAndSelectsVerifiedAccount(t *testing.T) {
 	s.mu.Unlock()
 	pin, err := s.cliPinnedAccount()
 	opened := <-requested
-	if err != nil || !validClaudeID(pin) || opened.URL != "https://claude.ai" || opened.Account != pin || focus.Tab != "fixture-browser-tab" {
+	if err != nil || !validClaudeID(pin) || opened.url != accountBrowserClaudePage || opened.account != pin || focus.Desktop != opened.display || !validClaudeID(focus.Desktop) {
 		t.Fatalf("pin=%q err=%v tab=%+v guest=%+v", pin, err, focus, opened)
 	}
 	list, err := s.cliAccountRoster()
@@ -514,11 +523,11 @@ func TestHostCLILoginDoesNotFallBackWhenAccountBrowserFails(t *testing.T) {
 		}
 		return errors.New("test profile unavailable")
 	}
-	client, err := agentConnect(ctx, s.configPath)
+	client, err := desktopclient.AgentConnect(ctx, s.configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.close()
+	defer client.Close()
 	var out, stderr bytes.Buffer
 	if n, err := cliExchange(ctx, client, hostCLIRequest{Action: "use-account", Account: "#1"}, strings.NewReader(""), &out, &stderr, nil); n != 0 || err != nil {
 		t.Fatalf("pin test account: %d %v %s", n, err, stderr.String())

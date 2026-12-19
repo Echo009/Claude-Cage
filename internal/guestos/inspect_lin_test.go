@@ -22,11 +22,11 @@ func TestLinuxInspectionRequiresUEFIFirmware(t *testing.T) {
 		return false
 	}
 	const ovmf = "/usr/share/OVMF/OVMF_CODE_4M.fd"
-	found := func() (string, error) { return ovmf, nil }
-	missing := func() (string, error) {
+	found := func(string) (string, error) { return ovmf, nil }
+	missing := func(string) (string, error) {
 		return "", errors.New(`could not find readable firmware for "x86_64"`)
 	}
-	qemuMissing := func() (string, error) {
+	qemuMissing := func(string) (string, error) {
 		return "", fmt.Errorf("%w: %w", vm.ErrQEMUNotFound, errors.New(`exec: "/opt/qemu/bin/qemu-system-x86_64": stat: no such file or directory`))
 	}
 
@@ -65,11 +65,28 @@ func TestLinuxInspectionRequiresUEFIFirmware(t *testing.T) {
 	}
 
 	unused := func(io.Writer) bool { t.Fatal("host preflight must not run on an unsupported host"); return false }
-	unusedFirmware := func() (string, error) {
+	unusedFirmware := func(string) (string, error) {
 		t.Fatal("firmware must not be resolved on an unsupported host")
 		return "", nil
 	}
-	if r := linuxInspection("arm64", unused, unusedFirmware); r.WorkbenchSupport != "unsupported-host" || r.HostCheckPassed {
-		t.Fatalf("Linux ARM64: %+v", r)
+	if r := linuxInspection("riscv64", unused, unusedFirmware); r.WorkbenchSupport != "unsupported-host" || r.HostCheckPassed {
+		t.Fatalf("unsupported Linux architecture: %+v", r)
+	}
+}
+
+func TestLinuxARM64Inspection(t *testing.T) {
+	pass := func(io.Writer) bool { return true }
+	missing := func(string) (string, error) { return "", errors.New("missing firmware") }
+	if r := linuxInspection("arm64", pass, missing); r.WorkbenchSupport != "supported" || r.HostCheckPassed || !strings.Contains(r.Detail, "sudo apt install qemu-efi-aarch64") {
+		t.Fatalf("missing ARM64 firmware: %+v", r)
+	}
+	t.Setenv("QEMU_SYSTEM_AARCH64", "/opt/missing/qemu-system-aarch64")
+	preflight := func(w io.Writer) bool {
+		fmt.Fprintln(w, "KVM unavailable")
+		return false
+	}
+	qemuMissing := func(string) (string, error) { return "", vm.ErrQEMUNotFound }
+	if r := linuxInspection("arm64", preflight, qemuMissing); r.HostCheckPassed || !strings.Contains(r.Detail, "KVM unavailable") || !strings.Contains(r.Detail, "QEMU_SYSTEM_AARCH64") {
+		t.Fatalf("missing KVM and ARM64 QEMU override: %+v", r)
 	}
 }

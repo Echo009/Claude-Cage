@@ -13,6 +13,40 @@ try {
   const tabs = page.locator(".browser-tabs [role=tab]");
   const first = state.tabs[0].id;
   const second = state.tabs[1].id;
+  // A WebKit trackpad tap with an active IME can deliver the release first.
+  // There is no second release and the pointer continues moving unpressed.
+  async function reversedTap(target, nativeClick = false) {
+    await target.evaluate((el, click) => {
+      const { x, y } = el.getBoundingClientRect();
+      const init = { pointerId: 1, pointerType: "mouse", isPrimary: true, buttons: 0,
+        button: 0, bubbles: true, cancelable: true, clientX: x + 5, clientY: y + 5 };
+      el.dispatchEvent(new PointerEvent("pointerup", init));
+      el.dispatchEvent(new PointerEvent("pointerdown", init));
+      if (click) el.click();
+      el.dispatchEvent(new PointerEvent("pointermove", { ...init, button: -1, clientX: x + 90 }));
+    }, nativeClick);
+  }
+  const sidebarHandle = page.locator(".sidebar-resize-handle");
+  const before = await sidebarHandle.getAttribute("aria-valuenow");
+  await reversedTap(sidebarHandle);
+  assert.equal(await sidebarHandle.getAttribute("aria-valuenow"), before, "a tap must not resize the sidebar");
+  const activations = () => state.requests.filter(r => r.path === "/browser/activate").length;
+  const initial = activations();
+  for (const [index, hasClick] of [[0, false], [1, true]]) {
+    await reversedTap(tabs.nth(index), hasClick);
+    await page.waitForFunction(i => document.querySelectorAll(".browser-tabs [role=tab]")[i]?.getAttribute("aria-selected") === "true",
+      index, { timeout: 2000 });
+    await page.waitForTimeout(120);
+    assert.equal(await page.locator(".browser-tab.dragging").count(), 0);
+    assert.equal(activations(), initial + index + 1, "each tap selects its tab exactly once");
+  }
+  await reversedTap(page.locator(".browser-tab .tab-close").last());
+  await page.waitForTimeout(120);
+  assert.equal(state.tabs.length, 2, "a reordered press must not synthesize a close action");
+  await reversedTap(tabs.first());
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(120);
+  assert.equal(activations(), initial + 2, "new input cancels a pending tab selection");
   async function drag(tab, fraction, cancel = false) {
     await tab.click({ trial: true });
     const from = await tab.boundingBox();
@@ -108,8 +142,9 @@ try {
   const staleList = Promise.withResolvers();
   const releaseList = Promise.withResolvers();
   const terminalRoute = "**/api/terminals";
+  let holding = true;
   const holdList = async route => {
-    if (route.request().method() !== "GET") return route.fallback();
+    if (!holding || route.request().method() !== "GET") return route.fallback();
     const snapshot = structuredClone(state.terminals);
     staleList.resolve();
     await releaseList.promise;
@@ -121,7 +156,9 @@ try {
   await page.getByRole("menuitem", { name: "普通终端", exact: true }).click();
   const third = terminalPane(state.terminals.at(-1).id);
   await third.waitFor();
-  await page.unroute(terminalRoute, holdList);
+  // Removing the handler here also releases outstanding intercepted requests.
+  // Let the stale response reach the workbench before removing the handler.
+  holding = false;
   const thirdID = state.terminals.at(-1).id;
   const freshList = page.waitForResponse(async response => {
     if (new URL(response.url()).pathname !== "/api/terminals" || response.request().method() !== "GET") return false;
@@ -129,6 +166,7 @@ try {
   });
   releaseList.resolve();
   await freshList;
+  await page.unroute(terminalRoute, holdList);
   await third.waitFor();
   const below = await third.boundingBox();
   const above = await primaryPane.boundingBox();
@@ -148,6 +186,9 @@ try {
   const horizontal = workspace.getByRole("separator", { name: "调整终端窗格高度" });
   const value = separator => separator.getAttribute("aria-valuenow");
   const initialWidth = await value(vertical);
+  await reversedTap(vertical);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await value(vertical), initialWidth, "a tap must not move the terminal divider");
   await vertical.press("ArrowLeft");
   assert.ok(Number(await value(vertical)) < Number(initialWidth));
   const resizedWidth = await value(vertical);

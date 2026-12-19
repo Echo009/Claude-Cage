@@ -91,6 +91,8 @@ func TestShareLinkRejectsAmbiguousEntries(t *testing.T) {
 		{"vless-kcp", "vless://u@h.example.com:443?type=kcp#K", "传输方式暂不支持"},
 		{"vless-encryption", "vless://u@h.example.com:443?encryption=mlkem768x25519plus#E", "encryption"},
 		{"vless-reality-no-key", "vless://u@h.example.com:443?security=reality#R", "公钥"},
+		{"vless-reality-invalid-exchange", "vless://u@h.example.com:443?security=reality&pbk=key&support-x25519mlkem768=maybe#R", "support-x25519mlkem768"},
+		{"vless-reality-duplicate-exchange", "vless://u@h.example.com:443?security=reality&pbk=key&support-x25519mlkem768=0&support-x25519mlkem768=1#R", "support-x25519mlkem768"},
 		{"trojan-http-header", "trojan://p@h.example.com:443?type=tcp&headerType=http#H", "伪装头"},
 		{"vmess-not-json", "vmess://not-base64!!", "v2rayN"},
 		{"vmess-quic", vmessLink(t, map[string]any{"add": "h.example.com", "port": 443, "id": "u", "net": "quic"}), "传输方式暂不支持"},
@@ -346,5 +348,20 @@ func TestShareLinkShadowrocketImport(t *testing.T) {
 	report, _ := json.Marshal(skipped)
 	if !strings.Contains(string(report), "Skipped") || strings.Contains(string(report), srUUID) || strings.Contains(string(report), "192.0.2.10") {
 		t.Fatalf("skip report = %s", report)
+	}
+}
+
+func TestShadowrocketFingerprintAlias(t *testing.T) {
+	for _, scheme := range []string{"vless", "vmess"} {
+		link := srLink(scheme, base64.StdEncoding, "auto:"+srUUID+"@192.0.2.10:443", "remarks=SR&tls=1&fingerprint=safari")
+		for _, extra := range []string{"", "&fp=safari", "&fp="} {
+			nodes, err := Parse([]byte(link+extra), "snapshot")
+			if err != nil || len(nodes) != 1 || nodes[0].Config["client-fingerprint"] != "safari" {
+				t.Errorf("%s %s: %v %v", scheme, extra, nodes, err)
+			}
+		}
+		if nodes, err := Parse([]byte(link+"&fp=chrome"), "snapshot"); err == nil || len(nodes) > 0 || !strings.Contains(err.Error(), "fp/fingerprint") {
+			t.Errorf("%s: expected rejection with conflicting parameter names, got %v", scheme, err)
+		}
 	}
 }

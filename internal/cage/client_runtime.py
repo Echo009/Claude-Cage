@@ -73,9 +73,37 @@ class RuntimePathConflict(ValueError):
         self.alias, self.target = alias, target
 
 
+class LauncherNotExecutable(ValueError):
+    """The browser launcher was written where the system refuses to run it."""
+    def __init__(self):
+        super().__init__("Runtime launcher cannot be executed")
+
+
 # cage_install_tool claude holds this lock while it installs or updates Claude
 # Code. The kernel drops it when that step exits, is killed or the guest restarts.
 CLAUDE_INSTALL_LOCK = ".cache/workbench/claude-install"
+
+
+def incomplete_claude_launcher(binary):
+    """The managed launcher can survive the loss of the npm executable."""
+    if not binary or not sys.platform.startswith("linux"):
+        return False
+    package = Path.home() / ".local/lib/node_modules/@anthropic-ai/claude-code"
+    launcher = Path(binary).resolve()
+    if launcher == package / "bin/claude.sh":
+        target = package / "bin/claude.exe"
+    elif launcher == package / "claude.sh":
+        target = package / "cli.js"
+    else:
+        return False
+    if target.is_file() and os.access(target, os.X_OK):
+        return False
+    try:
+        digest = Path.home() / CLAUDE_INSTALL_LOCK / "launcher.sha256"
+        return (launcher.stat().st_size < 1024 and digest.is_file() and digest.stat().st_size == 32 and
+                hashlib.sha256(launcher.read_bytes()).digest() == digest.read_bytes())
+    except OSError:
+        return False
 
 
 def claude_installing():
@@ -170,9 +198,14 @@ def changed_prompt_login(state):
     return bool(state.get("login_identity")) and state["login_identity"] != expected
 
 
-def root():
+def root(*, executable=False):
     owner = hashlib.sha256(str(Path.home()).encode()).hexdigest()[:16]
     temporary = Path.home() / "Temp" if _remote_windows else Path(tempfile.gettempdir())
+    if executable and os.name != "nt" and os.statvfs(temporary).f_flag & getattr(os, "ST_NOEXEC", 0):
+        # Containers mount /tmp noexec by default; a launcher there cannot be
+        # run as BROWSER, so keep executables in the user's own cache (#1652).
+        temporary = Path.home() / ".cache/workbench"
+        temporary.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory = temporary / ("runtime-" + owner)
     directory.mkdir(mode=PRIVATE_MODE, exist_ok=True)
     info = directory.lstat()
@@ -230,7 +263,7 @@ def launcher(script, *, executable=False, arguments=(), login_config=None):
         invoke = ("runpy.run_path(" + repr(str(Path(__file__).resolve())) + ")['record_login_open']("
                   + repr(str(login_config)) + "," + repr(connection) + ",sys.argv[1:])\n")
         body = body.replace("os.execv(", invoke + "os.execv(", 1)
-    destination = root() / (hashlib.sha256(body.encode()).hexdigest() + ".py")
+    destination = root(executable=executable) / (hashlib.sha256(body.encode()).hexdigest() + ".py")
     if not destination.exists():
         with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
             stream.write(body.encode())
@@ -239,6 +272,8 @@ def launcher(script, *, executable=False, arguments=(), login_config=None):
         os.replace(temporary, destination)
     elif destination.is_symlink() or destination.read_text() != body:
         raise ValueError("Runtime launcher is already in use")
+    if executable and not os.access(destination, os.X_OK):
+        raise LauncherNotExecutable()
     return str(destination)
 
 

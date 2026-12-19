@@ -1,7 +1,10 @@
+//go:build !cage_cloud
+
 package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +15,7 @@ import (
 	"time"
 
 	agentvm "github.com/Lee-xeo/Claude-Cage"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/env"
@@ -50,8 +54,8 @@ Options:
                         'all' for everything,
                         'none' for nothing.
                       Available names:
-                        python, node, ruby, rust, golang, docker, chromium,
-                        gh, claude, opencode, codex, vibe, pi, mcp-chrome,
+                        python, node, ruby, rust, golang, docker, firefox,
+                        gh, claude, opencode, codex, vibe, pi,
                         mcp-playwright, code-server, code-claude,
                         code-opencode, code-codex, code-vibe
                       'code-server' is VS Code in the browser, for
@@ -63,37 +67,26 @@ Options:
                       'vibe' are the command-line ones, for 'agent-vm claude'
                       and the others. OpenCode's does not: 'code-opencode'
                       also installs 'opencode'.
-                      Selecting codex or pi also installs node (npm). So does
-                      mcp-chrome when chromium and an agent are selected
-                      (npx). mcp-playwright does not: list node yourself.
-                      The mcp-* names wire an MCP server into each installed
-                      agent's config. Both 'mcp-chrome' (Chrome DevTools) and
-                      'mcp-playwright' drive the preinstalled Chromium, so
-                      both need node and chromium and are skipped, with a
-                      notice, without them. Pi has no MCP support, so they
-                      are not wired into it. 'mcp-playwright' is opt-in and not
-                      part of 'default': a second browser-driving server is
-                      redundant for most users. Omit them to leave the agents'
-                      MCP config untouched, for when MCP servers are
-                      managed per project rather than baked into the image.
+                      Selecting codex or pi also installs node (npm).
+                      The optional Playwright MCP uses Playwright’s Firefox build.
                       Examples:
                         --preinstall=default,rust       # default set plus Rust
                         --preinstall=python,docker,claude
-                        --preinstall=node,chromium,opencode   # no chrome MCP
+                        --preinstall=node,firefox,opencode
                         --preinstall=default,code-claude      # plus the editor
   --help              Show this help
 `
 
 // The software of the base, as agent-vm.setup.sh names it
 // (AGENT_VM_INSTALL_<NAME>).
-var software = []string{"python", "node", "ruby", "rust", "golang", "docker", "chromium", "gh", "claude", "opencode", "codex", "vibe", "pi",
-	"code-server", "code-claude", "code-opencode", "code-codex", "code-vibe", "mcp-chrome", "mcp-playwright"}
+var software = []string{"python", "node", "ruby", "rust", "golang", "docker", "firefox", "gh", "claude", "opencode", "codex", "vibe", "pi",
+	"code-server", "code-claude", "code-opencode", "code-codex", "code-vibe", "mcp-playwright"}
 
 // The default set. Opt-in: Ruby, Rust, Go, Pi (released several times a
 // week), Playwright MCP (a second browser-driving server, whose tools cost
 // context in every agent), and code-server with its extensions (an editor
 // most use on the host).
-var defaultSoftware = []string{"python", "node", "docker", "chromium", "gh", "claude", "opencode", "codex", "vibe", "mcp-chrome"}
+var defaultSoftware = []string{"python", "node", "docker", "firefox", "gh", "claude", "opencode", "codex", "vibe"}
 
 // skipPrereqs is for tests, on hosts without KVM.
 var skipPrereqs = false
@@ -107,15 +100,15 @@ func (in install) set(names ...string) {
 }
 
 // nodeNeededBy says why the choices need Node.js, if they do: Codex and Pi
-// install with npm, Chrome DevTools MCP runs with npx.
+// install with npm.
 func (in install) nodeNeededBy() string {
 	switch {
 	case in["codex"]:
 		return "Codex CLI requires npm"
+	case in["mcp-playwright"]:
+		return "Playwright MCP uses npx"
 	case in["pi"]:
 		return "Pi requires npm"
-	case in["chromium"] && in["mcp-chrome"] && (in["claude"] || in["opencode"] || in["vibe"] || in["code-claude"] || in["code-codex"] || in["code-vibe"]):
-		return "Chrome DevTools MCP uses npx"
 	}
 	return ""
 }
@@ -300,8 +293,7 @@ func (e *app) wizard(in install, disk, memory, cpus int, memorySeen bool) (int, 
 		"For more: https://www.agent-vm.org/\n\n"+
 		"Software\n────────\n"+
 		"  Agents:   Claude Code, OpenCode, Codex CLI, Mistral Vibe\n"+
-		"  Tools:    Python, Node.js, Docker, Chromium, gh,\n"+
-		"            Chrome DevTools MCP\n"+
+		"  Tools:    Python, Node.js, Docker, Firefox, gh\n"+
 		"  Skip:     Pi, Ruby, Rust, Go, Playwright MCP, code-server\n\n")
 	if !yn("Use this default", true) {
 		fmt.Fprint(w, "\nAI coding agents\n────────────────\n")
@@ -315,13 +307,9 @@ func (e *app) wizard(in install, disk, memory, cpus int, memorySeen bool) (int, 
 		e.askCodeExtensions(in)
 		fmt.Fprint(w, "\nSystem tools\n────────────\n")
 		in["docker"] = yn("Docker", true)
-		in["chromium"] = yn("Chromium (headless browser)", true)
+		in["firefox"] = yn("Firefox (headless browser)", true)
 		in["gh"] = yn("GitHub CLI (gh)", true)
-		in["mcp-chrome"], in["mcp-playwright"] = false, false
-		if in["chromium"] {
-			in["mcp-chrome"] = yn("Chrome DevTools MCP (wired into each agent's config)", true)
-			in["mcp-playwright"] = yn("Playwright MCP (also drives that Chromium)", false)
-		}
+		in["mcp-playwright"] = in["firefox"] && yn("Playwright MCP (Firefox)", false)
 		reason := in.nodeNeededBy()
 		fmt.Fprint(w, "\nLanguages\n─────────\n")
 		in["python"] = yn("Python 3", true)
@@ -425,7 +413,7 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 		return 1
 	}
 	warnDomains(e.state, e.io.Stderr)
-	// A build an earlier setup left, finished or not, is not this one's.
+	// A directory without a VM definition cannot be resumed.
 	if d := filepath.Join(LimaHome(e.state), building); isDirNoYAML(d) {
 		fmt.Fprintf(e.io.Stderr, "Detected partial VM state at %s (no lima.yaml): cleaning up.\n", d)
 		if err := host.RemoveAllWritable(d); err != nil {
@@ -436,7 +424,17 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 	resume := false
 	if os.Getenv("CLAUDE_CAGE_CONFIG") != "" {
 		previous, err := b.Get(ctx, building)
+		if err != nil && !errors.Is(err, vm.ErrNotFound) {
+			fmt.Fprintf(e.io.Stderr, "Error: could not inspect the unfinished base VM: %s\n", diagnostics.Redact(err.Error()))
+			return 1
+		}
 		resume = err == nil && previous != nil
+		// Begun by another build of agent-vm (#1653): its driver would not
+		// start this disk. Built again, as when not resuming.
+		if resume && previous.DiskFromOtherDriver() {
+			fmt.Fprintf(e.io.Stderr, "The unfinished base VM has a %s disk the %s driver cannot start: building it again.\n", previous.DiskFormat, previous.VMType)
+			resume = false
+		}
 	}
 	if !resume && !e.deleteVM(ctx, building) {
 		return 1
@@ -486,7 +484,11 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 	}
 	stopBase := func() { _ = b.Stop(ctx, building) }
 
-	fmt.Fprintln(e.io.Stdout, "Creating base VM...")
+	if resume {
+		fmt.Fprintln(e.io.Stdout, "Resuming installation in the existing base VM...")
+	} else {
+		fmt.Fprintln(e.io.Stdout, "Creating base VM...")
+	}
 	none := []vm.Mount{}
 	if !resume && !windowed(func(w io.Writer) error {
 		template, err := hostimage.LinuxTemplate(string(e.state))
@@ -518,10 +520,21 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 
 	// The choices as export lines, then the script, on stdin. Without them it
 	// installs the default set.
-	fmt.Fprintln(e.io.Stdout, "Installing packages inside VM...")
+	if !resume {
+		fmt.Fprintln(e.io.Stdout, "Installing packages inside VM...")
+		fmt.Fprintln(log, "Installing packages inside VM...")
+	}
 	if !windowed(func(w io.Writer) error {
+		choices := in.exports()
+		prelude := cageInstallEnv()
+		if prelude != "" {
+			// The mirror and transport may change between attempts. Reuse
+			// installed packages only for the same tools, choices and script.
+			revision := sha256.Sum256([]byte(choices + cage.ToolInstallPrelude() + agentvm.SetupScript))
+			prelude += fmt.Sprintf("\nsetup_revision=%x\n", revision)
+		}
 		code, err := b.Shell(ctx, building, vm.ShellOpts{Args: []string{"bash", "-l"},
-			Stdin: strings.NewReader(cageInstallEnv() + in.exports() + agentvm.SetupScript), Stdout: w, Stderr: w})
+			Stdin: strings.NewReader(prelude + choices + agentvm.SetupScript), Stdout: w, Stderr: w})
 		if err == nil && code != 0 {
 			err = fmt.Errorf("exit status %d", code)
 		}
@@ -539,10 +552,17 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 			// Cage owns this script and its Bash functions. A guest's default
 			// login shell must not change their syntax or reserved variables.
 			shell = "bash"
+			// Preserve progress through a failed desktop install, then remove
+			// it before the completed disk is cloned.
+			user += "\n" + `rm -f "$HOME/.cache/workbench/package-setup" "$HOME/.cache/workbench/package-setup.new"` + "\n"
+			// Write the stage before entering the guest so it survives a
+			// killed caller. Avoid recording custom script content or paths.
+			fmt.Fprintln(log, "Starting second-stage guest setup")
 		}
 		code, err := b.Shell(ctx, building, vm.ShellOpts{Args: []string{shell, "-l"},
 			Stdin: strings.NewReader(env.StripCR(user)), Stdout: e.io.Stdout, Stderr: e.io.Stderr})
 		if err != nil || code != 0 {
+			fmt.Fprintln(log, "Second-stage guest setup failed")
 			fmt.Fprintln(e.io.Stderr, "Error: Custom setup script failed.")
 			stopBase()
 			return 1
@@ -550,6 +570,7 @@ func (e *app) buildBase(ctx context.Context, in install, disk, memory, cpus int)
 	}
 
 	// Ready only once stopped: Lima clones only a stopped instance.
+	fmt.Fprintln(log, "Guest setup complete. Stopping base-building...")
 	if !e.stopVM(ctx, building) {
 		fmt.Fprintf(e.io.Stderr, "Error: the new base VM is set up but did not stop: 'agent-vm stop %s', then 'agent-vm setup' again. The base from before is untouched.\n", building)
 		return 1

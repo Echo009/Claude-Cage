@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 //go:embed cache_maintenance.py
@@ -53,7 +55,7 @@ type cacheMaintenance struct {
 	execute func(context.Context, map[string]any) ([]byte, error)
 }
 
-func (s *Server) registerCacheMaintenance(mux *discoverableMux) {
+func (s *Server) registerCacheMaintenance(mux *desktopclient.DiscoverableMux) {
 	s.registerGuestDiskRecovery(mux, s.guest)
 	care := &cacheMaintenance{execute: s.runCacheMaintenance}
 	mux.HandleFunc("POST /api/environment/cache/inventory", func(w http.ResponseWriter, r *http.Request) { s.cacheMaintenanceAction(care, "inspect", w, r) })

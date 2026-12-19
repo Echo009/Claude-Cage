@@ -1,11 +1,12 @@
 package containerenv
 
 import (
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 func fixtureConfig() Config {

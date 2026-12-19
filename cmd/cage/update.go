@@ -9,9 +9,11 @@ import (
 	"os"
 	"strings"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/appupdate"
-	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 	"golang.org/x/term"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/appupdate"
+	"github.com/Lee-xeo/Claude-Cage/internal/appupdate/managed"
+	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
 
 type hostUpdateOptions struct{ check, assumeYes bool }
@@ -33,7 +35,7 @@ func parseHostUpdateArgs(args []string) (hostUpdateOptions, error) {
 
 func runHostUpdate(ctx context.Context, config string, opts hostUpdateOptions, stdin, stdout, stderr *os.File) error {
 	fmt.Fprintln(stderr, "正在检查 Cage 应用更新…")
-	release, err := appupdate.Check(ctx, config)
+	release, err := managed.Updater().Check(ctx, config)
 	if err != nil {
 		return err
 	}

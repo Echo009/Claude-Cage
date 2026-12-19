@@ -72,6 +72,22 @@ export function savedHopsFromProxy(proxy) {
   return [nodeHop("")];
 }
 
+// Sources of the applied route whose last update failed. A rejected update
+// keeps the old nodes, so the route itself stays valid; the reason belongs next
+// to the route it protects (#1574).
+export function appliedRouteSourceErrors(proxy) {
+  const nodeIDs = new Set(proxy?.route || []);
+  const sourceIDs = new Set();
+  for (const hop of savedHopsFromProxy(proxy)) {
+    if (hop.kind === "node") nodeIDs.add(hop.node_id);
+    else if (hop.source_id) sourceIDs.add(hop.source_id);
+    else hop.node_ids.forEach((id) => nodeIDs.add(id));
+  }
+  return (proxy?.sources || []).filter(
+    (source) => source.error && (sourceIDs.has(source.id) || source.nodes.some((node) => nodeIDs.has(node.id))),
+  );
+}
+
 export function serializeHopsForAPI(hops) {
   const hasAutoGroup = hops.some((hop, i) => i < hops.length - 1 && isMultiNodeHop(hop));
   if (!hasAutoGroup) {

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 )
 
@@ -38,7 +39,7 @@ func DefaultEnvironmentDir(profile string) string {
 	path := filepath.Clean(profile) + "-downloads"
 	if home, err := os.UserHomeDir(); err == nil {
 		defaultProfile := filepath.Join(home, ".claude-cage")
-		if !paths.Equal(profile, defaultProfile) && StorageContains(defaultProfile, profile) {
+		if !paths.Equal(profile, defaultProfile) && storagepath.Contains(defaultProfile, profile) {
 			if relative, err := filepath.Rel(defaultProfile, profile); err == nil {
 				path = filepath.Join(defaultProfile+"-downloads", relative)
 			}
@@ -87,7 +88,7 @@ func InstanceName(profile, workspace string) string {
 		workspace = saved.IdentityDirectory
 	}
 	home := filepath.Join(profile, "state", "lima")
-	_, err := os.Stat(filepath.Join(profile, locationFile))
+	_, err := os.Stat(filepath.Join(profile, storagepath.LocationFile))
 	logical := err == nil
 	if effective, e := ProfileLimaHome(profile, logical); e == nil {
 		home = effective

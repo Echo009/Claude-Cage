@@ -16,19 +16,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 const vaultDomain = "Cage password vault v1"
 const vaultLimit = 4 << 20
 
-type vaultEntry struct {
-	ID       string `json:"id"`
-	Origin   string `json:"origin"`
-	Username string `json:"username"`
-	Password string `json:"password,omitempty"`
-	Updated  string `json:"updated"`
-}
+type vaultEntry = controlapi.VaultEntry
 type vaultData struct {
 	Entries        []vaultEntry      `json:"entries"`
 	Blocked        []string          `json:"blocked"`

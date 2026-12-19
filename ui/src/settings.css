@@ -367,6 +367,9 @@
   align-items: center;
   gap: 6px 10px;
 }
+.settings-page .settings-exit-meta:first-of-type {
+  min-height: 1.5rem;
+}
 .settings-page .settings-exit-meta code {
   font-family: var(--code-font-family);
   font-size: 0.8571rem;

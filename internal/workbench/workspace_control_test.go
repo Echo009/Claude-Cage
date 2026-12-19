@@ -11,30 +11,32 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/desktop"
-	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktop"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 )
 
 func TestHostApprovalsNeverAlwaysEnforcesPerCallConfirmation(t *testing.T) {
 	grants := (&Server{profile: t.TempDir()}).hostGrantStore()
-	if err := grants.grant(hostGrantPlugin+workspaceControlPlugin, []string{}); err != nil {
+	if err := grants.Grant(desktopclient.HostGrantPlugin+workspaceControlPlugin, []string{}); err != nil {
 		t.Fatal(err)
 	}
 
 	asks := 0
-	approvals := newHostApprovals()
-	approvals.grants = grants
-	approvals.permissions = map[string][]string{workspaceControlPlugin: {}}
-	approvals.neverAlways[workspaceControlPlugin+"/"+workspaceControlManageTool] = true
-	approvals.ask = func(ctx context.Context, title, msg string) (desktop.Scope, bool) {
+	approvals := desktopclient.NewHostApprovals()
+	approvals.Grants = grants
+	approvals.Permissions = map[string][]string{workspaceControlPlugin: {}}
+	approvals.NeverAlways[workspaceControlPlugin+"/"+workspaceControlManageTool] = true
+	approvals.Ask = func(ctx context.Context, title, msg string) (desktop.Scope, bool) {
 		asks++
 		// Even if the native dialog returns Always, forceAsk must treat it as Once.
 		return desktop.Always, true
 	}
 
 	// Regular tool respects the plugin-level always-allow grant.
-	if err := approvals.approveTool(context.Background(), hostbridge.ToolRequest{
+	if err := approvals.ApproveTool(context.Background(), hostbridge.ToolRequest{
 		Plugin:    workspaceControlPlugin,
 		Tool:      "workspace_get_status",
 		Arguments: "{}",
@@ -47,7 +49,7 @@ func TestHostApprovalsNeverAlwaysEnforcesPerCallConfirmation(t *testing.T) {
 
 	// Sensitive tool ALWAYS prompts every time despite the plugin-level grant.
 	for want := 1; want <= 2; want++ {
-		if err := approvals.approveTool(context.Background(), hostbridge.ToolRequest{
+		if err := approvals.ApproveTool(context.Background(), hostbridge.ToolRequest{
 			Plugin:    workspaceControlPlugin,
 			Tool:      workspaceControlManageTool,
 			Arguments: `{"action":"reload"}`,

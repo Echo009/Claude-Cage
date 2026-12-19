@@ -45,7 +45,7 @@ func TestDesktopObservedIdentityOwnsExactlyOneInstance(t *testing.T) {
 	}
 }
 
-func TestDesktopSharedDefaultAndDedicatedScopeRebinding(t *testing.T) {
+func TestLegacyNodeDoesNotRestartNumberedDesktop(t *testing.T) {
 	account := claudeAccount{ID: strings.Repeat("a", 24), Source: "managed", Status: "ready", Email: "a@example.org", Organization: "d925ea0c-a17e-42da-88ae-eec3311313d2", ProxyNodeID: strings.Repeat("b", 24)}
 	login := claudeGuestSnapshot{LoggedIn: true, Email: account.Email, Organization: account.Organization}
 	for _, id := range []string{"default", strings.Repeat("f", 24)} {
@@ -54,8 +54,8 @@ func TestDesktopSharedDefaultAndDedicatedScopeRebinding(t *testing.T) {
 			list.PendingDesktop = id
 		}
 		_, dest, restart := list.bindDesktop(id, login)
-		if !restart || dest != id || list.Accounts[0].DesktopInstanceID != id {
-			t.Fatal("dedicated node must apply to the bound physical instance", list)
+		if restart != (id == "default") || dest != id || list.Accounts[0].DesktopInstanceID != id {
+			t.Fatal("only the default instance needs to reopen the existing Code directory", list)
 		}
 		_, _, restart = list.bindDesktop(id, login)
 		if restart {

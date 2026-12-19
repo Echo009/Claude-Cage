@@ -22,6 +22,7 @@ func TestReloadedManualPauseSurvivesAutomaticSubscriptionRefresh(t *testing.T) {
 	for _, record := range []string{"saved", "corrupt", "missing"} {
 		t.Run(record, func(t *testing.T) {
 			original, gate, started, finish := pendingProxyApply(t)
+			serveSubscriptionCore(t, original)
 			pauseProxyNetwork(t, original)
 			intentPath := filepath.Join(original.profile, "network-intent.json")
 			if record == "corrupt" {

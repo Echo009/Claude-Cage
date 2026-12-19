@@ -68,6 +68,10 @@ class ClaudeCLINotInstalled(ValueError):
     pass
 
 
+# Shown in the terminal and matched by the workbench (cliconversation.CLIMissingMessage).
+CLAUDE_MISSING_MESSAGE = "未找到官方 Claude Code CLI，可能是后台自动更新中断。请在“版本与组件”中点击“更新环境工具”重新安装；会话历史已保留"
+
+
 class ClaudeCLIInstalling(ValueError):
     pass
 
@@ -141,6 +145,33 @@ def subject(summary):
     email = summary["email"].strip().lower()
     organization = (summary.get("organization") or "").strip()
     return hashlib.sha256(f"{email}\n{organization}".encode()).hexdigest()
+
+
+def rebind_login(binary, base, expected):
+    """Keep the new Claude login and local history, not unrelated service grants."""
+    config = config_directory(base)
+    path = config / ".credentials.json"
+    if base.name == DEFAULT or not re.fullmatch("[0-9a-f]{64}", expected) or any(linked(p) for p in (base, config, path)):
+        raise ValueError("invalid profile")
+    env = cli_environment(base)
+    original, data = json_snapshot(path)
+    current = identity(binary, env, Path.home())
+    if subject(current) != expected:
+        return {"logged_in": False}
+    # A platform-managed login has no file-backed service grants to separate.
+    if original is None:
+        return current
+    if not data or not isinstance(data.get("claudeAiOauth"), dict):
+        raise ValueError("unknown credential format")
+    oauth = data.pop("claudeAiOauth")
+    if not data:
+        return current
+    # The private backup is outside the active config. Never duplicate the new
+    # subscription token there or send any credential to the controller.
+    if not replace_json(path, {"claudeAiOauth": oauth}, original, base / "private-grants",
+                        backup_data=json_bytes(data)):
+        raise ValueError("login changed")
+    return identity(binary, env, Path.home())
 
 
 def recover_login(binary, target, source_id, expected, *, archive=False):
@@ -737,7 +768,7 @@ def bytes_digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def replace_json(path, data, original, backup):
+def replace_json(path, data, original, backup, *, backup_data=None):
     """Atomically publish JSON unless another writer changed the file since it was read."""
     try:
         current = path.read_bytes()
@@ -746,7 +777,8 @@ def replace_json(path, data, original, backup):
     if current != original:
         return False
     backup_prefix = backup
-    created_backup = write_backup_bytes(backup_prefix, original) if original is not None else None
+    saved = original if backup_data is None else backup_data
+    created_backup = write_backup_bytes(backup_prefix, saved) if saved is not None else None
     path.parent.mkdir(mode=PRIVATE_MODE, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as stream:
         stream.write(json_bytes(data))
@@ -2727,10 +2759,15 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
                 return 0
             raise ValueError("not the default subscription configuration")
     binary = os.environ.get("CAGE_CLI_BINARY") if os.name == "nt" else shutil.which("claude", path=env["PATH"])
-    if not binary:
+    if not binary or _runtime["incomplete_claude_launcher"](binary):
         if _runtime["claude_installing"]():
             raise ClaudeCLIInstalling("Claude is being installed")
         raise ClaudeCLINotInstalled("Claude is not installed")
+    if mode == "rebind-login":
+        if len(rest) != 1:
+            raise ValueError("expected identity required")
+        print(json.dumps(rebind_login(binary, base, rest[0])))
+        return 0
     if mode == "archive-login":
         # Only authentication follows a user who signs into a different account.
         if len(rest) != 2 or base.name == DEFAULT or base.name == rest[0]:
@@ -2792,8 +2829,7 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
                 os.chmod(opener_dir, PRIVATE_MODE)
                 os.symlink(launcher_path, Path(opener_dir) / "xdg-open")
                 env["PATH"] = opener_dir + (os.pathsep + env["PATH"] if env.get("PATH") else "")
-        # Set the handler before spawning so SSH/window closure also disposes
-        # the ephemeral browser and its cookies.
+        # A disconnected PTY still needs to finish its own login request.
         def interrupted(_signum, _frame):
             raise KeyboardInterrupt()
         if hasattr(signal, "SIGHUP"):
@@ -2812,6 +2848,18 @@ def main(args, *, mobile_settings_fd=None, verify_mobile=None):
     if mode in ("run", "native"):
         if os.name != "nt" and (owner_args or scoped or sys.platform == "darwin"):
             env["BROWSER"] = _runtime["launcher"](scoped or OPEN, executable=True, arguments=owner_args, login_config=config_directory(base))
+            if sys.platform.startswith("linux") and owner_args and scoped:
+                # The interactive CLI may invoke xdg-open directly too. The
+                # launcher directory is private and keyed by the launcher body.
+                directory = Path(env["BROWSER"]).with_suffix(".d")
+                directory.mkdir(mode=PRIVATE_MODE, exist_ok=True)
+                opener = directory / "xdg-open"
+                try:
+                    opener.symlink_to(env["BROWSER"])
+                except FileExistsError:
+                    if opener.resolve() != Path(env["BROWSER"]).resolve():
+                        raise ValueError("browser launcher conflict")
+                env["PATH"] = str(directory) + os.pathsep + env.get("PATH", "")
         # Like Desktop, the native CLI must see the account's shared defaults
         # through its profile even for subcommands that accept no extra flags.
         shared_profile_resources(base, desktop=(mode == "native"))
@@ -2860,9 +2908,12 @@ def entrypoint(args):
     except ClaudeCLIInstalling:
         print("Claude Code 正在安装或更新，请等待完成后重试。", file=sys.stderr)
     except ClaudeCLINotInstalled:
-        print("未找到官方 Claude Code CLI，请先在环境中安装后重试。", file=sys.stderr)
+        # The workbench matches the leading clause and shows its localized notice.
+        print(CLAUDE_MISSING_MESSAGE + "。", file=sys.stderr)
     except _runtime["RuntimePathConflict"]:
         print("终端运行路径发生冲突，原数据已保留，请同步环境组件后重试。", file=sys.stderr)
+    except _runtime["LauncherNotExecutable"]:
+        print("无法打开授权页：临时目录和主目录缓存都不允许执行程序，请检查它们的挂载选项（noexec）后重试；现有登录信息已保留。", file=sys.stderr)
     except (OSError, ValueError, subprocess.SubprocessError, TypeError) as error:
         # Record only the exception class and OS error name. The raw exception
         # can contain user paths, credentials, CLI arguments or callback URLs.

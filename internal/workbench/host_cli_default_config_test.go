@@ -27,6 +27,16 @@ func TestCLIKeepsDefaultConfigForPreviouslyArchivedLogin(t *testing.T) {
 		t.Fatalf("upgraded archive did not return to the default configuration: %+v, %v", got, err)
 	}
 
+	// Code keeps its original configuration and Desktop. A web link gets
+	// a reserved browser without reusing the old shared Firefox cookies.
+	if _, err := s.routeAccountCommand(t.Context(), got.ID, "true"); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.loadClaudeAccounts()
+	if err != nil || len(list.Accounts) != 1 || !list.Accounts[0].hasBrowser() || list.Accounts[0].ProfileID != archived.ProfileID || list.Accounts[0].DesktopInstanceID != "" {
+		t.Fatal("launching archived Code displaced the default session", err)
+	}
+
 	// A browser created to check its exit has no verified identity yet.
 	response := request(s, "POST", "/api/claude-account-browsers", s.origin, `{"label":"Another browser"}`, true)
 	if response.Code != http.StatusOK {

@@ -20,9 +20,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/clipboardfiles"
-	"github.com/gorilla/websocket"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestLinuxClipboardCommandFitsWindowsProcessLimit(t *testing.T) {
@@ -222,26 +224,34 @@ func TestClipboardReceiveRequiresProducerCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	var archive bytes.Buffer
-	if err := writeClipboardArchive(&archive, []string{path}); err != nil {
+	if err := desktopclient.WriteClipboardArchive(&archive, []string{path}); err != nil {
 		t.Fatal(err)
 	}
 	for _, status := range []string{"ok", "failed", ""} {
 		t.Run(status, func(t *testing.T) {
 			temp := t.TempDir()
-			t.Setenv("TMPDIR", temp)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/x-tar")
 				w.Header().Set("Trailer", "X-Cage-Clipboard-Status")
 				_, _ = w.Write(archive.Bytes())
 				w.Header().Set("X-Cage-Clipboard-Status", status)
 			}))
 			defer server.Close()
-			response, err := server.Client().Get(server.URL)
-			if err != nil {
-				t.Fatal(err)
+			s := testServer(t)
+			s.remote = desktopclient.NewDesktopGateway(s.profile, &gatewayLocalFixture{endpoint: server})
+			t.Cleanup(s.remote.Close)
+			generation := chooseLocal(t, s.remote.Desktop, s.remote.Desktop.Context().ConnectionID)
+			if got := gatewayRequest(s, "/api/status", generation); got.Code != http.StatusBadGateway {
+				t.Fatal("unrelated archive reached workbench")
+			}
+			response := gatewayRequest(s, "/api/clipboard/files/"+testBrowserFileID, generation).Result()
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("gateway refused clipboard: %v", response.StatusCode)
 			}
 			defer response.Body.Close()
+			t.Setenv("TMPDIR", temp)
 			cache := clipboardfiles.CacheStore{Directory: filepath.Join(t.TempDir(), "records")}
-			selection, err := receiveClipboardArchive(response, cache)
+			selection, err := desktopclient.ReceiveClipboardArchive(response, cache)
 			paths := selection.Paths
 			if status == "ok" {
 				if err != nil || len(paths) != 1 {
@@ -266,7 +276,7 @@ func TestClipboardReceiveRequiresProducerCompletion(t *testing.T) {
 	// Losing the connection before all file bytes arrive must not create a file.
 	response := &http.Response{Body: io.NopCloser(bytes.NewReader(archive.Bytes()[:520])), Trailer: http.Header{"X-Cage-Clipboard-Status": {"ok"}}}
 	cache := clipboardfiles.CacheStore{Directory: filepath.Join(t.TempDir(), "records")}
-	if selection, err := receiveClipboardArchive(response, cache); err == nil || len(selection.Paths) != 0 {
+	if selection, err := desktopclient.ReceiveClipboardArchive(response, cache); err == nil || len(selection.Paths) != 0 {
 		t.Fatal("truncated archive succeeded")
 	}
 }
@@ -285,7 +295,7 @@ func TestSharedClipboardArchivePreservesFilesFoldersAndBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	var wire bytes.Buffer
-	if err := writeClipboardArchive(&wire, []string{folder, filepath.Join(root, "blank.txt")}); err != nil {
+	if err := desktopclient.WriteClipboardArchive(&wire, []string{folder, filepath.Join(root, "blank.txt")}); err != nil {
 		t.Fatal(err)
 	}
 	paths, err := readClipboardArchive(&wire)
@@ -382,7 +392,7 @@ func TestSharedClipboardGuestWebSocketAndFileStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	var archive bytes.Buffer
-	if err := writeClipboardArchive(&archive, []string{folder}); err != nil {
+	if err := desktopclient.WriteClipboardArchive(&archive, []string{folder}); err != nil {
 		t.Fatal(err)
 	}
 	request, _ := http.NewRequest("POST", s.origin+"/api/clipboard/files", &archive)
@@ -434,7 +444,7 @@ func TestSharedClipboardArchiveRejectsTraversalAndLinks(t *testing.T) {
 		{Name: "../escape", Typeflag: tar.TypeReg}, {Name: "/absolute", Typeflag: tar.TypeReg},
 		{Name: "folder/../escape", Typeflag: tar.TypeReg}, {Name: "file:stream", Typeflag: tar.TypeReg},
 		{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "/secret"}, {Name: "hard", Typeflag: tar.TypeLink, Linkname: "other"},
-		{Name: "large", Typeflag: tar.TypeReg, Size: browserFileLimit + 1},
+		{Name: "large", Typeflag: tar.TypeReg, Size: desktopclient.BrowserFileLimit + 1},
 	} {
 		t.Run(header.Name, func(t *testing.T) {
 			var wire bytes.Buffer
@@ -459,7 +469,7 @@ func TestSharedClipboardArchiveRejectsSelectedSymlinks(t *testing.T) {
 		t.Skip(err)
 	}
 	var wire bytes.Buffer
-	if err := writeClipboardArchive(&wire, []string{filepath.Join(root, "link")}); err == nil {
+	if err := desktopclient.WriteClipboardArchive(&wire, []string{filepath.Join(root, "link")}); err == nil {
 		t.Fatal("selected symlink accepted")
 	}
 }

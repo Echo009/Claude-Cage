@@ -55,6 +55,9 @@ var cliChannelBundle = sync.OnceValue(func() []byte {
 // Exit status of the bootstrap when this helper version is not yet installed.
 const cliChannelMissing = 75
 
+// Exit status of cli_channel.py when the guest has no runnable Claude Code.
+const cliChannelClaudeMissing = 77
+
 // cliChannelTimeout bounds each helper install and each channel attempt. A
 // guest answers within a second or two; tests that run the helper on a loaded
 // host interpreter raise it.
@@ -191,6 +194,26 @@ os.execv(sys.executable,[sys.executable,"-I",str(p),*sys.argv[1:]])
 	return shellescape.QuoteCommand([]string{"python3", "-I", "-c", bootstrap, mode, argument})
 }
 
+// The traceback can include account paths, prompts and arbitrary exception
+// text. Only recognize a fixed set of exception types on the final line.
+func discoveryException(stderr []byte) string {
+	stderr = bytes.TrimSpace(stderr)
+	last := stderr[bytes.LastIndexByte(stderr, '\n')+1:]
+	name, _, ok := strings.Cut(string(last), ":")
+	if ok {
+		switch name {
+		case "json.decoder.JSONDecodeError", "JSONDecodeError":
+			return " exception=JSONDecodeError"
+		case "subprocess.TimeoutExpired", "TimeoutExpired":
+			return " exception=TimeoutExpired"
+		case "PermissionError", "FileNotFoundError", "OSError", "UnicodeDecodeError", "UnicodeEncodeError",
+			"ValueError", "TypeError", "KeyError", "AttributeError", "OverflowError":
+			return " exception=" + name
+		}
+	}
+	return ""
+}
+
 func (s *Server) runCLIChannel(parent context.Context, mode string, input any, output any) error {
 	started := time.Now()
 	epoch, ok := s.account.access()
@@ -258,6 +281,12 @@ func (s *Server) runCLIChannel(parent context.Context, mode string, input any, o
 	if exit == 76 { // cli_channel.py could not find Claude while the installer held its lock.
 		return errors.New(claudeInstallPendingMessage)
 	}
+	if exit == cliChannelClaudeMissing {
+		// No installer is running and the CLI is missing.
+		// Lists keep the saved sessions under this notice (#1490).
+		_ = diagnostics.New(s.profile).Record("warn", "cli-channel", fmt.Sprintf("operation=%s failure=claude_missing", mode))
+		return errors.New(claudeMissingMessage)
+	}
 	if err != nil || json.Unmarshal(result.Bytes(), output) != nil {
 		failure := "guest_response"
 		message := "电脑未能读取会话状态，聊天记录已保留。"
@@ -271,7 +300,11 @@ func (s *Server) runCLIChannel(parent context.Context, mode string, input any, o
 		}
 		// Record transport and protocol evidence without terminal output,
 		// prompts, account paths or raw SSH/Python error messages.
-		_ = diagnostics.New(s.profile).Record("warn", "cli-channel", fmt.Sprintf("operation=%s failure=%s exit=%d elapsed_ms=%d context=%v output_bytes=%d stderr_bytes=%d shared=%t", mode, failure, exit, time.Since(started).Milliseconds(), lastCtxErr, result.Len(), len(stderr.data), sent))
+		detail := ""
+		if mode == "discover" && failure == "guest_command" && exit == 1 {
+			detail = discoveryException(stderr.data)
+		}
+		_ = diagnostics.New(s.profile).Record("warn", "cli-channel", fmt.Sprintf("operation=%s failure=%s exit=%d elapsed_ms=%d context=%v output_bytes=%d stderr_bytes=%d shared=%t%s", mode, failure, exit, time.Since(started).Milliseconds(), lastCtxErr, result.Len(), len(stderr.data), sent, detail))
 		return errors.New(message)
 	}
 	return nil
@@ -421,6 +454,10 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 		next.Active = item.Active
 		next.Title, next.GuestConfig, next.Connection = item.Title, item.Config, item.Connection
 		next.GuestWorkspace = item.Workspace
+		if newRecord {
+			// /clear in a worktree terminal starts a new CLI session there.
+			next.Worktree = discoveredTerminalWorktree(item.Workspace, matched)
+		}
 		var terminal *terminalSession
 		if item.ExternalRunning {
 			next.TerminalID = ""
@@ -428,6 +465,13 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 			terminal = s.terminals.forConversation(item.Connection)
 			if terminal != nil {
 				next.TerminalID = terminal.id
+				// /clear keeps this PTY and starts a new CLI session. The new
+				// record has no switch_policy; keep the authorization the
+				// terminal was already using. An empty policy still falls
+				// back to the global scheduling policy at handoff time.
+				if next.SwitchPolicy == "" {
+					next.SwitchPolicy = inheritedSwitchPolicy(terminal, byID, next.ID)
+				}
 			}
 		}
 		next.UpdatedAt = time.UnixMilli(int64(item.UpdatedAt * 1000)).UTC()
@@ -443,7 +487,9 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 		if terminal != nil {
 			terminal.mu.Lock()
 			terminal.sharedID = record.ID
+			terminal.conversationEnded = !item.Running
 			terminal.paused = next.Paused
+			terminal.worktree = record.Worktree
 			terminal.mu.Unlock()
 		}
 		m.catalog[record.ID] = record.summary()
@@ -484,6 +530,26 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 	m.desktop = desktop
 	completed = true
 	return nil
+}
+
+// inheritedSwitchPolicy is the switch_policy of the session this terminal
+// served before recordID. The same session, a missing record, or a policy
+// that was never set yields an empty result.
+func inheritedSwitchPolicy(terminal *terminalSession, sessions map[string]*mobileRecord, recordID string) string {
+	if terminal == nil {
+		return ""
+	}
+	terminal.mu.Lock()
+	previousID := terminal.sharedID
+	terminal.mu.Unlock()
+	if previousID == "" || previousID == recordID {
+		return ""
+	}
+	previous := sessions[previousID]
+	if previous == nil || !validSwitchPolicy(previous.SwitchPolicy) {
+		return ""
+	}
+	return previous.SwitchPolicy
 }
 
 func (s *Server) terminalConversationView(ctx context.Context, id string) (mobileSession, error) {
@@ -739,7 +805,12 @@ func (s *Server) terminalConversationAction(ctx context.Context, id string, inpu
 	return s.terminalConversationView(ctx, id)
 }
 
-func (s *Server) prepareTerminalConversation(workspace string, selection claudeSelection, existing string, autoHandoff *bool, terminalID string) (string, *mobileRecord, error) {
+// worktree is a validated Claude Code worktree name for a new conversation
+// only; an existing conversation keeps the worktree recorded at its creation.
+func (s *Server) prepareTerminalConversation(workspace string, selection claudeSelection, existing string, autoHandoff *bool, terminalID string, worktree string) (string, *mobileRecord, error) {
+	if worktree != "" && (existing != "" || !validTerminalWorktree(worktree)) {
+		return "", nil, errTerminalWorktreeKind
+	}
 	directories, err := s.projectAdditionalDirectories(workspace)
 	if err != nil {
 		return "", nil, err
@@ -773,11 +844,34 @@ func (s *Server) prepareTerminalConversation(workspace string, selection claudeS
 	if selection.ID == "" && selection.Subject == "" {
 		selection.GuestID = ""
 	}
+	if existing != "" && record.Account == selection {
+		if a := list.find(selection.ID); a != nil && a.Source == "managed" && a.Status == "changed" && a.guestID() == selection.GuestID {
+			return "", nil, errClaudeNeedsLogin
+		}
+		selection = list.resumeSelection(selection)
+		if selection != record.Account {
+			record.AccountFailure = ""
+		}
+	}
 	prefix, err := mobileLaunchArgs(launcher, selection)
 	if err != nil {
 		return "", nil, err
 	}
+	// Decide the directory before changing the record: a refused reopen
+	// leaves it exactly as it was.
+	probe := *record
+	if existing == "" {
+		probe.Worktree = worktree
+	}
+	directory, launchWorktree, err := terminalWorktreeLaunch(&probe, guestPath(workspace))
+	if err != nil {
+		return "", nil, err
+	}
+	if launchWorktree != "" && launcher != "claude" {
+		return "", nil, errTerminalWorktreeLauncher
+	}
 	record.Terminal, record.Account, record.Launcher = true, selection, launcher
+	record.Worktree = probe.Worktree
 	if record.SwitchPolicy == "" {
 		record.SwitchPolicy = list.Scheduling.SwitchPolicy
 		if existing == "" && autoHandoff != nil {
@@ -797,6 +891,7 @@ func (s *Server) prepareTerminalConversation(workspace string, selection claudeS
 		record.Connection = record.Switch.ID
 	}
 	payload := map[string]any{"id": record.Connection, "session_id": record.CLIID, "prefix": prefix, "config": record.GuestConfig}
+	record.bindTerminalWorktree(payload)
 	if s.codexWindow() != "" && !isClientMountPath(workspace) {
 		payload["codex_enabled"] = true
 	}
@@ -812,14 +907,15 @@ func (s *Server) prepareTerminalConversation(workspace string, selection claudeS
 		payload["switch_id"] = record.Switch.ID
 		payload["continue_after_switch"] = record.Switch.Continue
 	}
+	if launchWorktree != "" {
+		// A fresh launch only: the guest adds the literal pair
+		// ["--worktree", name]. Resume and handoff run in the recorded worktree.
+		payload["worktree"] = launchWorktree
+	}
 	data, _ := json.Marshal(payload)
 	record.CanSend = new(bool)
 	record.ConnectionNotice = ""
 	body := "exec " + cliChannelCommand("terminal", string(data))
-	directory := record.GuestWorkspace
-	if directory == "" {
-		directory = guestPath(workspace)
-	}
 	record.GuestWorkspace = directory
 	if err := writePrivate(mobileRecordPath(s.profile, id), record); err != nil {
 		return "", nil, err

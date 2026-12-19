@@ -35,7 +35,9 @@ function formatVisitTime(timestamp, locale) {
   }
 }
 
-export function BrowserHistory({ ready, onOpen, shortcuts = true, menu = false, returnFocusRef }) {
+export const defaultHistory = input => api("/browser/history", input);
+
+export function BrowserHistory({ ready, requestHistory, onOpen, shortcuts = true, menu = false, returnFocusRef }) {
   const tr = useTranslation();
   const locale = activeInterfaceLanguage();
   const [open, setOpen] = useState(false);
@@ -56,7 +58,7 @@ export function BrowserHistory({ ready, onOpen, shortcuts = true, menu = false, 
     setLoading(true);
     setError("");
     try {
-      const result = await api("/browser/history", { mode: "list", query: text, limit: 150 });
+      const result = await requestHistory({ mode: "list", query: text, limit: 150 });
       if (seq !== seqRef.current) return;
       setItems(Array.isArray(result?.items) ? result.items : []);
     } catch (e) {
@@ -65,10 +67,13 @@ export function BrowserHistory({ ready, onOpen, shortcuts = true, menu = false, 
     } finally {
       if (seq === seqRef.current) setLoading(false);
     }
-  }, [tr]);
+  }, [tr, requestHistory]);
 
   const show = useCallback(() => {
     if (!ready) return;
+    setItems(null);
+    setError("");
+    setQuery("");
     setClearing(false);
     setOpen(true);
   }, [ready]);
@@ -91,7 +96,7 @@ export function BrowserHistory({ ready, onOpen, shortcuts = true, menu = false, 
   useEffect(() => {
     if (!open) return;
     const timer = setTimeout(() => { void load(query); }, query ? 160 : 0);
-    return () => clearTimeout(timer);
+    return () => { clearTimeout(timer); seqRef.current++; };
   }, [open, query, load]);
 
   useEffect(() => {
@@ -115,7 +120,7 @@ export function BrowserHistory({ ready, onOpen, shortcuts = true, menu = false, 
     setSaving(true);
     setError("");
     try {
-      await api("/browser/history", { mode: "delete", url });
+      await requestHistory({ mode: "delete", url });
       setItems(prev => (prev || []).filter(item => item.url !== url));
     } catch (e) {
       setError(e.message);
@@ -129,7 +134,7 @@ export function BrowserHistory({ ready, onOpen, shortcuts = true, menu = false, 
     setSaving(true);
     setError("");
     try {
-      await api("/browser/history", { mode: "clear", range });
+      await requestHistory({ mode: "clear", range });
       setClearing(false);
       await load(query);
     } catch (e) {

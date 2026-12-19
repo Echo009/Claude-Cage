@@ -9,7 +9,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 // moveTestStorage moves the profile's environment storage the way the

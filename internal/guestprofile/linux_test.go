@@ -91,6 +91,10 @@ func TestVirGLSetupRefreshesIndexesOnlyWhenPackagesMissing(t *testing.T) {
 		t.Fatalf("VirGL setup block not rendered: %s", rendered)
 	}
 
+	apt, err := os.ReadFile("../cage/guest-apt.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
 	hostTools := []string{"cat", "env", "find", "grep", "sh", "sleep", "test"}
 	hostPaths := make(map[string]string, len(hostTools))
 	for _, name := range hostTools {
@@ -239,7 +243,7 @@ esac`,
 				}
 			}
 
-			script := virgl
+			script := "cage_apt_lock_wait=3\n" + string(apt) + "\n" + virgl
 			script = strings.ReplaceAll(script, "/usr/bin/Xtigervnc", `"$FIXTURE/bin/Xtigervnc"`)
 			script = strings.ReplaceAll(script, "/dev/dri/renderD128", "/dev/null")
 			script = strings.ReplaceAll(script, "/var/lib/apt/lists", `"$FIXTURE/lists"`)

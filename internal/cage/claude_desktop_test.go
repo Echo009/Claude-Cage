@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -222,26 +223,17 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 	if err := os.WriteFile(scriptPath, []byte(desktopAuthBrowser), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(runtimeDir, "browser-language"), []byte("ja-JP\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	capture := filepath.Join(dir, "capture.json")
-	fakeChromium := "#!" + py + "\nimport json, os, pathlib, sys\n" +
-		"profile = ''\n" +
-		"for arg in sys.argv[1:]:\n" +
-		"    if arg.startswith('--user-data-dir='):\n" +
-		"        profile = arg.split('=', 1)[1]\n" +
-		"prefs = {}\n" +
-		"p = pathlib.Path(profile) / 'Default' / 'Preferences'\n" +
-		"if p.is_file():\n" +
-		"    prefs = json.loads(p.read_text(encoding='utf-8'))\n" +
+	fakeFirefox := "#!" + py + "\nimport json, os, pathlib, sys\n" +
+		"profile = pathlib.Path(sys.argv[sys.argv.index('--profile')+1])\n" +
+		"prefs = (profile / 'user.js').read_text() if (profile / 'user.js').exists() else ''\n" +
 		"cage_keys = sorted(k for k in os.environ if k.upper().startswith('CAGE_'))\n" +
 		"pathlib.Path(os.environ['TEST_CAPTURE']).write_text(json.dumps({'args': sys.argv[1:], 'prefs': prefs, 'cage_keys': cage_keys, 'tz': os.environ.get('TZ', '')}), encoding='utf-8')\n"
-	if err := os.WriteFile(filepath.Join(bin, "chromium"), []byte(fakeChromium), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(bin, "firefox-esr"), []byte(fakeFirefox), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
-	runCase := func(targetURL string) (args []string, prefs map[string]any, cageKeys []string, tz string) {
+	runCase := func(targetURL string) (args []string, prefs string, cageKeys []string, tz string) {
 		t.Helper()
 		_ = os.Remove(capture)
 		cmd := exec.Command(py, "-I", scriptPath, targetURL)
@@ -249,6 +241,7 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 			"PATH=" + bin + ":/usr/bin:/bin",
 			"HOME=" + home,
 			"XDG_RUNTIME_DIR=" + runtimeDir,
+			"LANG=en_US.UTF-8",
 			"TZ=Asia/Tokyo",
 			"CAGE_LANGUAGE=en-US",
 			"CAGE_INTERNAL_MARKER=leak",
@@ -262,10 +255,10 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 			t.Fatalf("capture missing: %v", err)
 		}
 		var got struct {
-			Args     []string       `json:"args"`
-			Prefs    map[string]any `json:"prefs"`
-			CageKeys []string       `json:"cage_keys"`
-			TZ       string         `json:"tz"`
+			Args     []string `json:"args"`
+			Prefs    string   `json:"prefs"`
+			CageKeys []string `json:"cage_keys"`
+			TZ       string   `json:"tz"`
 		}
 		if err := json.Unmarshal(raw, &got); err != nil {
 			t.Fatal(err)
@@ -273,59 +266,43 @@ func TestDesktopAuthBrowserHardeningAndNoIncognito(t *testing.T) {
 		return got.Args, got.Prefs, got.CageKeys, got.TZ
 	}
 
-	// Sign-in URL uses a disposable profile dir in XDG_RUNTIME_DIR, never --incognito,
-	// applies WebRTC/QUIC/AutomationControlled/lang flags, and strips CAGE_* env vars.
+	fresh, initial, _, _ := runCase("https://claude.ai/login")
+	if initial != "" || strings.Contains(strings.Join(fresh, " "), "--lang=") {
+		t.Fatalf("default Firefox locale was overridden: %v %v", fresh, initial)
+	}
 	args, prefs, cageKeys, tz := runCase("https://claude.ai/oauth/authorize?state=test")
 	joined := strings.Join(args, " ")
-	for _, want := range []string{
-		"--disable-quic",
-		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-		"--disable-blink-features=AutomationControlled",
-		"--lang=ja-JP",
-		"--user-data-dir=" + filepath.Join(runtimeDir, "login-"),
-	} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("sign-in args missing %q: %v", want, args)
-		}
-	}
-	if strings.Contains(joined, "--accept-lang") {
-		t.Fatalf("sign-in args override the language list from the profile: %v", args)
-	}
-	if strings.Contains(joined, "--incognito") {
-		t.Fatalf("sign-in args must not enable --incognito: %v", args)
+	if !strings.Contains(joined, "--profile "+filepath.Join(home, ".mozilla/firefox/default")) || strings.Contains(joined, "--private") || strings.Contains(joined, "--remote-debugging") {
+		t.Fatalf("expected persistent interactive Firefox: %v", args)
 	}
 	if len(cageKeys) != 0 {
-		t.Fatalf("CAGE_* env leaked into chromium: %v", cageKeys)
+		t.Fatalf("CAGE_* env leaked into firefox-esr: %v", cageKeys)
 	}
 	if tz != "Asia/Tokyo" {
 		t.Fatalf("TZ not preserved: %q", tz)
 	}
-	intl, _ := prefs["intl"].(map[string]any)
-	if intl["accept_languages"] != "ja-JP,ja" || intl["selected_languages"] != "ja-JP,ja" {
-		t.Fatalf("unexpected Preferences intl: %+v", prefs)
+	if prefs != "" {
+		t.Fatalf("unexpected Firefox preferences: %s", prefs)
 	}
-	// Temp profile must be cleaned up after sign-in browser exits.
+	// Sign-in must not create any disposable profile.
 	matches, _ := filepath.Glob(filepath.Join(runtimeDir, "login-*"))
 	if len(matches) != 0 {
 		t.Fatalf("temporary sign-in profile was not cleaned up: %v", matches)
 	}
 
-	// Regular URL reuses HOME/.config/chromium with the same hardening flags.
-	regArgs, _, regCageKeys, _ := runCase("https://example.org/docs")
-	regJoined := strings.Join(regArgs, " ")
-	for _, want := range []string{
-		"--user-data-dir=" + filepath.Join(home, ".config/chromium"),
-		"--disable-quic",
-		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-		"--disable-blink-features=AutomationControlled",
-		"--lang=ja-JP",
-	} {
-		if !strings.Contains(regJoined, want) {
-			t.Fatalf("regular args missing %q: %v", want, regArgs)
-		}
+	profile := filepath.Join(home, ".mozilla/firefox/default/user.js")
+	if err := os.WriteFile(profile, []byte(`user_pref("browser.zoom.siteSpecific", false);`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	regArgs, regPrefs, regCageKeys, _ := runCase("https://example.org/docs")
+	if len(regArgs) == 0 || !slices.Equal(regArgs[:len(regArgs)-1], args[:len(args)-1]) {
+		t.Fatalf("regular and login browser options differ: %v vs %v", regArgs, args)
+	}
+	if !strings.Contains(regPrefs, "browser.zoom.siteSpecific") {
+		t.Fatal("lost unrelated preferences")
 	}
 	if len(regCageKeys) != 0 {
-		t.Fatalf("CAGE_* env leaked into regular chromium: %v", regCageKeys)
+		t.Fatalf("CAGE_* env leaked into regular firefox-esr: %v", regCageKeys)
 	}
 }
 
@@ -525,7 +502,7 @@ func TestDesktopAuthBrowserRoutesClaudeDesktopUpdateLink(t *testing.T) {
 		url            string
 		directExit     int
 		nsenterExit    int
-		wantChromium   bool
+		wantFirefox    bool
 		wantOpenerCall bool
 		wantSudoCall   bool
 	}{
@@ -548,14 +525,14 @@ func TestDesktopAuthBrowserRoutesClaudeDesktopUpdateLink(t *testing.T) {
 			opener := filepath.Join(dir, "xdg-open")
 			openerLog := filepath.Join(dir, "opener.log")
 			sudoLog := filepath.Join(dir, "sudo.log")
-			chromeLog := filepath.Join(dir, "chromium.log")
+			chromeLog := filepath.Join(dir, "firefox-esr.log")
 			if err := os.WriteFile(opener, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TEST_OPENER_LOG\"\nexit \"$TEST_DIRECT_EXIT\"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TEST_SUDO_LOG\"\nexit \"$TEST_NSENTER_EXIT\"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(bin, "chromium"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TEST_CHROME_LOG\"\n"), 0o755); err != nil {
+			if err := os.WriteFile(filepath.Join(bin, "firefox-esr"), []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TEST_CHROME_LOG\"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			scriptPath := filepath.Join(dir, "desktop-auth-browser.py")
@@ -592,8 +569,8 @@ func TestDesktopAuthBrowserRoutesClaudeDesktopUpdateLink(t *testing.T) {
 			if tc.wantSudoCall && (!strings.Contains(string(sudoOut), "nsenter --net=/proc/1/ns/net") || !strings.Contains(string(sudoOut), "--desktop-update")) {
 				t.Fatalf("unexpected sudo args: %q", sudoOut)
 			}
-			if (len(chromeOut) > 0) != tc.wantChromium {
-				t.Fatalf("chromium launched=%v (%q), want %v", len(chromeOut) > 0, chromeOut, tc.wantChromium)
+			if (len(chromeOut) > 0) != tc.wantFirefox {
+				t.Fatalf("firefox-esr launched=%v (%q), want %v", len(chromeOut) > 0, chromeOut, tc.wantFirefox)
 			}
 		})
 	}
@@ -605,10 +582,12 @@ func TestClaudeDesktopInstallerGuardsRunningAccountDesktop(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		browserOnly bool
+		pluginApp   bool
 		wantBlocked bool
 	}{
-		{"running-account-desktop-blocked", false, true},
-		{"browser-only-account-allowed", true, false},
+		{name: "running-account-desktop-blocked", wantBlocked: true},
+		{name: "browser-only-account-allowed", browserOnly: true},
+		{name: "running-plugin-allowed", pluginApp: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -622,6 +601,15 @@ func TestClaudeDesktopInstallerGuardsRunningAccountDesktop(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			apps := filepath.Join(dir, "apps")
+			if tc.pluginApp {
+				if err := os.MkdirAll(filepath.Join(apps, id), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(apps, id, "app.json"), []byte(`{"command":["/usr/bin/example"]}`), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			commands := map[string]string{
 				"flock":     "#!/bin/sh\nexit 0\n",
 				"systemctl": "#!/bin/sh\nif [ \"$3\" = desktop-" + id + ".service ]; then exit 0; fi\nexit 3\n",
@@ -632,7 +620,7 @@ func TestClaudeDesktopInstallerGuardsRunningAccountDesktop(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			script := strings.ReplaceAll(claudeDesktopInstall, "/run/", runRoot+"/")
+			script := strings.NewReplacer("/run/", runRoot+"/", "/usr/local/lib/desktop-apps/", apps+"/").Replace(ClaudeDesktopInstallScript())
 			cmd := exec.Command("bash", "-s")
 			cmd.Stdin = strings.NewReader(script)
 			cmd.Env = append(os.Environ(), "HOME="+dir, "PATH="+dir+":"+os.Getenv("PATH"))
@@ -643,6 +631,9 @@ func TestClaudeDesktopInstallerGuardsRunningAccountDesktop(t *testing.T) {
 			blocked := strings.Contains(string(out), "请先保存工作并关闭 Claude Desktop")
 			if blocked != tc.wantBlocked {
 				t.Fatalf("blocked=%v, want %v; output: %s", blocked, tc.wantBlocked, out)
+			}
+			if !blocked && !strings.Contains(string(out), "Unsupported desktop architecture") {
+				t.Fatalf("installer did not reach the architecture check: %s", out)
 			}
 		})
 	}

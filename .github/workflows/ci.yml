@@ -52,7 +52,7 @@ jobs:
           node scripts/check-script-syntax.mjs
           node scripts/check-version.mjs
           node scripts/check-native-actions.mjs
-          node --test scripts/check-script-syntax.test.mjs scripts/release-version.test.mjs scripts/release-control.test.mjs scripts/prepare-release-assets.test.mjs scripts/esigner.test.mjs scripts/contribution-invite.test.mjs scripts/issue-system-labels.test.mjs scripts/fetch-build-artifact.test.mjs scripts/is-main-module.test.mjs scripts/bundle-qemu-sources.test.mjs scripts/agent-bootstrap.test.mjs scripts/npm-launcher.test.mjs scripts/macos-build-env.test.mjs scripts/proxy-core.test.mjs scripts/test-proxy-core.test.mjs scripts/package-size-report.test.mjs
+          node --test scripts/check-script-syntax.test.mjs scripts/release-version.test.mjs scripts/release-control.test.mjs scripts/prepare-release-assets.test.mjs scripts/esigner.test.mjs scripts/contribution-invite.test.mjs scripts/issue-system-labels.test.mjs scripts/fetch-build-artifact.test.mjs scripts/is-main-module.test.mjs scripts/bundle-qemu-sources.test.mjs scripts/bundle-cloud-kit.test.mjs scripts/agent-bootstrap.test.mjs scripts/npm-launcher.test.mjs scripts/macos-build-env.test.mjs scripts/ui-install.test.mjs scripts/proxy-core.test.mjs scripts/test-proxy-core.test.mjs scripts/package-size-report.test.mjs scripts/mobile-build.test.mjs mobile/android/request-codes.test.mjs deploy/cloud/identity-cleanup.test.mjs
           pwsh -NoProfile -File scripts/test-windows-signing.ps1
       - name: Validate workflow syntax
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.11 -color
@@ -70,32 +70,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - name: Install isolation and display tools
+      - name: Test Firefox ESR popups and phone sessions in an isolated Debian guest
         run: |
-          printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\nAcquire::ForceIPv4 "true";\n' | sudo tee /etc/apt/apt.conf.d/80-ci-retries >/dev/null
-          if [ -f /etc/apt/apt-mirrors.txt ]; then
-            existing=$(cat /etc/apt/apt-mirrors.txt)
-            {
-              printf '%s\n' \
-                http://mirrors.edge.kernel.org/ubuntu/ \
-                http://mirrors.mit.edu/ubuntu/ \
-                http://mirror.math.princeton.edu/pub/ubuntu/
-              printf '%s\n' "$existing"
-            } | awk 'NF && !seen[$0]++' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
-          fi
-          sudo apt-get update && sudo apt-get install -y bubblewrap xvfb
-      - name: Test real Chromium popups through the guest browser controller
-        run: |
-          prefix="$RUNNER_TEMP/popup-playwright"
-          npm install --prefix "$prefix" --no-save --ignore-scripts playwright-core@1.65.0
-          node "$prefix/node_modules/playwright-core/cli.js" install --with-deps chromium
-          CAGE_BROWSER_TEST_CHROMIUM="$(node --input-type=module -e "const { chromium } = await import(process.argv[1]); console.log(chromium.executablePath());" "$prefix/node_modules/playwright-core/index.mjs")"
-          test -x "$CAGE_BROWSER_TEST_CHROMIUM" || { echo 'Chromium is required; popup tests must not skip.' >&2; exit 1; }
-          export CAGE_BROWSER_TEST_CHROMIUM
-          xvfb-run -a node --test internal/cage/browser-popup.integration.mjs
+          docker build -t browser-fixture - <<'DOCKERFILE'
+          FROM node:24-trixie-slim
+          RUN apt-get update && apt-get install -y --no-install-recommends firefox-esr xvfb xauth openbox x11-utils xdotool xsettingsd fonts-liberation \
+            && install -d -o node -g node /home/cage-browser /etc/workbench
+          ENV HOME=/home/cage-browser CAGE_POPUP_FIXTURE=1 CAGE_TEST_FIREFOX=/usr/bin/firefox-esr
+          USER node
+          DOCKERFILE
+          # xvfb-run must not be PID 1 or it waits indefinitely for Xvfb readiness.
+          docker run --rm --init --network none --shm-size=512m -v "$PWD/internal/cage:/project:ro" browser-fixture \
+            xvfb-run -a node --test --test-concurrency=1 /project/browser-popup.integration.mjs /project/browser-phone.test.mjs
   linux-integration:
     needs: workflow-checks
     # A hosted VM, not a container: the proxy lifecycle binds a physical

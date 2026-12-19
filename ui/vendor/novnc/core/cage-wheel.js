@@ -31,12 +31,13 @@ export function cageWheelNotched(event) {
 
 // Convert accumulated wheel delta into discrete VNC button steps without
 // discarding fast-spin velocity or page-scroll distance.
-export function cageStepWheelCount(accumulated, stepSize, maxSteps = 8) {
-    if (!(stepSize > 0) || Math.abs(accumulated) < stepSize) {
+export function cageStepWheelCount(accumulated, stepSize, maxSteps = 8, nearest = false) {
+    const distance = Math.abs(accumulated) / stepSize;
+    const rawSteps = nearest ? Math.round(distance) : Math.trunc(distance);
+    if (!(stepSize > 0) || !rawSteps) {
         return { steps: 0, direction: 0, remainder: accumulated };
     }
     const direction = Math.sign(accumulated);
-    const rawSteps = Math.trunc(Math.abs(accumulated) / stepSize);
     const steps = Math.min(maxSteps, rawSteps);
     const remainder = rawSteps > maxSteps ? 0 : accumulated - direction * steps * stepSize;
     return { steps, direction, remainder };

@@ -6,6 +6,24 @@ import (
 	"time"
 )
 
+// AccountDesktopRunningScript is shared by the status query and installer.
+// Numbered Claude sessions and plugin apps use the same unit name format.
+// Only the latter have an installation record owned by root.
+const AccountDesktopRunningScript = `
+account_desktop_running() (
+  for dir in /run/desktop-*; do
+    [ -d "$dir" ] || continue
+    id=${dir#/run/desktop-}
+    [ "${#id}" = 24 ] || continue
+    case "$id" in *[!0-9a-f]*) continue ;; esac
+    [ -f "$dir/browser-only" ] && continue
+    [ -s "/usr/local/lib/desktop-apps/$id/app.json" ] && continue
+    if systemctl is-active --quiet "desktop-$id.service"; then return 0; fi
+  done
+  return 1
+)
+`
+
 //go:embed claude-desktop-install.sh
 var claudeDesktopInstall string
 
@@ -52,19 +70,73 @@ var desktopIdentity string
 //go:embed desktop-history.py
 var desktopHistory string
 
+// DesktopHistoryScript also runs on already-open displays, which can still
+// have an earlier helper installed when the controller is upgraded.
+func DesktopHistoryScript() string { return desktopHistory }
+
 //go:embed desktop-auth-browser.py
 var desktopAuthBrowser string
 
+//go:embed account-tabs.mjs
+var accountTabs string
+
+//go:embed tab-host.mjs
+var tabHost string
+
+//go:embed tab-extension/manifest.json
+var tabManifest string
+
+//go:embed tab-extension/background.js
+var tabBackground string
+
+// Xvnc exposes wheel buttons, not smooth axes. Subdivide one native notch
+// into smaller ones and let the viewer supply the trackpad's own inertia.
+const BrowserWheelDivisor = 10
+
+// Build the Debian system extension from the embedded files. Publish the
+// complete archive atomically; another account may be starting concurrently.
+func accountExtensionScript() string {
+	return "sudo python3 -I - <<'TAB_EXTENSION'\n" +
+		"wheel_percent = " + strconv.Itoa(100/BrowserWheelDivisor) + "\n" +
+		"manifest = " + strconv.Quote(tabManifest) + "\n" +
+		"background = " + strconv.Quote(tabBackground) + "\n" + `
+from pathlib import Path
+import json, os, tempfile, zipfile
+directory = Path('/usr/local/share/browser-extensions')
+directory.mkdir(mode=0o755, parents=True, exist_ok=True)
+target = directory / (json.loads(manifest)['browser_specific_settings']['gecko']['id'] + '.xpi')
+with tempfile.NamedTemporaryFile(dir=directory, delete=False) as out:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("manifest.json", manifest)
+        archive.writestr("background.js", background)
+    os.fchmod(out.fileno(), 0o644)
+os.replace(out.name, target)
+# Firefox defaults are scoped to the display by its mount namespace.
+# A user's explicit preferences still take precedence.
+with tempfile.NamedTemporaryFile(mode="w", dir=directory.parent, delete=False) as out:
+    for axis in ("x", "y"):
+        out.write(f'pref("mousewheel.default.delta_multiplier_{axis}", {wheel_percent});\n')
+    out.write('pref("general.smoothScroll.mouseWheel", false);\n')
+    os.fchmod(out.fileno(), 0o644)
+os.replace(out.name, directory.parent / 'browser-wheel.js')
+TAB_EXTENSION
+`
+}
+
 // AccountBrowserSupportScript installs the account Desktop's browser opener.
 func AccountBrowserSupportScript() string {
-	return "sudo tee /usr/local/lib/desktop-finish.sh >/dev/null <<'DESKTOP_FINISH'\n" + desktopFinish + "\nDESKTOP_FINISH\n" +
+	return firefoxSupportScript() + accountExtensionScript() +
+		"sudo tee /usr/local/lib/tab-host.mjs >/dev/null <<'TAB_HOST'\n" + tabHost + "\nTAB_HOST\nsudo chmod 0755 /usr/local/lib/tab-host.mjs\n" +
+		"sudo tee /usr/local/lib/browser-login.mjs >/dev/null <<'CAGE_BROWSER_LOGIN'\n" + browserLogin + "\nCAGE_BROWSER_LOGIN\n" +
+		"sudo tee /usr/local/lib/browser-history.mjs >/dev/null <<'CAGE_BROWSER_HISTORY'\n" + browserHistory + "\nCAGE_BROWSER_HISTORY\n" +
+		"sudo tee /usr/local/lib/account-tabs.mjs >/dev/null <<'ACCOUNT_TABS'\n" + accountTabs + "\nACCOUNT_TABS\n" +
+		"sudo tee /usr/local/lib/desktop-finish.sh >/dev/null <<'DESKTOP_FINISH'\n" + desktopFinish + "\nDESKTOP_FINISH\n" +
 		"sudo tee /usr/local/lib/desktop-auth-browser.py >/dev/null <<'DESKTOP_AUTH_BROWSER'\n" + desktopAuthBrowser + "\nDESKTOP_AUTH_BROWSER\nsudo chmod 0755 /usr/local/lib/desktop-auth-browser.py\n"
 }
 
 func guestOpenScript() string {
 	return "sudo tee /usr/local/lib/desktop-identity.py >/dev/null <<'DESKTOP_IDENTITY'\n" + desktopIdentity + "\nDESKTOP_IDENTITY\n" +
 		AccountBrowserSupportScript() +
-		"sudo tee /usr/local/lib/browser-login.mjs >/dev/null <<'CAGE_BROWSER_LOGIN'\n" + browserLogin + "\nCAGE_BROWSER_LOGIN\n" +
 		"sudo tee /usr/local/bin/.xdg-open.new >/dev/null <<'OPEN_URL'\n" + guestOpen + "\nOPEN_URL\n" +
 		// Replace the file in one step: earlier versions installed a link here.
 		"sudo chmod 0755 /usr/local/bin/.xdg-open.new\nsudo mv -f /usr/local/bin/.xdg-open.new /usr/local/bin/xdg-open\n" + `
@@ -75,7 +147,7 @@ sudo -H -u cage xdg-mime default workbench-web.desktop x-scheme-handler/http x-s
 }
 
 func ClaudeDesktopInstallScript() string {
-	return ToolInstallPrelude() + claudeDesktopInstall + "\n" + ClaudeDesktopProvisionScript()
+	return ToolInstallPrelude() + AccountDesktopRunningScript + claudeDesktopInstall + "\n" + ClaudeDesktopProvisionScript()
 }
 
 // DesktopFileSupportScript installs the session FileChooser portal helper and

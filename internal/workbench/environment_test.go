@@ -3,13 +3,15 @@ package workbench
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestEnvironmentUpgradeSeparatesPrivateLegacyWorkspaceFromVMIdentity(t *testing.T) {
@@ -52,7 +54,7 @@ func TestEnvironmentUpgradeSeparatesPrivateLegacyWorkspaceFromVMIdentity(t *test
 				if s.environmentDir() != cage.DefaultEnvironmentDir(s.profile) || s.workspace() != selected || cage.InstanceName(s.profile, s.environmentDir()) != identity {
 					t.Fatal("startup changed the VM identity or selected project")
 				}
-				if _, err := validateWorkspace(legacy, s.profile); err == nil {
+				if _, err := desktopclient.ValidateWorkspace(legacy, s.profile); err == nil {
 					t.Fatal("legacy location bypassed private-profile protection")
 				}
 				for _, file := range []string{disk, filepath.Join(legacy, "project.txt"), filepath.Join(s.profile, "account.json")} {
@@ -81,7 +83,7 @@ func TestEnvironmentIdentityDoesNotFollowLastProject(t *testing.T) {
 	if s.environmentDir() == previous || s.environmentDir() != environmentWorkspace(s.profile) || s.workspace() != previous {
 		t.Fatal("environment identity followed the selected project")
 	}
-	if _, err := validateWorkspace(s.environmentDir(), s.profile); err != nil {
+	if _, err := desktopclient.ValidateWorkspace(s.environmentDir(), s.profile); err != nil {
 		t.Fatal(err)
 	}
 	var saved Preferences
@@ -177,11 +179,12 @@ func TestBrowserHomeSavesWithoutRestartAndRoutesNewPages(t *testing.T) {
 	if !s.ready {
 		t.Fatal("preference change stopped the environment")
 	}
+	links := captureBrowserLinks(t, s)
 	w := request(s, "POST", "/api/browser/new", s.origin, `{}`, true)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if strings.Join(paths, ",") != "/homepage,/new" {
+	if strings.Join(paths, ",") != "/homepage" || len(links) != 1 || (<-links).url != p.BrowserHomeURL {
 		t.Fatalf("unexpected lifecycle or browser requests: %v", paths)
 	}
 	b, err := os.ReadFile(filepath.Join(s.profile, "workbench.json"))

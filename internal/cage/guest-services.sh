@@ -5,32 +5,33 @@ for unit in browser-web-viewer.socket browser-web-viewer.service; do
 done
 # gnome-keyring and gdbus (libglib2.0-bin) unlock the keyring of an account's
 # standalone browser, which runs without Claude Desktop installed (#1509).
-if ! command -v ip >/dev/null || ! test -x /usr/sbin/iptables || ! command -v Xtigervnc >/dev/null || ! command -v openbox >/dev/null || ! command -v xrandr >/dev/null || ! command -v xdotool >/dev/null || ! command -v ibus-daemon >/dev/null || ! command -v gnome-keyring-daemon >/dev/null || ! command -v gdbus >/dev/null || ! /usr/bin/python3 -c 'import gi; gi.require_version("IBus", "1.0"); gi.require_version("Gtk", "3.0")' 2>/dev/null; then
+if ! command -v ip >/dev/null || ! test -x /usr/sbin/iptables || ! command -v Xtigervnc >/dev/null || ! command -v openbox >/dev/null || ! command -v xrandr >/dev/null || ! command -v xprop >/dev/null || ! command -v xdotool >/dev/null || ! command -v ibus-daemon >/dev/null || ! command -v gnome-keyring-daemon >/dev/null || ! command -v gdbus >/dev/null || ! /usr/bin/python3 -c 'import gi; gi.require_version("IBus", "1.0"); gi.require_version("Gtk", "3.0")' 2>/dev/null; then
   # APT can reuse an empty Packages file after an InRelease cache hit, and
   # cloud guest images ship with an empty /var/lib/apt/lists. Clear empty
   # package indexes under APT's lists lock and refresh them before installing.
-  sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get \
-    -o 'APT::Update::Pre-Invoke::=find /var/lib/apt/lists -maxdepth 1 -type f -name "*_Packages*" -empty -delete' \
-    -o APT::Update::Error-Mode=any update </dev/null
-  sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get install -y --no-install-recommends tigervnc-standalone-server tigervnc-tools openbox x11-xserver-utils xdotool libgtk-3-0 ibus ibus-gtk3 gir1.2-ibus-1.0 gir1.2-gtk-3.0 python3-gi python3-xlib xsettingsd iproute2 iptables gnome-keyring libglib2.0-bin </dev/null
+  cage_apt_get update
+  cage_apt_get install -y --no-install-recommends tigervnc-standalone-server tigervnc-tools openbox x11-utils x11-xserver-utils xdotool libgtk-3-0 ibus ibus-gtk3 gir1.2-ibus-1.0 gir1.2-gtk-3.0 python3-gi python3-xlib xsettingsd iproute2 iptables gnome-keyring libglib2.0-bin
 fi
 sudo install -d -m 0755 /usr/local/share
 cage_novnc_root=/usr/share/novnc
 sudo install -d -m 0755 /etc/workbench /usr/local/lib
 # New website passwords belong to the host vault. Keep existing browser data.
-cage_browser_policy_dir=/etc/chromium/policies/managed
-sudo install -d -m 0755 "$cage_browser_policy_dir"
-printf '%s\n' '{"PasswordManagerEnabled":false}' | sudo tee "$cage_browser_policy_dir/password-manager.json" >/dev/null
-sudo chmod 0644 "$cage_browser_policy_dir/password-manager.json"
-# The launch flags are intentional; the unsupported-flag bar only misleads.
-printf '%s\n' '{"CommandLineFlagSecurityWarningsEnabled":false}' | sudo tee "$cage_browser_policy_dir/command-line-warnings.json" >/dev/null
-sudo chmod 0644 "$cage_browser_policy_dir/command-line-warnings.json"
+# Firefox binds its BiDi listener to loopback. Deny other local users access
+# before the browser starts, including on a cold boot of a persistent disk.
+sudo tee /usr/local/libexec/browser-ports >/dev/null <<'PORTS'
+#!/bin/bash
+set -eu
+uid=$(id -u cage-browser)
+for tool in /usr/sbin/iptables /usr/sbin/ip6tables; do
+  rule=(-o lo -p tcp --dport 18510:18529 -m owner ! --uid-owner "$uid" -j REJECT)
+  "$tool" -w -C OUTPUT "${rule[@]}" 2>/dev/null || "$tool" -w -I OUTPUT "${rule[@]}"
+done
+PORTS
+sudo chmod 0755 /usr/local/libexec/browser-ports
 # Resolve Tailscale application links in the workbench browser's user session.
 if ! command -v xdg-mime >/dev/null; then
-  sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get \
-    -o 'APT::Update::Pre-Invoke::=find /var/lib/apt/lists -maxdepth 1 -type f -name "*_Packages*" -empty -delete' \
-    -o APT::Update::Error-Mode=any update </dev/null
-  sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get install -y --no-install-recommends xdg-utils </dev/null
+  cage_apt_get update
+  cage_apt_get install -y --no-install-recommends xdg-utils
 fi
 sudo install -d -m 0755 /usr/local/share/applications
 printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Tailscale' 'NoDisplay=true' 'Exec=/usr/local/bin/xdg-open %u' 'MimeType=x-scheme-handler/tailscale;' | sudo tee /usr/local/share/applications/tailnet-login.desktop >/dev/null
@@ -149,9 +150,10 @@ User=cage-browser
 Environment=DISPLAY=:77
 EnvironmentFile=/etc/workbench/environment
 EnvironmentFile=-/etc/workbench/browser.env
+ExecStartPre=+/usr/local/libexec/browser-ports
 ExecStart=/usr/local/libexec/service-log /usr/local/libexec/input-session /usr/bin/node /usr/local/lib/browser-agent.mjs
 LogNamespace=services
-# Let the controller close Chromium and flush its tabs and profile before
+# Let the controller close Firefox and flush its tabs and profile before
 # systemd terminates any remaining child processes.
 KillMode=mixed
 Restart=on-failure

@@ -13,53 +13,15 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
-	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
-const controlProtocol = 1
-
-type ControllerIdentity struct {
-	Version  string `json:"version"`
-	Build    string `json:"build"`
-	Protocol int    `json:"protocol"`
-	PID      int    `json:"pid"`
-}
-
-func currentController() (ControllerIdentity, error) {
-	build, err := version.ExecutableIdentity()
-	return ControllerIdentity{Version: version.Version, Build: build, Protocol: controlProtocol, PID: os.Getpid()}, err
-}
-
-func (identity ControllerIdentity) matches(other ControllerIdentity) bool {
-	return identity.Build != "" && identity.Build == other.Build && identity.Protocol == other.Protocol
-}
-
-type launchResponse struct {
-	ConfigPath     string             `json:"config_path,omitempty"`
-	ClientOnly     bool               `json:"client_only,omitempty"`
-	DesktopGateway bool               `json:"desktop_gateway,omitempty"`
-	SessionID      string             `json:"session_id,omitempty"`
-	URL            string             `json:"url"`
-	Controller     ControllerIdentity `json:"controller"`
-}
-
-func (s *Server) launcherAuthenticated(w http.ResponseWriter, r *http.Request) bool {
-	var input struct {
-		Token string `json:"token"`
-	}
-	if !readJSON(w, r, &input) {
-		return false
-	}
-	if !equalSecret(input.Token, s.token) {
-		http.Error(w, "Launcher refused", http.StatusUnauthorized)
-		return false
-	}
-	return true
-}
+type ControllerIdentity = desktopclient.ControllerIdentity
 
 func (s *Server) handoff(w http.ResponseWriter, r *http.Request) {
-	if !s.launcherAuthenticated(w, r) {
+	if !s.endpoint().LauncherAuthenticated(w, r) {
 		return
 	}
 	if !s.op.TryLock() {
@@ -191,9 +153,6 @@ func controllerVMState(profile string) (bool, error) {
 	return len(owners) != 0, err
 }
 
-// Upper bound for one probe of the environment's running state.
-const vmProbeTimeout = 15 * time.Second
-
 func controllerVMOwners(profile string) ([]string, error) {
 	if containerenv.Configured(profile) {
 		environment, err := containerenv.Load(profile)
@@ -208,7 +167,7 @@ func controllerVMOwners(profile string) ([]string, error) {
 		}
 		return []string{fmt.Sprintf("%s/%d", state.ContainerID, state.PID)}, nil
 	}
-	records, err := filepath.Glob(filepath.Join(profile, "state", "lima", "*", "cage-running.json"))
+	records, err := cage.RunningRecordPaths(filepath.Join(profile, "state", "lima"))
 	if err != nil {
 		return nil, err
 	}
@@ -233,7 +192,7 @@ func controllerVMOwners(profile string) ([]string, error) {
 		if json.Unmarshal(b, &record) != nil || record.PID <= 0 {
 			return nil, errors.New("环境进程记录无效")
 		}
-		if processExists(record.PID) && cage.ProcessStartMatches(record.PID, record.Started) {
+		if host.ProcessExists(record.PID) && cage.ProcessStartMatches(record.PID, record.Started) {
 			owners = append(owners, fmt.Sprintf("%s/%d", filepath.Base(filepath.Dir(path)), record.PID))
 		}
 	}

@@ -2,54 +2,28 @@ package workbench
 
 import (
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
+	"strings"
 	"testing"
-	"time"
 )
 
-func TestTerminalLoginLinkUsesGuestPrivateBrowser(t *testing.T) {
+func TestTerminalLoginLinkUsesPersistentBrowser(t *testing.T) {
 	const address = "https://claude.com/cai/oauth/authorize?state=fixture&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback"
 	s := testServer(t)
 	s.ready = true
 	terminal := newTerminalSession(nil)
 	terminal.id = "1234567890abcdef"
 	s.terminals.sessions = map[string]*terminalSession{terminal.id: terminal}
-	finished := make(chan struct{})
-	guest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var in struct{ URL, Login string }
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Login != terminal.id {
-			t.Error("incorrect login request")
-		}
-		switch r.URL.Path {
-		case "/login-open":
-			if in.URL != address {
-				t.Error("lost authorization parameters")
-			}
-			_, _ = w.Write([]byte(`{"id":"tab","url":"private"}`))
-		case "/login-finish":
-			if in.URL != "" {
-				t.Error("cleanup exposed URL")
-			}
-			_, _ = w.Write([]byte(`{"ok":true}`))
-			close(finished)
-		default:
-			t.Error("unexpected browser route")
-		}
-	}))
-	defer guest.Close()
-	s.browserControl = localBrowserClient(t, s.lifetimeContext(), guest)
-	defer s.browserControl.close()
+	links := captureBrowserLinks(t, s)
 	w := request(s, "POST", "/api/terminals/"+terminal.id+"/login-link", s.origin, `{"url":"`+address+`"}`, true)
-	if w.Code != 200 || w.Body.String() != "{\"id\":\"tab\",\"incognito\":true}\n" {
-		t.Fatalf("%d %s", w.Code, w.Body.String())
+	if w.Code != 200 || len(links) != 1 || strings.Contains(w.Body.String(), "fixture") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	got := <-links
+	var result map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || result["desktop_instance_id"] != got.display || !validClaudeID(got.display) || got.url != address || got.account != "" {
+		t.Fatal("wrong browser or lost authorization parameters")
 	}
 	close(terminal.done)
-	select {
-	case <-finished:
-	case <-time.After(2 * time.Second):
-		t.Fatal("closing the terminal retained its login tab")
-	}
 }
 
 func TestClaudeAuthorizationURL(t *testing.T) {

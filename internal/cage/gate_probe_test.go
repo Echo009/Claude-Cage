@@ -251,6 +251,11 @@ func TestExitProbePublicIPv4Service(t *testing.T) {
 	if os.Getenv("CAGE_EXIT_PROBE_LIVE") != "1" {
 		t.Skip("requires the public IPv4 service through an isolated local proxy")
 	}
+	// This fixture forwards every connection to one real service. Limit the
+	// probe to it so a slow response cannot start unrelated backup requests.
+	all := exitProbeServices
+	exitProbeServices = all[:1]
+	t.Cleanup(func() { exitProbeServices = all })
 	for _, scheme := range []string{"http", "socks5"} {
 		t.Run(scheme, func(t *testing.T) {
 			proxy, requests := exitProbeProxy(t, scheme, "ipv4.icanhazip.com:443")
@@ -261,8 +266,11 @@ func TestExitProbePublicIPv4Service(t *testing.T) {
 				t.Fatal(err)
 			}
 			address, err := netip.ParseAddr(ip)
-			if err != nil || !address.Is4() || !address.IsGlobalUnicast() || address.IsPrivate() || requests.Load() != 1 {
-				t.Fatal("public service did not return IPv4 through the selected proxy")
+			if err != nil || !address.Is4() || !address.IsGlobalUnicast() || address.IsPrivate() {
+				t.Fatal("public service did not return a public IPv4")
+			}
+			if n := requests.Load(); n != 1 {
+				t.Fatalf("expected exactly one connection through the selected proxy, got %d", n)
 			}
 			t.Log("public endpoint returned a public IPv4 through the isolated proxy")
 		})
@@ -515,7 +523,7 @@ func TestExitProbeDistinguishesProxyConnectFailureFromTimeout(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	ip, err := ProbeExitIP(ctx, cfg)
-	if ip != "" || !errors.Is(err, ErrProxyConnectFailed) || errors.Is(err, ErrExitProbeTimeout) || !strings.Contains(err.Error(), "代理连接失败") {
+	if ip != "" || !errors.Is(err, ErrProxyConnectFailed) || errors.Is(err, ErrExitProbeTimeout) || !strings.HasPrefix(err.Error(), "代理连接失败：") {
 		t.Fatalf("closed proxy expected ErrProxyConnectFailed, got ip=%q err=%v", ip, err)
 	}
 
@@ -526,7 +534,7 @@ func TestExitProbeDistinguishesProxyConnectFailureFromTimeout(t *testing.T) {
 	defer stalled.Close()
 	services := []exitProbeService{{id: "slow", name: "慢检测服务", endpoint: stalled.URL}}
 	ip, err = probeExitIPServices(context.Background(), &http.Client{Timeout: 80 * time.Millisecond}, services, time.Minute, "")
-	if ip != "" || !errors.Is(err, ErrExitProbeTimeout) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrProxyConnectFailed) || !strings.Contains(err.Error(), "实时出口采样超时") {
+	if ip != "" || !errors.Is(err, ErrExitProbeTimeout) || !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrProxyConnectFailed) || !strings.Contains(err.Error(), "实时出口采样超时") || strings.Contains(err.Error(), "实时出口采样超时失败") {
 		t.Fatalf("stalled service expected ErrExitProbeTimeout, got ip=%q err=%v", ip, err)
 	}
 }
@@ -553,13 +561,13 @@ func TestExitProbeClassifiesTLSHandshakeEOFAndTimeout(t *testing.T) {
 	}()
 	eofServices := []exitProbeService{{id: "eof", name: "EOF 服务", endpoint: "https://" + eofLn.Addr().String()}}
 	ip, err := probeExitIPServices(context.Background(), &http.Client{Timeout: 2 * time.Second}, eofServices, time.Minute, "")
-	if ip != "" || !errors.Is(err, ErrTLSHandshakeFailed) || errors.Is(err, ErrProxyConnectFailed) || errors.Is(err, ErrExitProbeTimeout) || !strings.Contains(err.Error(), "TLS 握手失败") || !strings.Contains(err.Error(), "client-fingerprint: safari") || !strings.Contains(err.Error(), "公网 IPv4") {
+	if ip != "" || !errors.Is(err, ErrTLSHandshakeFailed) || errors.Is(err, ErrProxyConnectFailed) || errors.Is(err, ErrExitProbeTimeout) || !strings.HasPrefix(err.Error(), "TLS 握手失败：") || !strings.Contains(err.Error(), "client-fingerprint: safari") || !strings.Contains(err.Error(), "公网 IPv4") {
 		t.Fatalf("TLS EOF expected ErrTLSHandshakeFailed with client-fingerprint and IPv4 hints, got ip=%q err=%v", ip, err)
 	}
 	// An exit without IPv4 also ends here; when the connectivity check fails
 	// too, the node advice still names the IPv4 requirement.
 	ip, err = probeExitIPServices(context.Background(), &http.Client{Timeout: 2 * time.Second}, eofServices, time.Minute, "https://"+eofLn.Addr().String())
-	if ip != "" || !errors.Is(err, ErrProxyConnectFailed) || errors.Is(err, ErrTLSHandshakeFailed) || !strings.Contains(err.Error(), "代理节点无法连通") || !strings.Contains(err.Error(), "公网 IPv4") {
+	if ip != "" || !errors.Is(err, ErrProxyConnectFailed) || errors.Is(err, ErrTLSHandshakeFailed) || !strings.Contains(err.Error(), "代理节点无法连通") || strings.Contains(err.Error(), "代理节点无法连通失败") || !strings.Contains(err.Error(), "公网 IPv4") {
 		t.Fatalf("TLS EOF with an unreachable connectivity check expected ErrProxyConnectFailed with IPv4 hint, got ip=%q err=%v", ip, err)
 	}
 
@@ -585,8 +593,36 @@ func TestExitProbeClassifiesTLSHandshakeEOFAndTimeout(t *testing.T) {
 	}()
 	stallServices := []exitProbeService{{id: "tls-stall", name: "握手超时服务", endpoint: "https://" + stallLn.Addr().String()}}
 	ip, err = probeExitIPServices(context.Background(), &http.Client{Timeout: 120 * time.Millisecond}, stallServices, time.Minute, "")
-	if ip != "" || !errors.Is(err, ErrTLSHandshakeFailed) || !errors.Is(err, ErrExitProbeTimeout) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "TLS 握手超时") || !strings.Contains(err.Error(), "client-fingerprint: safari") {
+	if ip != "" || !errors.Is(err, ErrTLSHandshakeFailed) || !errors.Is(err, ErrExitProbeTimeout) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "TLS 握手超时") || strings.Contains(err.Error(), "TLS 握手超时失败") || !strings.Contains(err.Error(), "client-fingerprint: safari") {
 		t.Fatalf("TLS stall expected ErrTLSHandshakeFailed + ErrExitProbeTimeout with client-fingerprint hint, got ip=%q err=%v", ip, err)
+	}
+}
+
+func TestExitProbeGroupsOnlyMatchingFailures(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/busy" {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	services := []exitProbeService{
+		{id: "a", name: "主检测服务", endpoint: server.URL},
+		{id: "b", name: "备用甲", endpoint: server.URL + "/busy"},
+		{id: "c", name: "备用乙", endpoint: server.URL},
+	}
+	ip, err := probeExitIPServices(context.Background(), server.Client(), services, time.Minute, "")
+	if ip != "" || err == nil {
+		t.Fatalf("expected the probe to fail, got ip=%q err=%v", ip, err)
+	}
+	message := err.Error()
+	if strings.Count(message, "HTTP 403") != 1 || strings.Count(message, "HTTP 429") != 1 ||
+		strings.Count(message, "外网保持关闭") != 1 ||
+		!strings.Contains(message, "主检测服务、备用乙：检测服务返回 HTTP 403") ||
+		!strings.Contains(message, "备用甲：检测服务返回 HTTP 429") ||
+		strings.Contains(message, "。；") || strings.Contains(message, "。。") {
+		t.Fatalf("expected one reason per affected group, got %s", message)
 	}
 }
 
@@ -634,7 +670,7 @@ func TestExitProbeTimeoutChecksWhetherTheProxyReachesTheInternet(t *testing.T) {
 	services := []exitProbeService{{id: "a", name: "主检测服务", endpoint: stalled.URL}, {id: "b", name: "备用检测服务", endpoint: stalled.URL}}
 	probe := func(reachability string) error {
 		ip, err := probeExitIPServices(context.Background(), &http.Client{Timeout: 80 * time.Millisecond}, services, time.Minute, reachability)
-		if ip != "" || !errors.Is(err, ErrExitProbeTimeout) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "实时出口采样超时") || !strings.Contains(err.Error(), "备用检测服务") {
+		if ip != "" || !errors.Is(err, ErrExitProbeTimeout) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "实时出口采样超时") || strings.Contains(err.Error(), "实时出口采样超时失败") || !strings.Contains(err.Error(), "备用检测服务") {
 			t.Fatalf("all timed out services must keep the timeout error: ip=%q err=%v", ip, err)
 		}
 		return err

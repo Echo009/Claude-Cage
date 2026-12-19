@@ -5,14 +5,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-def owner(window, pid_atom):
+def owner(window, pid_atom, executable):
     from Xlib import X
     prop = window.get_full_property(pid_atom, X.AnyPropertyType)
     if prop is None or len(prop.value) != 1:
         return None
     pid = int(prop.value[0])
     try:
-        if Path(f'/proc/{pid}/exe').resolve() != Path('/usr/lib/claude-desktop/claude-desktop'):
+        if Path(f'/proc/{pid}/exe').resolve() != executable:
             return None
         fields = Path(f'/proc/{pid}/stat').read_text().split(') ', 1)[1].split()
         return [pid, fields[19]]
@@ -20,16 +20,21 @@ def owner(window, pid_atom):
         return None
 
 
-def visibility(show):
-    runtime = Path('/run/desktop-session')
+def visibility(show, runtime=None):
+    browser = runtime is not None
+    runtime = runtime or Path('/run/desktop-session')
     if not runtime.is_dir():
         return
     # Startup and legacy unmanaged sessions must remain viewable before the
     # managed session is ready. Previously hidden windows can always restore.
-    if not (runtime / 'keyring-ready').exists() and not (runtime / 'hidden-windows.json').exists():
+    if browser and not (runtime / 'browser-only').exists():
+        return
+    if not browser and not (runtime / 'keyring-ready').exists() and not (runtime / 'hidden-windows.json').exists():
         return
     from Xlib import X, display, error, protocol
-    os.environ.update(DISPLAY=':78', XAUTHORITY=str(runtime / 'Xauthority'))
+    executable = Path('/usr/lib/firefox-esr/firefox-esr' if browser else '/usr/lib/claude-desktop/claude-desktop')
+    number = (runtime / 'display').read_text().strip() if browser else '78'
+    os.environ.update(DISPLAY=':' + number, XAUTHORITY=str(runtime / 'Xauthority'))
     os.umask(0o077)
     with (runtime / 'visibility.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -44,7 +49,7 @@ def visibility(show):
                 for key, identity in saved['windows'].items():
                     window = connection.create_resource_object('window', int(key))
                     try:
-                        if owner(window, pid_atom) != identity:
+                        if owner(window, pid_atom, executable) != identity:
                             continue
                         window.map()
                         mapped.append(window.id)
@@ -65,7 +70,7 @@ def visibility(show):
             for wid in clients.value if clients is not None else []:
                 window = connection.create_resource_object('window', int(wid))
                 try:
-                    identity = owner(window, pid_atom)
+                    identity = owner(window, pid_atom, executable)
                     if identity is None or window.get_attributes().map_state != X.IsViewable:
                         continue
                     saved['windows'][str(window.id)] = identity
@@ -83,7 +88,15 @@ def visibility(show):
             Path(pending.name).replace(saved_file)
             for window in windows:
                 try:
-                    if owner(window, pid_atom) == saved['windows'][str(window.id)]:
+                    if owner(window, pid_atom, executable) != saved['windows'][str(window.id)]:
+                        continue
+                    if browser:
+                        # ICCCM IconicState tells Firefox to suspend background
+                        # painting. Withdrawing the window leaves pages visible.
+                        root.send_event(protocol.event.ClientMessage(window=window, client_type=connection.intern_atom('WM_CHANGE_STATE'),
+                                        data=(32, [3, 0, 0, 0, 0])),
+                                        event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask)
+                    else:
                         window.unmap()
                 except error.XError:
                     continue
@@ -93,4 +106,4 @@ def visibility(show):
 
 
 if __name__ == '__main__':
-    visibility(sys.argv[1] == 'true')
+    visibility(sys.argv[1] == 'true', Path(sys.argv[2]) if len(sys.argv) > 2 else None)

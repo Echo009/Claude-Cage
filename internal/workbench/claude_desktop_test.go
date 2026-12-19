@@ -264,3 +264,17 @@ func TestClaudeDesktopUpdateStopsAndRestartsRunningInstances(t *testing.T) {
 		}
 	})
 }
+
+func TestClaudeDesktopInputBoundary(t *testing.T) {
+	s := testServer(t)
+	path := "/api/claude-desktop/input"
+	if w := request(s, "GET", path, s.origin, "", false); w.Code != 401 {
+		t.Fatalf("without session: %d", w.Code)
+	}
+	if w := request(s, "GET", path, "https://claude.ai", "", true); w.Code != 403 {
+		t.Fatalf("cross-origin: %d", w.Code)
+	}
+	if w := request(s, "GET", path, s.origin, "", true); w.Code != 409 {
+		t.Fatalf("must require running environment: %d", w.Code)
+	}
+}

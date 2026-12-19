@@ -18,8 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 	"github.com/google/uuid"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 )
 
 // TestClaudeRealCLIMCPPromptsAndRelay exercises the real official Claude Code
@@ -65,7 +67,7 @@ func TestClaudeRealCLIMCPPromptsAndRelay(t *testing.T) {
 
 	loaded, failures := hostbridge.LoadPlugins(ctx, pluginRoot, hostbridge.LoadOptions{
 		Taken:        []string{"run_command", "command_job"},
-		TakenPrompts: []string{hostCommandsPlugin},
+		TakenPrompts: []string{desktopclient.HostCommandsPlugin},
 	})
 	if len(failures) != 0 || len(loaded) != 1 {
 		t.Fatalf("LoadPlugins: loaded=%d failures=%v", len(loaded), failures)

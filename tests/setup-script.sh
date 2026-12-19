@@ -62,17 +62,25 @@ else
 fi
 
 # Exercise the real package transaction without installing on the host.
-chromium_block="$(awk '/^if \[\[ "\$INSTALL_CHROMIUM" == "1" \]\]; then/,/^fi$/' "$SETUP_SH")"
-chromium_install="$(
-  INSTALL_CHROMIUM=1 CLAUDE_CAGE=1
-  sudo() { :; }
+# Standalone runs have no build revision and always execute the stage.
+eval "$(awk '/^setup_(done|finished)\(\) \{/,/^}/' "$SETUP_SH")"
+firefox_block="$(awk '/^if \[\[ "\$INSTALL_FIREFOX" == "1"/,/^fi$/' "$SETUP_SH")"
+firefox_install="$(
+  set -e
+  source "$SELF_DIR/internal/cage/tool-versions.env"
+  source "$SELF_DIR/internal/cage/guest-tools.sh"
+  INSTALL_FIREFOX=1 CLAUDE_CAGE=1
+  dpkg-query() { return 1; }
+  apt-cache() { echo "  Candidate: 153.9.0esr-1~deb13u1"; }
+  cage_firefox_ready() { return 0; }
+  sudo() { cat >/dev/null; printf 'pin: %s\n' "${!#}"; }
   apt_get() { printf 'install: %s\n' "$*"; }
-  cage_cache_chromium() { printf 'cache: %s\n' "$*"; }
-  eval "$chromium_block"
+  cage_cache_firefox() { printf 'cache: %s\n' "$*"; }
+  eval "$firefox_block"
 )"
-case "$chromium_install" in
-  *'install: install -y --no-install-recommends chromium chromium-l10n '*) pass "Chromium explicitly installs its language packs";;
-  *) fail "Chromium install omits language packs: $chromium_install";;
+case "$firefox_install" in
+  *'pin: /etc/apt/preferences.d/'*'install: install -y --no-install-recommends --no-remove firefox-esr '*) pass "the browser transaction installs Firefox ESR";;
+  *) fail "Firefox ESR not installed: $firefox_install";;
 esac
 
 # Behind a proxy, sudo must keep the proxy settings Lima puts in the guest's
@@ -95,7 +103,7 @@ check "sudo keeps every proxy variable, both cases" "$dropped" ""
 
 # Shell history in the VM (#20): the block setup appends to ~/.zshrc, run by
 # zsh itself.
-sed -n "/^cat >> ~\/.zshrc <<'ZSHRC'/,/^ZSHRC\$/p" "$SETUP_SH" | sed '1d;$d' > "$SB/zshrc-history"
+sed -n "/^[[:blank:]]*cat >> ~\/.zshrc <<'ZSHRC'/,/^ZSHRC\$/p" "$SETUP_SH" | sed '1d;$d' > "$SB/zshrc-history"
 if command -v zsh >/dev/null 2>&1; then
   check "zsh history: saved to a file, space-prefixed commands left out" \
     "$(HOME="$SB" zsh -fc '. "$1"; print -r -- "$HISTFILE $SAVEHIST"; [[ -o histignorespace && -o incappendhistory ]] && print opts' _ "$SB/zshrc-history")" \
@@ -107,7 +115,7 @@ fi
 
 # The sshfs wrapper, run against a stub that stands for /usr/bin/sshfs:
 # no_contain_symlinks is added only when that sshfs knows it (#22).
-sed -n '/^sudo tee \/usr\/local\/bin\/sshfs/,/^EOF$/p' "$SETUP_SH" | sed '1d;$d' \
+sed -n '/^[[:blank:]]*sudo tee \/usr\/local\/bin\/sshfs/,/^EOF$/p' "$SETUP_SH" | sed '1d;$d' \
   | sed "s|/usr/bin/sshfs|$SB/sshfs-real|g" > "$SB/sshfs-wrapper"
 sshfs_stub() {  # <help text>
   printf '#!/bin/sh\n[ "$1" = -h ] && { echo "%s"; exit 1; }\necho "$*"\n' "$1" > "$SB/sshfs-real"
@@ -287,7 +295,7 @@ if ! command -v jq >/dev/null 2>&1; then
   printf '  skip code-server install tests (jq not installed)\n'
 else
   cs_block="$(awk '/^toml_prepend\(\) \{/,/^\}/' "$SETUP_SH")
-$(awk '/^if \[\[ "\$INSTALL_CODE_SERVER" == "1" \]\]; then/,/^fi$/' "$SETUP_SH")
+$(awk '/^if \[\[ "\$INSTALL_CODE_SERVER" == "1" \]\]/,/^fi$/' "$SETUP_SH")
 $(awk '/^configure_mcp\(\) \{/,/^\}/' "$SETUP_SH")"
   # <home> <claude> <opencode> <codex> <vibe>: the extensions asked for.
   # Under set -e, as the script runs: a failing step must show here. Twice:

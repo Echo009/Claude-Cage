@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
@@ -88,7 +89,7 @@ func TestStaticIPDraftSaveAndFailClosedSecurity(t *testing.T) {
 
 	t.Run("explicit draft save persists pending baseline while staying strictly fail-closed", func(t *testing.T) {
 		// Agent dry_run validates save_static_draft without writing.
-		if _, err := AgentCall(context.Background(), s.configPath, "settings.patch", json.RawMessage(`{"patch":{"exit_policy":{"mode":"static","ip":"8.8.8.8"}},"dry_run":true,"save_static_draft":true}`)); err != nil {
+		if _, err := desktopclient.AgentCall(context.Background(), s.configPath, "settings.patch", json.RawMessage(`{"patch":{"exit_policy":{"mode":"static","ip":"8.8.8.8"}},"dry_run":true,"save_static_draft":true}`)); err != nil {
 			t.Fatalf("agent dry_run with save_static_draft failed: %v", err)
 		}
 		afterDryRun, _ := loadConfig(s.configPath)
@@ -97,7 +98,7 @@ func TestStaticIPDraftSaveAndFailClosedSecurity(t *testing.T) {
 		}
 
 		// Real Agent settings.patch with save_static_draft=true saves baseline and keeps network closed.
-		raw, err := AgentCall(context.Background(), s.configPath, "settings.patch", json.RawMessage(`{"patch":{"exit_policy":{"mode":"static","ip":"8.8.8.8"}},"save_static_draft":true}`))
+		raw, err := desktopclient.AgentCall(context.Background(), s.configPath, "settings.patch", json.RawMessage(`{"patch":{"exit_policy":{"mode":"static","ip":"8.8.8.8"}},"save_static_draft":true}`))
 		if err != nil {
 			t.Fatalf("agent settings.patch submission failed: %v", err)
 		}

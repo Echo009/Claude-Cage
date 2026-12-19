@@ -65,16 +65,16 @@ endif
 cage-core:
 ifeq ($(GOOS),darwin)
 	CAGE_CORE_ARCH=$(GOARCH) bash scripts/fetch-proxy-core.sh
-else ifeq ($(GOOS)-$(GOARCH),linux-amd64)
-	bash scripts/fetch-linux-proxy-core.sh
+else ifneq ($(filter linux-amd64 linux-arm64,$(GOOS)-$(GOARCH)),)
+	bash scripts/fetch-linux-proxy-core.sh --arch $(GOARCH)
 	mkdir -p _output/proxy-core
-	install -m 755 _output/linux-deps/mihomo _output/proxy-core/mihomo
+	install -m 755 _output/linux-deps/$(if $(filter arm64,$(GOARCH)),arm64/)mihomo _output/proxy-core/mihomo
 else
-	@echo "make cage-core supports macOS and Linux amd64; on Windows use scripts/build-windows.ps1" >&2; exit 1
+	@echo "make cage-core supports macOS and Linux amd64/arm64; on Windows use scripts/build-windows.ps1" >&2; exit 1
 endif
 
 cage-ui:
-	npm --prefix ui ci --no-audit --no-fund
+	npm --prefix ui ci --include=dev --no-audit --no-fund
 	npm run --prefix ui build
 
 .PHONY: cage cage-ui cage-core cage-windows package-windows cage-linux package-linux check-linux
@@ -114,7 +114,7 @@ assets:
 test: test-go
 
 test-go:
-	$(GO) test -tags $(TAGS) . ./cmd/... ./internal/...
+	$(GO) test -tags $(TAGS) . ./cmd/... ./internal/... github.com/Lee-xeo/Claude-Cage/shared/...
 ifeq ($(GOOS)-$(CGO_ENABLED),darwin-1)
 	$(GO) test github.com/Code-Hex/vz/v3
 endif

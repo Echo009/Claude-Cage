@@ -1,32 +1,32 @@
 {
-  "version": "v1.19.33",
+  "version": "v1.19.35",
   "repository": "https://github.com/MetaCubeX/mihomo",
   "license": {
     "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
   },
   "source": {
-    "sha256": "e7c596b37ff27ec487d19b1920f73e0c97a78067ea35766530ee9659ade72711"
+    "sha256": "e12ba99db5c0d551c32d1701e86e06827942c2e87e675570cdcffacc08fa5647"
   },
   "assets": {
     "darwin-arm64": {
       "file": "mihomo-darwin-arm64-{version}.gz",
-      "sha256": "060b64b0f2c9a310831db0fe4adb2878de67bfa606c311813c1f13966aa504b6"
+      "sha256": "82964a173f0c8741e22cf361dd9b78da1e8840c02ec0a1af6b5aa849a684aed7"
     },
     "darwin-amd64": {
       "file": "mihomo-darwin-amd64-compatible-{version}.gz",
-      "sha256": "eefe967b74312f70b64efa0dfa54929d00c7af8e94416e1b12df09863a40f35b"
+      "sha256": "59d6ff6d2e9d38ea5716e430edb400c3492eafb4e9e3eda6b3d933dd5f6f6147"
     },
     "linux-amd64": {
       "file": "mihomo-linux-amd64-compatible-{version}.gz",
-      "sha256": "386508bfb1c72c43b6a0eda73708ecdce82546581b0ebcb16366c53757c622b6"
+      "sha256": "798912cbd19709af3851cfa774870c60750f6475d78dbf3379b56c68cd81ed6f"
     },
     "linux-arm64": {
       "file": "mihomo-linux-arm64-{version}.gz",
-      "sha256": "ba408b317080ee265c46cb923a50018c1b82cbd708551cdd46a1e3e307396187"
+      "sha256": "c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94"
     },
     "windows-amd64": {
       "file": "mihomo-windows-amd64-compatible-{version}.zip",
-      "sha256": "7aaf636a4f2172dcd8ec34ac4f52797b059195e5afd6409508c963e545f8864d"
+      "sha256": "ef7dd4dfd66a3c0f89325b6a69a946ca0962f5419c2e35df70d64647cde5dc6a"
     }
   }
 }

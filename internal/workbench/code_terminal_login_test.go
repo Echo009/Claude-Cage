@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 )
 
 // Two independent sign-ins may resolve to the same (manual-only) account.
@@ -20,6 +22,12 @@ func TestCodeLoginReturnsToEachInitiatingTerminal(t *testing.T) {
 	home := t.TempDir()
 	project, _ := filepath.EvalSymlinks(t.TempDir())
 	s.ready = true
+	s.desktopAction = func(_ context.Context, instance string, a claudeAccount, action string) error {
+		if action != "browser" || instance != a.BrowserInstanceID || !validClaudeID(instance) {
+			t.Errorf("wrong account browser %s", instance)
+		}
+		return nil
+	}
 	s.preferences.Workspace = project
 	if err := writePrivate(filepath.Join(s.profile, "environment.json"), map[string]string{"directory": project}); err != nil {
 		t.Fatal(err)
@@ -57,7 +65,7 @@ func TestCodeLoginReturnsToEachInitiatingTerminal(t *testing.T) {
 		}
 		logins = append(logins, s.terminals.get(result.ID))
 	}
-	if logins[0].loginGuestID == logins[1].loginGuestID || !validClaudeID(logins[0].loginGuestID) {
+	if logins[0].browserInstanceID != logins[0].loginGuestID || logins[1].browserInstanceID != logins[1].loginGuestID || logins[0].loginGuestID == logins[1].loginGuestID || !validClaudeID(logins[0].loginGuestID) {
 		t.Fatal("login drafts were shared")
 	}
 	for i, login := range logins {
@@ -97,6 +105,12 @@ func TestAbandonedCodeLoginDiscardsItsUnusedProfile(t *testing.T) {
 	home := t.TempDir()
 	project, _ := filepath.EvalSymlinks(t.TempDir())
 	s.ready = true
+	s.desktopAction = func(_ context.Context, instance string, a claudeAccount, action string) error {
+		if action != "browser" || instance != a.BrowserInstanceID || !validClaudeID(instance) {
+			t.Errorf("wrong account browser %s", instance)
+		}
+		return nil
+	}
 	s.preferences.Workspace = project
 	if err := writePrivate(filepath.Join(s.profile, "environment.json"), map[string]string{"directory": project}); err != nil {
 		t.Fatal(err)
@@ -144,6 +158,12 @@ func TestAbandonedCodeLoginDiscardsItsUnusedProfile(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.activities.Wait()
+			if !tc.dismiss {
+				dismissed, kept := s.terminals.dismissEnded([]terminalTarget{targetOf(login)})
+				if len(dismissed) != 1 || dismissed[0] != login.id || len(kept) != 0 {
+					t.Errorf("unsuccessful login was never released for cleanup: dismissed=%v kept=%v", dismissed, kept)
+				}
+			}
 			select {
 			case id := <-discarded:
 				if tc.account == existingID || id != login.loginGuestID {
@@ -269,6 +289,137 @@ func TestObservedLoginDoesNotActOnAReassignedTerminal(t *testing.T) {
 			}
 			if err := tab.enqueueInput(t.Context(), "hello"); err != nil {
 				t.Fatalf("the new session cannot accept input: %v", err)
+			}
+		})
+	}
+}
+
+func TestCloudBackgroundLoginUsesDedicatedBrowser(t *testing.T) {
+	s := testServer(t)
+	s.ready = true
+	home := t.TempDir()
+	project, _ := filepath.EvalSymlinks(t.TempDir())
+	s.preferences.Workspace = project
+	if err := writePrivate(filepath.Join(s.profile, "environment.json"), map[string]string{"directory": project}); err != nil {
+		t.Fatal(err)
+	}
+	engine := filepath.Join(home, "podman")
+	r, err := containerenv.Configure(s.profile, containerenv.Config{Engine: "podman", Executable: engine, Image: "sha256:" + strings.Repeat("a", 64), CPUs: 1, MemoryBytes: 1 << 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	installContainerFixture(t, engine, r, true)
+	var opened string
+	s.desktopAction = func(_ context.Context, instance string, a claudeAccount, action string) error {
+		if action != "browser" || instance != a.BrowserInstanceID || a.ProxyNodeID != "" {
+			t.Errorf("unexpected browser %s", instance)
+		}
+		opened = instance
+		return nil
+	}
+	s.claudeAccounts.probe = func(_ context.Context, id string) (claudeGuestSnapshot, error) {
+		if id == "default" {
+			return claudeGuestSnapshot{}, nil
+		}
+		return claudeGuestSnapshot{LoggedIn: true, Email: "cloud@example.org"}, nil
+	}
+	inspecting, release := make(chan struct{}), make(chan struct{})
+	mobileTestSSHRewrite(t, s, home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}, func(command string) string {
+		if strings.Contains(command, "claude-account login") && strings.Contains(command, "ACCOUNT_BROWSER=") {
+			return "read confirmation"
+		}
+		if strings.Contains(command, "desktop-profiles") && strings.Contains(command, "MainPID") {
+			close(inspecting)
+			<-release
+			return "echo '{}'"
+		}
+		if strings.Contains(command, "exec bash -i") {
+			return "exec cat"
+		}
+		return "echo '{}'"
+	})
+	t.Cleanup(func() { s.beginClose(); s.terminals.close(); s.activities.Wait() })
+	w := request(s, "POST", "/api/terminals", s.origin, `{"kind":"claude-login","background_login":true,"login_proxy_node":""}`, true)
+	var session struct {
+		ID      string
+		Browser string `json:"browser_instance_id"`
+		Account string `json:"claude_account_id"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &session) != nil || !validClaudeID(opened) || session.Browser != opened {
+		t.Fatalf("missing login target: %d %s", w.Code, w.Body)
+	}
+	terminal := s.terminals.get(session.ID)
+	if terminal == nil {
+		t.Fatal("authorization did not wait for its own browser")
+	}
+	if err := terminal.enqueueInput(t.Context(), "confirmed\r"); err != nil {
+		t.Fatal(err)
+	}
+	s.terminals.workers.Wait()
+	list, err := s.loadClaudeAccounts()
+	a := list.find(session.Account)
+	if err != nil || a == nil || a.Status != "ready" || a.BrowserInstanceID != opened || list.PendingLogin != "" || s.terminals.get(session.ID) != nil {
+		t.Fatal("login did not return a bound account", list, err)
+	}
+
+	// Returning to account management refreshes the desktop catalog. A slow
+	// SSH read must not prevent opening a terminal with the account just added.
+	listed := make(chan int, 1)
+	go func() { listed <- request(s, "GET", "/api/desktop-instances", s.origin, "", true).Code }()
+	select {
+	case <-inspecting:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("desktop inspection did not start")
+	}
+	payload, _ := json.Marshal(map[string]string{"kind": "claude", "workspace": project, "claude_account_id": a.ID})
+	w = request(s, "POST", "/api/terminals", s.origin, string(payload), true)
+	close(release)
+	if code := <-listed; code != http.StatusOK {
+		t.Fatalf("desktop catalog: %d", code)
+	}
+	var next struct {
+		Kind    string
+		Account string `json:"claude_account_id"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &next) != nil || next.Kind != "claude" || next.Account != a.ID {
+		t.Fatalf("new terminal after login: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestDesktopRefreshDiscardsOutdatedLogin(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event bool
+	}{{"poll", false}, {"notification", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testServer(t)
+			id := strings.Repeat("b", 24)
+			var first atomic.Bool
+			mobileTestSSHRewrite(t, s, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, func(command string) string {
+				email := "current@example.org"
+				if first.CompareAndSwap(false, true) {
+					// The desktop was reassigned while inspection was in flight.
+					if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{}, PendingDesktop: id}); err != nil {
+						t.Error(err)
+					}
+					email = "old@example.org"
+				}
+				return `echo '{"` + id + `":{"running":true,"identity":{"logged_in":true,"email":"` + email + `","organization":"org"}}}'`
+			})
+			if _, err := s.refreshDesktopCatalog(t.Context(), tc.event); err != nil {
+				t.Fatal(err)
+			}
+			list, err := s.loadClaudeAccounts()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.event {
+				if len(list.Accounts) != 1 || list.Accounts[0].Email != "current@example.org" || list.Accounts[0].DesktopInstanceID != id {
+					t.Fatal("lost current login", list)
+				}
+			} else if len(list.Accounts) != 0 || list.PendingDesktop != id {
+				t.Fatal("stale desktop identity was enrolled", list)
 			}
 		})
 	}

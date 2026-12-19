@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -11,7 +12,10 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
@@ -30,7 +34,7 @@ func TestDesktopCatalogUsesStableNumbersWithoutStartingGuest(t *testing.T) {
 	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &view) != nil || !view.Supported || len(view.Accounts) != 2 {
 		t.Fatalf("catalog: %d %s", resp.Code, resp.Body.String())
 	}
-	if a := view.Accounts[0]; a.Number != 9 || a.ID != accounts[0].ID || a.Running || !a.Dedicated {
+	if a := view.Accounts[0]; a.Number != 9 || a.ID != accounts[0].ID || a.Running || a.Dedicated {
 		t.Fatalf("incorrect account state: %+v", a)
 	}
 	if a := view.Accounts[1]; a.Number != 3 || a.Dedicated {
@@ -52,37 +56,19 @@ func TestDesktopInstanceNeverFallsBackToNativeDefault(t *testing.T) {
 	}
 }
 
-func TestBoundAccountProbeUsesSubscriptionAndGuestCapability(t *testing.T) {
-	s := testServer(t)
-	first := claudeAccount{ID: strings.Repeat("a", 24), Source: "default", Email: "one@example.org", ProxyNodeID: strings.Repeat("c", 24)}
-	second := claudeAccount{ID: strings.Repeat("b", 24), Source: "default", Email: "two@example.org"}
-	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{first, second}}); err != nil {
-		t.Fatal(err)
-	}
-	for _, a := range []claudeAccount{first, second} {
-		route, err := s.boundGuestAccount("default", claudeIdentityHash(a.Email, ""))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if a.ID == first.ID && (route == nil || route.ID != first.ID) || a.ID == second.ID && route != nil {
-			t.Fatal("default profile took another subscription's route")
-		}
-	}
-}
-
-func TestPendingLoginProbeKeepsSelectedNodeBeforeEnrollment(t *testing.T) {
+func TestPendingLoginIgnoresSavedRoute(t *testing.T) {
 	s := testServer(t)
 	id, node := strings.Repeat("a", 24), strings.Repeat("b", 24)
 	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{}, PendingLogin: id, PendingProxyNode: node}); err != nil {
 		t.Fatal(err)
 	}
-	route, err := s.boundGuestAccount(id, "")
-	if err != nil || route == nil || route.ProxyNodeID != node || route.ID != id {
-		t.Fatal("login completion probe lost its draft route", route, err)
+	cmd, err := s.routeAccountCommand(t.Context(), id, "true")
+	if err != nil || cmd != "true" {
+		t.Fatal("pending login was sent to a legacy proxy", err)
 	}
-	other, err := s.boundGuestAccount(strings.Repeat("c", 24), "")
-	if err != nil || other != nil {
-		t.Fatal("unrelated login took draft route", other, err)
+	saved, err := s.loadClaudeAccounts()
+	if err != nil || saved.PendingProxyNode != node {
+		t.Fatal("lost pending route metadata")
 	}
 }
 
@@ -268,6 +254,22 @@ func TestDesktopInstanceResizeHTTP(t *testing.T) {
 	}
 }
 
+func TestDesktopBrowserControlsFollowTheRunningDisplay(t *testing.T) {
+	for _, scale := range []string{"", " 1.5", " 2"} {
+		old, ok := accountDesktopCredentials([]byte("abcd12341" + scale))
+		next, valid := accountDesktopCredentials([]byte("abcd12341" + scale + " tabs"))
+		fine, ready := accountDesktopCredentials([]byte("abcd12341" + scale + " tabs fine"))
+		if !ready || fine["browser_tabs"] != true || fine["browser_wheel_divisor"] != cage.BrowserWheelDivisor ||
+			next["browser_wheel_divisor"] != 0 || fine["display_scale"] != old["display_scale"] {
+			t.Fatalf("incorrect Firefox wheel or density for %q", scale)
+		}
+		if !ok || !valid || old["browser_tabs"] == true || next["browser_tabs"] != true ||
+			old["display_scale"] != next["display_scale"] || old["dynamic_scale"] != next["dynamic_scale"] {
+			t.Fatalf("browser controls or density mismatch for %q", scale)
+		}
+	}
+}
+
 func TestDesktopInstanceCredentialsReportDensity(t *testing.T) {
 	for _, tc := range []struct {
 		output  string
@@ -339,6 +341,28 @@ func TestLinuxAccountDesktopDeleteScript(t *testing.T) {
 		cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin"}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("delete %s failed: %v\n%s", id, err, out)
+		}
+	}
+	// A browser bound to this display owns its Firefox and legacy profiles and keyring.
+	for _, rel := range []string{"home/.mozilla/firefox/default", "home/.config/chromium/Default", "home/.local/share/keyrings"} {
+		if err := os.MkdirAll(filepath.Join(targetDir, rel), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(targetDir, rel, "saved"), []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("/bin/bash", "-c", linuxAccountDesktop, "--", targetID, "default", "delete", "persistent", "delete")
+	cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("delete Desktop: %v: %s", err, out)
+	}
+	if _, err := os.Stat(readonlyFile); !os.IsNotExist(err) {
+		t.Fatal("Desktop application data survived deletion")
+	}
+	for _, rel := range []string{"home/.mozilla/firefox/default", "home/.config/chromium/Default", "home/.local/share/keyrings"} {
+		if data, err := os.ReadFile(filepath.Join(targetDir, rel, "saved")); err != nil || string(data) != "fixture" {
+			t.Fatal("browser data lost", rel, err)
 		}
 	}
 	runDelete(targetID)
@@ -425,14 +449,8 @@ func TestLinuxAccountDesktopScriptWiresPortalAndIsolatedInput(t *testing.T) {
 		"/usr/local/libexec/input-session",
 		"--property=PrivateTmp=yes",
 		"--property=EnvironmentFile=-/etc/workbench/environment",
-		// Not TZ= or BROWSER_LANG= on the unit: the environment file's
-		// values would win over them.
-		"--property=Environment=account_tz=${CAGE_ACCOUNT_TZ}",
-		"--property=Environment=account_language=${CAGE_ACCOUNT_LANGUAGE}",
-		"export TZ=$account_tz",
 		"client_runtime=(/usr/bin/python3 -I /usr/local/bin/client_runtime.py)",
 		`${client_runtime[@]+"${client_runtime[@]}"} claude-desktop`,
-		"browser-language",
 		"unset browser_lang",
 		"dbus-update-activation-environment DISPLAY XAUTHORITY HOME XDG_RUNTIME_DIR TZ LANG LC_ALL",
 		`--lang=${desktop_lang}`,
@@ -582,6 +600,9 @@ func TestRestoreDefaultArchivesOnlyLegacyGUIData(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte("#!/bin/sh\n[ \"$*\" = 'systemctl stop desktop-session.service' ]\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\necho loaded\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	moved := []string{".config/Claude/file", ".cache/Claude/file", ".local/share/Claude/file"}
 	kept := []string{".claude/history", ".local/share/keyrings/key", ".local/share/desktop-profiles/account/data/file"}
 	for _, name := range append(append([]string{}, moved...), kept...) {
@@ -616,5 +637,59 @@ func TestRestoreDefaultArchivesOnlyLegacyGUIData(t *testing.T) {
 		if err != nil || string(data) != name {
 			t.Fatalf("protected path changed: %s: %v", name, err)
 		}
+	}
+}
+
+// Exercise the actual arguments supplied to systemd-run, without starting
+// a desktop or touching the host's service manager.
+func TestAccountDesktopColdStartBudget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("launcher is a Debian bash script")
+	}
+	const prelude = ". /usr/local/lib/desktop-start.sh"
+	pos := strings.LastIndex(linuxAccountDesktop, prelude)
+	if pos < 0 {
+		t.Fatal("desktop launcher missing")
+	}
+	for _, tc := range []struct {
+		action string
+		want   time.Duration
+	}{{"start", cage.ClaudeDesktopStartTimeout}, {"browser", 45 * time.Second}} {
+		script := `action=$1
+desktop_start() {
+  for arg in "$@"; do
+    case "$arg" in --property=TimeoutStartSec=*) echo "${arg##*=}"; return;; esac
+  done
+  exit 1
+}
+` + linuxAccountDesktop[pos+len(prelude):]
+		out, err := exec.Command("bash", "-c", script, "--", tc.action).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != fmt.Sprint(int(tc.want/time.Second)) {
+			t.Errorf("%s unit timeout %s, expected %v (%v)", tc.action, out, tc.want, err)
+		}
+	}
+}
+
+func TestAccountDesktopFailureDiagnostics(t *testing.T) {
+	s := testServer(t)
+	dir := s.instanceDir()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Fail during local configuration parsing, before any connection can open.
+	if err := os.WriteFile(filepath.Join(dir, "ssh.config"), []byte("InvalidTestDirective yes\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := s.changeAccountDesktop(t.Context(), strings.Repeat("a", 24), claudeAccount{}, "stop")
+	if err == nil || strings.Contains(strings.ToLower(err.Error()), "invalidtestdirective") {
+		t.Fatalf("unexpected user error %v", err)
+	}
+	events, e := diagnostics.New(s.profile).EventsSince(time.Time{}, "account-desktop")
+	if e != nil || len(events) == 0 {
+		t.Fatalf("failed operation missing from diagnostics: %v", e)
+	}
+	msg := events[len(events)-1].Message
+	if !strings.Contains(msg, "action=stop") || !strings.Contains(strings.ToLower(msg), "bad configuration option") || strings.Contains(msg, s.profile) {
+		t.Fatalf("unusable or unredacted failure %s", msg)
 	}
 }

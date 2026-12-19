@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 // All operations run locally inside the selected guest. The client can neither
@@ -33,7 +35,7 @@ print(json.dumps(dict(total=disk.f_blocks*disk.f_frsize, available=disk.f_bavail
 PY`
 const cleanGuestPackages = "sudo -n /usr/bin/apt-get -o Dir::Cache::archives=/var/cache/apt/archives clean"
 
-func (s *Server) registerGuestDiskRecovery(mux *discoverableMux, execute func(context.Context, string) ([]byte, error)) {
+func (s *Server) registerGuestDiskRecovery(mux *desktopclient.DiscoverableMux, execute func(context.Context, string) ([]byte, error)) {
 	var plan, instance string
 	var expires time.Time
 	mux.HandleFunc("POST /api/environment/disk-space", func(w http.ResponseWriter, r *http.Request) {

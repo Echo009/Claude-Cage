@@ -223,9 +223,14 @@ func TestSubscriptionNodeDNSValidatesUntrustedEndpoints(t *testing.T) {
 	for _, host := range []string{"+.example.test", "*.example.test", "geosite:cn", "example.test,other.test"} {
 		t.Run(host, func(t *testing.T) {
 			s, _ := Load(t.TempDir())
-			if err := s.Import("source", "", []byte(sourceDNSInput(host, "https://resolver.example/dns-query")), "source", 0, ""); err != nil {
+			if err := s.Import("source", "", []byte(sourceDNSInput(host, "https://resolver.example/dns-query")), "source", 0, ""); err == nil {
+				t.Fatal("import accepted a DNS policy as a node server")
+			}
+			// Previously saved sources still reach Runtime without a new import.
+			if err := s.Import("source", "", []byte(sourceDNSInput("node.example.test", "https://resolver.example/dns-query")), "source", 0, ""); err != nil {
 				t.Fatal(err)
 			}
+			s.Sources[0].Nodes[0].Config["server"] = host
 			s.Selected = s.Sources[0].Nodes[0].ID
 			if _, err := s.Runtime(t.TempDir()); err == nil {
 				t.Fatal("node server became a wildcard DNS policy")
@@ -287,5 +292,92 @@ func TestSubscriptionNodeDNSAdoptsDirectSuffix(t *testing.T) {
 	}
 	if got := FilterNodeDNS([]string{"https://d1.example.test/dns-query#DIRECT", "https://d1.example.test/dns-query"}); !reflect.DeepEqual(got, []string{"https://d1.example.test/dns-query"}) {
 		t.Fatalf("stripped duplicate was kept twice: %v", got)
+	}
+}
+
+func TestNodeHostsRefreshAndIsolation(t *testing.T) {
+	profile := t.TempDir()
+	s, _ := Load(profile)
+	const node = "relay.example.test"
+	input := sourceDNSInput(node)
+	if err := s.Import("unmapped", "", []byte(input), "unmapped", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	for i, addr := range []string{"fast.example.test", "203.0.113.80", ""} {
+		data := input
+		if addr != "" {
+			data += "hosts: {relay.example.test: " + addr + ", business.example: wrong.example}\n"
+		}
+		if err := s.Import("mapped", "", []byte(data), "mapped", 0, ""); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			s.Selected = s.Sources[1].Nodes[0].ID
+		}
+		if err := s.Save(profile); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		s, err = Load(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := s.Runtime(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg struct {
+			Proxies []map[string]any `yaml:"proxies"`
+			Hosts   map[string]any   `yaml:"hosts"`
+		}
+		if err = yaml.Unmarshal(raw, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		if addr == "" {
+			addr = node
+		}
+		if len(cfg.Hosts) != 0 || len(cfg.Proxies) != 2 {
+			t.Fatal("source mapping escaped node scope")
+		}
+		if cfg.Proxies[0]["server"] != node || cfg.Proxies[1]["server"] != addr || cfg.Proxies[1]["name"] != s.Selected {
+			t.Errorf("unexpected dial targets after refresh %d: %v, %v", i, cfg.Proxies[0]["server"], cfg.Proxies[1]["server"])
+		}
+	}
+}
+
+func TestNodeHostsPreserveTransportAndRejectUnsafeTargets(t *testing.T) {
+	s, _ := Load(t.TempDir())
+	err := s.Import("source", "", []byte(`hosts:
+  '+.test': fallback.example
+  '*.relay.test': edge.example
+  exact.relay.test: [2001:db8::1, 192.0.2.8]
+  bad.test: intermediate.example
+  intermediate.example: 127.1
+  private.test: 10.0.0.1
+  loop.test: other.test
+  other.test: loop.test
+proxies:
+  - {name: exact, type: http, server: EXACT.relay.test., tls: true, port: 443}
+  - {name: wildcard, type: trojan, server: a.relay.test, sni: cert.example, port: 443}
+  - {name: suffix, type: http, server: a.b.relay.test, port: 80}
+  - {name: unsafe, type: http, server: bad.test, port: 80}
+  - {name: private, type: http, server: private.test, port: 80}
+  - {name: cycle, type: http, server: loop.test, port: 80}
+  - {name: dependent, type: http, server: exit.example, port: 80, dialer-proxy: cycle}
+`), "source", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := s.Sources[0].Nodes
+	if len(nodes) != 5 || len(s.Sources[0].Skipped) != 2 {
+		t.Fatalf("cycle must exclude only the loop and its dependent: %+v", s.Sources[0].Skipped)
+	}
+	for i, want := range []string{"192.0.2.8", "edge.example", "fallback.example", "bad.test", "private.test"} {
+		if got := nodes[i].Config["server"]; got != want {
+			t.Errorf("node %s dials %v, want %s", nodes[i].Name, got, want)
+		}
+	}
+	if nodes[0].Config["sni"] != "EXACT.relay.test." || nodes[1].Config["sni"] != "cert.example" {
+		t.Fatal("mapping changed TLS certificate names")
 	}
 }

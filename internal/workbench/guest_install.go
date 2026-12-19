@@ -9,21 +9,21 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestos"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostimage"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostproxy"
-	"github.com/google/uuid"
 )
 
-type guestInstallRequest struct {
-	GuestProfile *guestprofile.Options `json:"guest_profile,omitempty"`
-	EditorTerms  bool                  `json:"editor_terms"`
-	System       string                `json:"guest_system"`
-	Media        string                `json:"media"`
-	SHA256       string                `json:"sha256"`
+type guestInstallRequest controlapi.GuestInstallRequest
+
+func (in guestInstallRequest) profileOptions() *guestprofile.Options {
+	return (*guestprofile.Options)(in.GuestProfile)
 }
 
 // guestInstallView describes the installation an earlier version recorded.
@@ -82,8 +82,9 @@ func (s *Server) guestInstallView() (guestInstallView, error) {
 		}
 		return v, nil
 	}
-	// Debian images matched to the host were offered on x86_64 Linux hosts.
-	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" || pending.Source.Host.Arch != runtime.GOARCH {
+	// LoadInstallation validated the source architecture. Resume on a Linux
+	// host of the same architecture as the saved Debian image.
+	if runtime.GOOS != "linux" || pending.Source.Host.Arch != runtime.GOARCH {
 		return v, errors.New("客户机安装记录与这台宿主不匹配")
 	}
 	v.Available = true
@@ -185,7 +186,7 @@ func (s *Server) beginGuestInstall(w http.ResponseWriter, r *http.Request, in gu
 		if !hostimage.IsLinux(install.System) {
 			return errors.New(abandonedGuestMessage(install.System))
 		}
-		if err := s.prepareGuestProfile(in.GuestProfile); err != nil {
+		if err := s.prepareGuestProfile(in.profileOptions()); err != nil {
 			return err
 		}
 		if err := guestos.SaveInstallation(s.profile, install); err != nil {

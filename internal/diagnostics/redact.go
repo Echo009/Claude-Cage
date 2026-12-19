@@ -19,6 +19,7 @@ var patterns = []struct {
 }{
 	{regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`), ""},
 	{regexp.MustCompile(`(?im)^(\s*(?:cookie|set-cookie|authorization|proxy-authorization)\s*[:=]).*$`), "${1} [redacted]"},
+	{regexp.MustCompile(`(?i)(host key mismatch, server send:)\s*[^\r\n"]+`), "${1} [redacted key]"},
 	{regexp.MustCompile(`(?is)-----BEGIN [^-]*(?:PRIVATE KEY|CERTIFICATE)-----.*?(?:-----END [^-]+-----|$)`), "[redacted key]"},
 	{regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s<>"'` + "`" + `]+`), "[url]"},
 	{regexp.MustCompile(`(?i)\b(?:Bearer|Basic)\s+[a-z0-9._~+/=-]+`), "[redacted authorization]"},
@@ -28,8 +29,14 @@ var patterns = []struct {
 	{regexp.MustCompile(`\b(?:[a-fA-F0-9]{24,}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})\b`), "[redacted id]"},
 	// Lima formats socket paths with Go's %#q, usually as backtick strings.
 	{regexp.MustCompile("(?i)`(?:[a-z]:[\\\\/]|/|\\\\\\\\)[^`\\r\\n]+`"), "`[home path]`"},
-	{regexp.MustCompile("(?i)[a-z]:[\\\\/][^\\r\\n\"'<>:`]+"), "[home path]"},
+	// Consecutive drive paths can share one unquoted command line. Consume
+	// the next drive separator too, but retain a trailing ": error". Older
+	// records may have lost the drive letter just after a masked path.
+	{regexp.MustCompile("(?i)(?:(?:[a-z]|\\[home path\\]):[\\\\/]|\\\\{1,2}Users[\\\\/])(?:[^\\r\\n\"'<>:`]|:[\\\\/])+"), "[home path]"},
 	{regexp.MustCompile("(?i)/(?:Users|home|Volumes|mnt|media|private|tmp|var|opt|Applications|usr|etc|run)/[^\\r\\n\"'<>:`]+"), "[home path]"},
+	// An apostrophe inside a name can leave a suffix after the mask, even
+	// in an old log. Keep closing quotes followed by a space or an error.
+	{regexp.MustCompile("\\[home path\\](?:'+[^\\s\"'<>:;,.`][^\\r\\n\"'<>:`]*)+"), "[home path]"},
 	{regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`), "[email]"},
 	// IPv6 must precede IPv4 so mapped addresses are removed as a whole. These
 	// expressions also run in GuestRunner's Python re engine.
@@ -54,14 +61,14 @@ const sourceLead = `panic at `
 // The same dotted words without the marker are still hosts.
 const diagnosticLead = `（代码 `
 
-// The 18 codes in docs/guide/network.md, “节点连不上时提示里的代码”.
+// The maintenance proxy code and the codes in docs/guide/network.md.
 // Any other reason, an extra label, or a port remains a host.
-const diagnosticCode = `node\.(?:` +
+const diagnosticCode = `(?:package\.source\.blocked|node\.(?:` +
 	`bind\.(?:interface-missing|address-unavailable|refused)|` +
 	`resolve\.(?:not-found|unavailable)|` +
 	`connect\.(?:refused|timeout|unreachable|reset)|` +
-	`handshake\.(?:reality|ech|certificate|not-tls|rejected|timeout|closed|tls)|` +
-	`forward\.closed)`
+	`handshake\.(?:reality|ech|host-key|http-302|session-closed|certificate|not-tls|rejected|timeout|closed|tls)|` +
+	`forward\.closed))`
 
 var hostInMessage = regexp.MustCompile(`(\b(?:` + operationLead + `|` + localeLead + `|` + fileLead + `|` + sourceLead + `)|` + diagnosticLead + `|\b)(` + bareHost + `)`)
 

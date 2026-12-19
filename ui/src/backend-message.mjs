@@ -24,7 +24,7 @@ const JOB_NAMES = new Set([
 ]);
 
 // The controller sends this placeholder when replaying a sign-in terminal.
-export const signInHistoryHint = "请在 Cage 浏览器的临时登录页完成授权。若页面提供验证码，可返回此终端输入。";
+export const signInHistoryHint = "邮箱验证码请填回原登录网页。只有 Claude Code 授权码才填入终端。";
 
 const desktopProgressMessages = [
   [/^正在下载并安装 (.+)，可在操作详情查看进度…$/, "正在下载并安装 {0}，可在操作详情查看进度…"],
@@ -58,8 +58,25 @@ export const browserSSHFailureCodes = [
   "browser.ssh.failed",
 ];
 
+// Browser control failures while a tab is opening (internal/workbench/browser_client.go
+// and safety.go). Translated once per code, like the SSH failures above.
+export const browserControlFailureCodes = [
+  "browser.control.timeout",
+  "browser.control.busy",
+  "browser.control.starting",
+  "browser.control.unavailable",
+  "browser.control.gateway_timeout",
+  "browser.control.tab_open",
+];
+
 export const backendMessageKeys = [
   ...browserSSHFailureCodes,
+  ...browserControlFailureCodes,
+  // A running VM whose base share unmounted. Restart is not implied.
+  "share.unmounted",
+  "容器文件共享连接失败",
+  "请重试启动。若仍失败，请管理员检查服务器的 FUSE 挂载和 AppArmor 拒绝记录。",
+
   "客机磁盘空间不足，无法保存浏览器主页。请在设置的“环境与恢复”中查看客机磁盘用量并清理 APT 安装包缓存，再重新检测。",
   "无法读取客机磁盘用量",
   "安装包缓存未能清理，请确认 APT 空闲后重新盘点",
@@ -69,18 +86,31 @@ export const backendMessageKeys = [
   "自动重检正在等待环境就绪",
   "自动重检正在等待内置代理就绪",
   "自动重检正在等待内存压力缓解",
+  "自动重检正在等待客机内存压力缓解，缓解后会继续检查",
+  "自动重检正在等待主机内存压力缓解，缓解后会继续检查",
+  "自动重检正在等待客机和主机内存压力缓解，缓解后会继续检查",
+  "等待客机内存缓解",
+  "等待主机内存缓解",
+  "等待客机和主机内存缓解",
+  "等待内存缓解",
+  "浏览器检查未通过",
   "自动重检正在等待后台调度",
   "账号出口不可用，请检查节点或确认切换出口。",
-  "账号浏览器未能打开，请检查 Chromium 和账号出口。",
-  "账号浏览器未能打开页面，请确认配置已打开。",
-  "请先关闭账号浏览器和 Desktop。",
-  "登录身份与账号浏览器不匹配，请使用对应账号重新授权。",
+  "浏览器未能打开，请检查 Firefox 和环境网络。",
+  "浏览器未能打开页面，请确认配置已打开。",
+  "请先关闭浏览器和 Desktop。",
+  "账号状态已变化，请重试",
+  "此账号已绑定其他卡片，请在原卡片重新授权。",
+  "登录身份与浏览器不匹配，请使用对应账号重新授权。",
   "启动 Linux 基础环境",
   "准备 Linux 环境",
+  "准备 Debian 12 镜像",
+  "准备 Debian 13 镜像",
   "虚拟机内存分配失败",
   "请关闭占用内存的应用，或在“计算资源”中调低内存上限后重试。",
   "Windows 可用物理内存不足 3 GiB",
   "请关闭占用内存的应用，释放内存后重试。",
+  "自动模式为 Windows 和虚拟机进程预留 1 GiB。请先关闭占用内存的应用。也可在“计算资源”中手动重新输入内存上限 2 GiB 并保存，但电脑可能会卡顿。",
   "Windows 系统提交余量不足 3 GiB",
   memorySnapshot,
   "提交余量是系统提交上限减已提交量的瞬时采样，与可用物理内存分开计算，本次数值见操作详情。请关闭占用内存的应用以释放提交额度，或使用系统管理大小的页面文件后重试。",
@@ -91,6 +121,10 @@ export const backendMessageKeys = [
   ...desktopProgressMessages.map(([, key]) => key),
   "Claude 账号登录",
   signInHistoryHint,
+  "授权回调未通过，请从原窗口重新授权。",
+  "Claude Code 换取凭据失败，请重新授权。",
+  "无法连接 Claude 授权服务，请检查账号网络。",
+  "Claude 拒绝了本次授权。",
   "本次登录未完成。",
   "未能确认 Claude 登录状态，请重新检查账号",
   // Manual update notices returned by the desktop launcher.
@@ -208,6 +242,7 @@ export const backendMessageKeys = [
   "使用订阅节点 DNS 时，节点服务器必须是具体域名或 IP，不能包含通配符或匹配规则",
   // Proxy fetch, store, core, delay & workbench errors
   "尚未选择代理节点，请在网络与代理中添加来源并选择节点",
+  "还没有已应用的 Cage 代理，无法经代理下载订阅；首次导入请勾选“通过主机网络下载这份订阅”（Agent 接口传 host_download: true），或粘贴订阅内容导入",
   "代理节点尚未应用或配置不一致，请重新应用节点；外网保持关闭",
   "订阅重定向被拒绝",
   "订阅服务器必须使用公网地址",
@@ -255,6 +290,7 @@ export const backendMessageKeys = [
   "自动切换中转组不能包含最终出口或其他固定跳节点",
   "订阅更新移除了当前自动切换中转组中的全部可用节点；原配置已保留，请先调整代理链再更新",
   "订阅更新后当前自动切换中转组无可用节点；原配置已保留，请先调整代理链再更新",
+  "已导入 {0} 个节点，跳过 {1} 个",
   "已更新订阅，并从中转组自动移除 {0} 个已下线候选节点",
   "node_ids 与 hops 只能填写一个",
   "订阅节点会在更新订阅时被覆盖，请在服务商处修改；只能编辑本地导入的节点",
@@ -272,6 +308,7 @@ export const backendMessageKeys = [
   "节点已应用；启动 Cage 环境后完成联网检查",
   "代理节点已保存，外网尚未恢复；请重新检查联网条件：{0}",
   "随附的 Mihomo 核心未通过配置校验，请核对节点协议和参数；可在设置的“日志与诊断”中导出诊断包查看校验记录；原配置已保留",
+  "代理核心未能完成配置校验，请重试或查看“日志与诊断”。",
   "Cage 代理端口已被占用，请更换独立端口",
   "无法启动 Cage 自带代理核心",
   "代理核心启动失败，请查看私有代理日志",
@@ -289,6 +326,15 @@ export const backendMessageKeys = [
   "未找到可用的物理 IPv4 网卡；Cage 外网保持关闭，请连接网络后重试",
   "未找到带 IPv4 默认路由的物理或云主机网卡；Cage 外网保持关闭，请连接网络后重试",
   "未找到可用的物理 IPv4 网卡。请连接以太网或 Wi-Fi；仅有虚拟网卡的 Windows 虚拟机和云主机暂不可用。Cage 外网保持关闭",
+  "所选出口网卡（{0}）不存在，外网保持关闭。请在设置中重新选择或改回自动；Cage 不会改用其他网卡",
+  "所选出口网卡（{0}）未启用，外网保持关闭。请启用该网卡，或在设置中重新选择或改回自动；Cage 不会改用其他网卡",
+  "所选出口网卡（{0}）没有可用的 IPv4 地址，外网保持关闭。请为该网卡配置 IPv4，或在设置中重新选择或改回自动；Cage 不会改用其他网卡",
+  "所选出口网卡（{0}）不能作为出口，外网保持关闭。请在设置中重新选择或改回自动；Cage 不会改用其他网卡",
+  "出口网卡名称无效。请从列表中选择，或改回自动",
+  "无法读取出口网卡设置，外网保持关闭",
+  "出口网卡设置无效，外网保持关闭",
+  "无法读取主机网卡，外网保持关闭",
+  "设置已保存，但代理核心未能按所选出口网卡重新绑定，外网保持关闭：{0}",
   "内置代理未就绪；外网保持关闭",
   "正在识别物理网卡并重新绑定代理…",
   "这份配置已经更新或不在原位置，请点击“重新检测”后再导入",
@@ -389,6 +435,7 @@ export const backendMessageKeys = [
   "打开“操作详情”查看失败记录；仍无法处理时，请在设置中导出诊断包。",
   "请重新检测；仍失败时导出诊断包。",
   "连接恢复后会自动重试，也可手动重新检测。",
+  "自动重试已停止，请手动重新检测或切换节点。",
   // Common workbench HTTP & native errors
   "本地账户尚未初始化",
   "请先解锁 Cage",
@@ -404,6 +451,7 @@ export const backendMessageKeys = [
   "Claude Desktop 尚未启动",
   "Claude Code 正在安装或更新，请等待完成后重试",
   "未找到官方 Claude Code CLI，请先在环境中安装后重试",
+  "未找到官方 Claude Code CLI，可能是后台自动更新中断。请在“版本与组件”中点击“更新环境工具”重新安装；会话历史已保留",
   "至少保留一个 Desktop 实例，不能删除最后一个",
   "默认 Desktop 已删除，请从实例列表打开其他 Desktop",
 ];
@@ -439,6 +487,23 @@ export function localizeBackendMessage(message, localize = translate) {
   const direct = localize(trimmed);
   if (direct !== trimmed) return direct;
 
+  let egress;
+  if ((egress = trimmed.match(/^所选出口网卡（(.+)）不存在，外网保持关闭。请在设置中重新选择或改回自动；Cage 不会改用其他网卡$/))) {
+    return translateTemplate(localize, "所选出口网卡（{0}）不存在，外网保持关闭。请在设置中重新选择或改回自动；Cage 不会改用其他网卡", egress[1]) ?? trimmed;
+  }
+  if ((egress = trimmed.match(/^所选出口网卡（(.+)）未启用，外网保持关闭。请启用该网卡，或在设置中重新选择或改回自动；Cage 不会改用其他网卡$/))) {
+    return translateTemplate(localize, "所选出口网卡（{0}）未启用，外网保持关闭。请启用该网卡，或在设置中重新选择或改回自动；Cage 不会改用其他网卡", egress[1]) ?? trimmed;
+  }
+  if ((egress = trimmed.match(/^所选出口网卡（(.+)）没有可用的 IPv4 地址，外网保持关闭。请为该网卡配置 IPv4，或在设置中重新选择或改回自动；Cage 不会改用其他网卡$/))) {
+    return translateTemplate(localize, "所选出口网卡（{0}）没有可用的 IPv4 地址，外网保持关闭。请为该网卡配置 IPv4，或在设置中重新选择或改回自动；Cage 不会改用其他网卡", egress[1]) ?? trimmed;
+  }
+  if ((egress = trimmed.match(/^所选出口网卡（(.+)）不能作为出口，外网保持关闭。请在设置中重新选择或改回自动；Cage 不会改用其他网卡$/))) {
+    return translateTemplate(localize, "所选出口网卡（{0}）不能作为出口，外网保持关闭。请在设置中重新选择或改回自动；Cage 不会改用其他网卡", egress[1]) ?? trimmed;
+  }
+  if ((egress = trimmed.match(/^设置已保存，但代理核心未能按所选出口网卡重新绑定，外网保持关闭：([\s\S]+)$/))) {
+    return translateTemplate(localize, "设置已保存，但代理核心未能按所选出口网卡重新绑定，外网保持关闭：{0}", localizeBackendMessage(egress[1], localize)) ?? trimmed;
+  }
+
   for (const [pattern, key] of desktopProgressMessages) {
     const match = trimmed.match(pattern);
     if (match) return translateTemplate(localize, key, match[1]) ?? trimmed;
@@ -447,10 +512,16 @@ export function localizeBackendMessage(message, localize = translate) {
     if (trimmed.startsWith(prefix)) return translateTemplate(localize, key, trimmed.slice(prefix.length)) ?? trimmed;
   }
 
+  const retryStopped = "自动重试已停止，请手动重新检测或切换节点。";
+  if (trimmed.endsWith(" " + retryStopped)) {
+    const reason = trimmed.slice(0, -retryStopped.length).trimEnd();
+    return localizeBackendMessage(reason, localize) + " " + localize(retryStopped);
+  }
   let m;
-  if ((m = trimmed.match(/^(Windows (?:可用物理内存|系统提交余量)不足 3 GiB)（本次瞬时采样：可用物理内存 ([\d.]+ GiB|未知)，系统提交余量（提交上限减已提交量）([\d.]+ GiB|未知)）$/))) {
+  if ((m = trimmed.match(/^(Windows (?:可用物理内存|系统提交余量)不足 3 GiB)（本次瞬时采样：可用物理内存 ([\d.]+ GiB|未知)，系统提交余量（提交上限减已提交量）([\d.]+ GiB|未知)）(?:。(.+))?$/))) {
     const detail = translateTemplate(localize, memorySnapshot, localize(m[2]), localize(m[3]));
-    return detail ? `${localize(m[1])} (${detail})` : trimmed;
+    const hint = m[4] ? " " + localize(m[4]) : "";
+    return detail ? `${localize(m[1])} (${detail})${hint}` : trimmed;
   }
   // A failure that carries a code is translated as a whole under that code;
   // the code stays visible, as it names the failure in any language.
@@ -499,6 +570,9 @@ export function localizeBackendMessage(message, localize = translate) {
   }
   if ((m = trimmed.match(/^自动切换中转组最多包含 (\d+) 个候选节点；请改用自选节点缩小范围$/))) {
     return translateTemplate(localize, "自动切换中转组最多包含 {0} 个候选节点；请改用自选节点缩小范围", m[1]) ?? trimmed;
+  }
+  if ((m = trimmed.match(/^已导入 (\d+) 个节点，跳过 (\d+) 个$/))) {
+    return translateTemplate(localize, "已导入 {0} 个节点，跳过 {1} 个", m[1], m[2]) ?? trimmed;
   }
   if ((m = trimmed.match(/^已更新订阅，并从中转组自动移除 (\d+) 个已下线候选节点$/))) {
     return translateTemplate(localize, "已更新订阅，并从中转组自动移除 {0} 个已下线候选节点", m[1]) ?? trimmed;

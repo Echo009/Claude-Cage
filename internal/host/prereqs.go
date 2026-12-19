@@ -38,6 +38,12 @@ func qemuBinaryFor(goarch, manager string) (bin, install string) {
 	case "dnf":
 		return bin, "sudo dnf install " + rpm + " qemu-img"
 	case "apt-get":
+		if goarch == "arm64" {
+			return bin, "sudo apt-get install " + deb + " qemu-utils qemu-efi-aarch64 ipxe-qemu"
+		}
+		if goarch == "amd64" {
+			return bin, "sudo apt-get install " + deb + " qemu-utils ovmf"
+		}
 		return bin, "sudo apt-get install " + deb + " qemu-utils"
 	}
 	return bin, "your distribution's QEMU package (with Nix, 'nix run github:sylvinus/agent-vm' brings its own)"
@@ -68,6 +74,23 @@ func wslVersionFromRelease(release string) int {
 	return 0
 }
 
+// The workbench recognizes these diagnostics without copying process output.
+const (
+	KVMMissing   = "/dev/kvm does not exist (KVM unavailable)"
+	KVMDenied    = "/dev/kvm exists but you don't have read/write access"
+	WSL1NoVMs    = "This looks like WSL1, which cannot run VMs"
+	WSL2NoNested = "This looks like WSL2 without nested virtualization"
+)
+
+// LinuxQEMUInstallCommand returns only a command built for this host.
+func LinuxQEMUInstallCommand() string {
+	_, install := qemuBinary()
+	if strings.HasPrefix(install, "sudo ") {
+		return install
+	}
+	return ""
+}
+
 // LinuxPrereqs checks what Lima needs to run a QEMU VM on Linux, and says
 // how to get it: without this, a failed start says only that it failed. True
 // elsewhere.
@@ -88,20 +111,20 @@ func LinuxPrereqs(w io.Writer) bool {
 	_, err := os.Stat("/dev/kvm")
 	switch {
 	case err != nil:
-		fmt.Fprintln(w, "Error: /dev/kvm does not exist (KVM unavailable).")
+		fmt.Fprintln(w, "Error: "+KVMMissing+".")
 		// Inside WSL the fix is on the Windows side: WSL1 can never run VMs,
 		// and WSL2 needs the host to let KVM through.
 		switch WSLVersion() {
 		case 1:
-			fmt.Fprintln(w, "  This looks like WSL1, which cannot run VMs.\n  Upgrade the distribution to WSL2: wsl --set-version <distro> 2")
+			fmt.Fprintln(w, "  "+WSL1NoVMs+".\n  Upgrade the distribution to WSL2: wsl --set-version <distro> 2")
 		case 2:
-			fmt.Fprintln(w, "  This looks like WSL2 without nested virtualization: KVM is not\n  passed through from the Windows host. Update WSL (wsl --update), add\n  [wsl2] nestedVirtualization=true to .wslconfig in the Windows user\n  profile, run wsl --shutdown, and ensure hardware virtualization is\n  enabled in Windows; then retry.")
+			fmt.Fprintln(w, "  "+WSL2NoNested+": KVM is not\n  passed through from the Windows host. Update WSL (wsl --update), add\n  [wsl2] nestedVirtualization=true to .wslconfig in the Windows user\n  profile, run wsl --shutdown, and ensure hardware virtualization is\n  enabled in Windows; then retry.")
 		default:
 			fmt.Fprintln(w, "  Hardware virtualization may be disabled in BIOS, or the kernel\n  lacks KVM support (nested virt in a guest VM, etc.).")
 		}
 		ok = false
 	case !canReadWrite("/dev/kvm"):
-		fmt.Fprintln(w, "Error: /dev/kvm exists but you don't have read/write access.")
+		fmt.Fprintln(w, "Error: "+KVMDenied+".")
 		if !inGroup("kvm") {
 			fmt.Fprintln(w, "  Fix: sudo usermod -aG kvm \"$USER\"\n  Then log out and back in (or run 'newgrp kvm') so the new\n  group membership takes effect.")
 		} else {

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestFileInputBrowserGestureAuthorizationAndTarget(t *testing.T) {
@@ -47,18 +49,18 @@ func TestDesktopDownloadsRegisterOnlyCompletedFilesInSharedDownloadDirectory(t *
 		"path": strings.TrimRight(guestPath(s.environmentDir()), "/") + "/Downloads/" + name}
 	result := map[string]any{"downloads": []any{item}}
 	s.rememberDesktopDownloads(result)
-	saved, err := readSavedDownload(s.profile, testBrowserFileID)
+	saved, err := desktopclient.ReadSavedDownload(s.profile, testBrowserFileID)
 	if err != nil || saved.Path != filepath.Join(s.environmentDir(), "Downloads", name) {
 		t.Fatal(saved, err)
 	}
 	// A user-chosen host destination must survive later guest polling.
 	saved.Path = filepath.Join(t.TempDir(), name)
-	if err := rememberDownload(s.profile, saved, false); err != nil {
+	if err := desktopclient.RememberDownload(s.profile, saved, false); err != nil {
 		t.Fatal(err)
 	}
 	item["path"] = strings.TrimRight(guestPath(s.environmentDir()), "/") + "/Downloads/" + name
 	s.rememberDesktopDownloads(result)
-	again, _ := readSavedDownload(s.profile, testBrowserFileID)
+	again, _ := desktopclient.ReadSavedDownload(s.profile, testBrowserFileID)
 	if again.Path != saved.Path {
 		t.Fatal("poll replaced user destination", again)
 	}
@@ -67,7 +69,7 @@ func TestDesktopDownloadsRegisterOnlyCompletedFilesInSharedDownloadDirectory(t *
 	if item["path"] != saved.Path {
 		t.Fatal("stale guest path replaced host receipt", item)
 	}
-	if err := os.Remove(savedDownloadPath(s.profile, testBrowserFileID)); err != nil {
+	if err := os.Remove(desktopclient.SavedDownloadPath(s.profile, testBrowserFileID)); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/etc/passwd", strings.TrimRight(guestPath(s.environmentDir()), "/") + "/Downloads/../secret"} {
@@ -85,7 +87,7 @@ func TestDesktopDownloadsRegisterOnlyCompletedFilesInSharedDownloadDirectory(t *
 	item["name"], item["state"] = name, "downloading"
 	result["downloads"] = []any{item}
 	s.rememberDesktopDownloads(result)
-	if _, err := readSavedDownload(s.profile, testBrowserFileID); err == nil {
+	if _, err := desktopclient.ReadSavedDownload(s.profile, testBrowserFileID); err == nil {
 		t.Fatal("partial file registered")
 	}
 	if _, exists := item["path"]; exists {
@@ -110,10 +112,10 @@ func TestDesktopFilePollKeepsChooserAlongsideStaleDownload(t *testing.T) {
 	if len(pending) != 1 || pending[0].(map[string]any)["id"] != chooser || len(items) != 2 {
 		t.Fatal("poll lost independent file requests", result)
 	}
-	if _, err := readSavedDownload(s.profile, testBrowserFileID); err == nil {
+	if _, err := desktopclient.ReadSavedDownload(s.profile, testBrowserFileID); err == nil {
 		t.Fatal("old guest location became a host receipt")
 	}
-	if _, err := readSavedDownload(s.profile, current); err != nil {
+	if _, err := desktopclient.ReadSavedDownload(s.profile, current); err != nil {
 		t.Fatal("old download blocked a new download", err)
 	}
 }

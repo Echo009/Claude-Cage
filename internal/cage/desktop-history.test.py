@@ -53,6 +53,48 @@ class DesktopHistoryTest(unittest.TestCase):
                          {"logged_in": True, "email": EMAIL, "organization": ORGANIZATION})
         return result.stderr
 
+    def test_rebind_imports_only_safe_local_entries_for_the_confirmed_desktop(self):
+        import runpy
+        transfer = runpy.run_path(str(SOURCE / "desktop-history.py"))["transfer"]
+        (self.legacy / "projects").mkdir(parents=True)
+        self.index.mkdir(parents=True)
+        self.launch()
+        source = self.index / ACCOUNT / ORGANIZATION
+        target = self.index / OTHER / OTHER_ORG
+        old = hashlib.sha256((EMAIL + "\n" + ORGANIZATION).encode()).hexdigest()
+        new = hashlib.sha256(("next@example.org\n" + OTHER_ORG).encode()).hexdigest()
+        runtime = self.home / "account.json"
+        self.put(self.config / ".claude.json", json.dumps({"oauthAccount": {
+            "emailAddress": "next@example.org", "organizationUuid": OTHER_ORG, "accountUuid": OTHER}}))
+        def run():
+            return transfer(self.home, self.index.parent, self.config, runtime, old, ORGANIZATION, new)
+        deleted = str(UUID(int=22))
+        self.put(target / f"deleted_{deleted}", "deleted")
+        for sid in [OLD, CURRENT, FOREIGN, UNKNOWN, AMBIGUOUS, deleted]:
+            self.put(source / f"local_{sid}.json", json.dumps({
+                "sessionId": "local_" + sid, "cliSessionId": sid, "cwd": "/work", "title": "hello",
+                "permissionMode": "bypassPermissions", "sessionPermissionUpdates": ["danger"],
+                "remoteMcpServersConfig": {"private": "secret"}, "isArchived": sid == UNKNOWN}))
+            if sid != FOREIGN:
+                self.put(self.transcript(self.config, sid), "unchanged\n")
+        self.put(target / f"local_{CURRENT}.json", json.dumps({"title": "keep"}))
+        self.put(target / f"local_{FOREIGN_ORG}.json", json.dumps({"cliSessionId": AMBIGUOUS}))
+        with self.assertRaises(ValueError):
+            run()
+        self.put(runtime, json.dumps({"logged_in": True, "email": "next@example.org", "organization": OTHER_ORG}))
+        marker = self.home / ".local/state/desktop-identities" / old
+        self.assertEqual(marker.read_text(), ACCOUNT)
+        marker.unlink()
+        # Default profiles from older versions only have the verified receipt.
+        self.assertEqual(run(), 1)
+        self.assertEqual(run(), 0)
+        row = json.loads((target / f"local_{OLD}.json").read_bytes())
+        self.assertEqual(row, {"sessionId": "local_" + OLD, "cliSessionId": OLD, "cwd": "/work", "title": "hello"})
+        self.assertEqual(self.transcript(self.config, OLD).read_text(), "unchanged\n")
+        self.assertIn("permissionMode", (source / f"local_{OLD}.json").read_text())
+        self.assertEqual(len(list(target.glob("*.json"))), 3)
+        self.assertEqual(json.loads((target / f"local_{CURRENT}.json").read_bytes()), {"title": "keep"})
+
     def test_upgrade_restores_only_sessions_owned_by_the_active_account(self):
         for session in (OLD, CURRENT, FOREIGN, AMBIGUOUS, UNKNOWN, FOREIGN_ORG):
             self.put(self.transcript(self.legacy, session), "old history\n")

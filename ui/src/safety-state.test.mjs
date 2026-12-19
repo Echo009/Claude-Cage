@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   networkState,
+  networkLabel,
+  exitStatusLabel,
   reportForSharing,
   isGuestLocalURL,
   canonicalExitPolicy,
@@ -57,6 +59,16 @@ test("only a live gate lease displays networking as allowed", () => {
   assert.equal(networkState(status, now).mode, "stopped");
 });
 
+test("the status bar uses the structured wait token", () => {
+  assert.equal(exitStatusLabel({ network_error: "浏览器时区或语言的运行状态无法确认" }), "");
+  assert.equal(exitStatusLabel({ network_interruption: { wait: "browser_check" } }), "浏览器检查未通过");
+  assert.equal(exitStatusLabel({ network_interruption: { wait: "guest_memory" } }), "等待客机内存缓解");
+  assert.equal(exitStatusLabel({ network_interruption: { wait: "host_memory" } }), "等待主机内存缓解");
+  assert.equal(exitStatusLabel({ network_interruption: { wait: "both_memory" } }), "等待客机和主机内存缓解");
+  assert.equal(exitStatusLabel({ network_interruption: { wait: "memory" } }), "等待内存缓解");
+  assert.equal(exitStatusLabel({ network_interruption: { wait: "客机内存" } }), "");
+});
+
 test("shared reports omit identifiers and secret-derived configuration hashes", () => {
   const report = {
     policy: "v1",
@@ -79,4 +91,18 @@ test("offline browser previews allow guest loopback only", () => {
   assert.equal(isGuestLocalURL("https://localhost.attacker.example"), false);
   assert.equal(isGuestLocalURL("http://192.168.5.2:17777"), false);
   assert.equal(isGuestLocalURL("https://example.com"), false);
+});
+
+test("a DNS outage warns while keeping a valid lease and clears after recovery", () => {
+  const now = Date.now();
+  const gate = { mode: "open", until: new Date(now + 1000).toISOString(), dns_unavailable: true };
+  const status = { vm_running: true, safety: { gate } };
+  const warning = networkState(status, now);
+  assert.equal(warning.mode, "open");
+  assert.equal(warning.healthy, false);
+  assert.equal(networkLabel(warning, s => s), "加密 DNS · 连接失败");
+  assert.equal(networkState(status, now + 2000).mode, "closed");
+  delete gate.dns_unavailable;
+  assert.equal(networkState(status, now).healthy, true);
+  assert.equal(networkState(status, now).label, "外网已放行");
 });

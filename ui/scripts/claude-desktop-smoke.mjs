@@ -50,7 +50,7 @@ try {
   state.status.vm_running = true;
   state.status.ready = true;
   await page.reload();
-  await page.getByRole("button", { name: "claude.ai", exact: true }).click();
+  await page.getByRole("button", { name: "打开 claude.ai", exact: true }).click();
   assert.equal(
     state.requests.find((x) => x.path === "/browser/new").body.url,
     "https://claude.ai/",
@@ -165,6 +165,8 @@ try {
     terminalRequests().at(-1).body.workspace,
     state.settings.workspace,
   );
+  // Exercise reconnect after the terminal has mounted, not during the POST.
+  await page.locator(".xterm:visible").first().waitFor();
   const before = terminalRequests().length;
   await page.reload();
   await page.getByRole("button", { name: /^在 .* 新建终端$/ }).waitFor();

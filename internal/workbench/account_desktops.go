@@ -12,34 +12,55 @@ import (
 
 	"al.essio.dev/pkg/shellescape"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
-	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 )
 
 //go:embed linux-account-desktop.sh
-var linuxAccountDesktop string
+var linuxAccountDesktopBody string
+
+//go:embed browser_frames.py
+var browserFrames string
+
+// Keep stdin for RFB and scope the helper to this one SSH connection. Existing
+// displays can use it without restarting Firefox or installing a service.
+func browserFrameCommand(run string) string {
+	return "cd " + shellescape.Quote(run) + " && exec /usr/bin/python3 -I /dev/fd/3 3<<'PY'\n" + browserFrames + "\nPY\n"
+}
+
+var linuxAccountDesktop = "stop_default_desktop() {\n" + stopDefaultDesktop + "\n}\n" +
+	strings.Replace(linuxAccountDesktopBody, "@desktop_start_seconds@", fmt.Sprint(int(cage.ClaudeDesktopStartTimeout/time.Second)), 1)
 
 type desktopEntry struct {
-	Generation     int    `json:"generation,omitempty"`
-	AccountID      string `json:"account_id,omitempty"`
-	ID             string `json:"id"`
-	Number         uint32 `json:"number"`
-	Label          string `json:"label"`
-	Running        bool   `json:"running"`
-	Dedicated      bool   `json:"dedicated"`
-	BrowserProfile bool   `json:"browser_profile,omitempty"`
-	AccountBound   bool   `json:"account_bound,omitempty"`
-	ProxyNodeID    string `json:"proxy_node_id,omitempty"`
-	BrowserOnly    bool   `json:"browser_only,omitempty"`
+	ImportedSessions  int    `json:"imported_sessions,omitempty"`
+	Generation        int    `json:"generation,omitempty"`
+	AccountID         string `json:"account_id,omitempty"`
+	ID                string `json:"id"`
+	Number            uint32 `json:"number"`
+	Label             string `json:"label"`
+	Running           bool   `json:"running"`
+	Dedicated         bool   `json:"dedicated"`
+	BrowserLabel      string `json:"browser_label,omitempty"`
+	BrowserRemoved    bool   `json:"browser_removed,omitempty"`
+	BrowserProfile    bool   `json:"browser_profile,omitempty"`
+	AccountBound      bool   `json:"account_bound,omitempty"`
+	ProxyNodeID       string `json:"proxy_node_id,omitempty"`
+	BrowserStandalone bool   `json:"browser_standalone,omitempty"`
+	BrowserOnly       bool   `json:"browser_only,omitempty"`
 }
 
 func (s *Server) accountDesktopsSupported() bool {
-	return !containerenv.Configured(s.profile)
+	// Both the VM and the cloud container run the same systemd user
+	// sessions. A client-only controller has no guest of its own.
+	return !s.clientOnly
 }
+
+// Older clients use this capability to decide whether to offer node selection.
+func (s *Server) accountNetworksSupported() bool { return false }
 
 func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 	id, action := r.PathValue("id"), r.PathValue("action")
-	browser := action == "browser" || action == "browser-ip" || action == "browser-claude"
-	if !validClaudeID(id) || !(r.Method == "GET" && (action == "vnc" || action == "vnc-credentials" || action == "clipboard" || action == "input") || r.Method == "POST" && (action == "start" || action == "stop" || action == "resize" || browser)) {
+	browser := action == "browser" || action == "browser-new" || action == "browser-claude" || action == "browser-resume"
+	if !validClaudeID(id) || !(r.Method == "GET" && (action == "browser-tabs" || action == "vnc" || action == "vnc-credentials" || action == "clipboard" || action == "input") || r.Method == "POST" && (action == "start" || action == "stop" || action == "resize" || browser)) {
 		http.NotFound(w, r)
 		return
 	}
@@ -71,12 +92,24 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	if list.desktopOwner(id) == nil && list.PendingDesktop != id && (list.find(id) == nil || list.DesktopRedirects[id] != "") {
+	if action == "start" && id == list.UnboundBrowser {
+		http.NotFound(w, r)
+		return
+	}
+	if list.displayOwner(id) == nil && list.PendingDesktop != id && (list.find(id) == nil || list.DesktopRedirects[id] != "") {
 		http.NotFound(w, r)
 		return
 	}
 	run := "/run/desktop-" + id
 	switch action {
+	case "browser-tabs":
+		owner := list.displayOwner(id)
+		if owner == nil || !owner.hasBrowser() || owner.BrowserInstanceID != id {
+			http.NotFound(w, r)
+			return
+		}
+		s.streamDesktopSocket(w, r, run+"/tabs.sock")
+		return
 	case "input":
 		// The private HOME is chosen from the authorized instance, never from
 		// input text. Its IBus socket is outside the service's private /tmp.
@@ -86,6 +119,18 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		s.sharedDesktopClipboard(w, r, id)
 		return
 	case "vnc":
+		if owner := list.displayOwner(id); owner != nil && owner.hasBrowser() && owner.BrowserInstanceID == id {
+			release, err := s.acquireAccountBrowser(id)
+			if err != nil {
+				http.Error(w, "未能恢复浏览器画面", http.StatusServiceUnavailable)
+				return
+			}
+			defer release()
+			if r.URL.Query().Get("frames") == "copy" {
+				s.streamDesktopCommand(w, r, browserFrameCommand(run))
+				return
+			}
+		}
 		s.streamDesktopSocket(w, r, run+"/vnc.sock")
 		return
 	case "vnc-credentials":
@@ -94,7 +139,7 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 		// A session with a settings manager renders at the density its viewer
 		// names. One started by an earlier version keeps 96 DPI: its viewer
 		// sizes the display in CSS pixels.
-		b, err := s.guest(ctx, "systemctl is-active --quiet desktop-"+id+".service && cat "+run+`/password && { if test -S "$HOME/.local/share/desktop-profiles/`+id+`/home/.cache/cage-input/input.sock"; then printf 1; else printf 0; fi; } && if test -f `+run+`/xsettings.pid; then printf ' %s' "$(cat `+run+`/base-display-scale 2>/dev/null)"; fi`)
+		b, err := s.guestQuick(ctx, "systemctl is-active --quiet desktop-"+id+".service && cat "+run+`/password && `+cage.NativeInputProbe(`$HOME/.local/share/desktop-profiles/`+id+`/home`)+` && if test -f `+run+`/xsettings.pid; then printf ' %s' "$(cat `+run+`/base-display-scale 2>/dev/null)"; fi; if test -S `+run+`/tabs.sock; then printf " tabs"; if test -f `+run+`/fine-wheel; then printf " fine"; fi; fi`)
 		reply, ok := accountDesktopCredentials(b)
 		if err != nil || !ok {
 			http.Error(w, "此 Desktop 尚未启动", 409)
@@ -123,13 +168,28 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			s.claudeAccounts.mu.Unlock()
 			return err
 		}
-		selected := current.desktopOwner(id)
-		// Older callers can launch an existing account by its registry ID.
-		if selected == nil && current.PendingDesktop != id && current.DesktopRedirects[id] == "" {
-			if a := current.find(id); a != nil && a.DesktopInstanceID == "" && action == "start" {
-				a.DesktopInstanceID = id
-				err = s.saveClaudeAccounts(current)
+		selected := current.displayOwner(id)
+		// Older callers can launch by account ID only when it still
+		// identifies the account's display.
+		if action == "start" && selected != nil && selected.ID == "" {
+			s.claudeAccounts.mu.Unlock()
+			return errors.New("浏览器尚未绑定账号")
+		}
+		if action == "start" && selected == nil && current.PendingDesktop != id && current.DesktopRedirects[id] == "" {
+			if a := current.find(id); a != nil && a.DesktopInstanceID == "" && !a.BrowserProfile {
 				selected = a
+			}
+		}
+		if action == "start" && selected != nil {
+			if selected.DesktopInstanceID != "" && selected.DesktopInstanceID != id {
+				s.claudeAccounts.mu.Unlock()
+				return errors.New("请从原 Desktop 打开此账号")
+			}
+			if selected.DesktopInstanceID == "" || !selected.BrowserProfile {
+				selected.DesktopInstanceID = id
+				selected.DesktopRemoved = false
+				selected.BrowserInstanceID, selected.BrowserProfile = id, true
+				err = s.saveClaudeAccounts(current)
 			}
 		}
 		var owner claudeAccount
@@ -144,12 +204,25 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 			return errors.New("Desktop 归属已变化，请刷新列表")
 		}
 		ctx := s.operationContext()
+		if action == "browser-resume" {
+			if !owner.BrowserProfile || !s.claudeLoginActive(owner.ID) || !validClaudeID(owner.guestID()) {
+				return errors.New("授权页面已关闭")
+			}
+			_, err := s.guest(ctx, "exec "+accountBrowserOpener+" --account-id "+owner.BrowserInstanceID+" --login-id "+owner.guestID()+" --resume-login")
+			if err != nil {
+				return errors.New("授权页面已关闭")
+			}
+			return nil
+		}
 		if browser {
+			if owner.BrowserRemoved || owner.BrowserInstanceID != id {
+				return errors.New("此账号没有独立浏览器配置")
+			}
 			page := ""
-			if action == "browser-ip" {
-				page = accountBrowserIPPage
-			} else if action == "browser-claude" {
+			if action == "browser-claude" {
 				page = accountBrowserClaudePage
+			} else if action == "browser-new" {
+				page = "about:newtab"
 			}
 			return s.openAccountBrowserPage(ctx, owner, page)
 		}
@@ -161,6 +234,13 @@ func (s *Server) accountDesktop(w http.ResponseWriter, r *http.Request) {
 // available and, for a session that follows its viewer, a space and the
 // configured density.
 func accountDesktopCredentials(b []byte) (map[string]any, bool) {
+	divisor := 0
+	if bytes.HasSuffix(b, []byte(" tabs fine")) {
+		divisor = cage.BrowserWheelDivisor
+		b = bytes.TrimSuffix(b, []byte(" fine"))
+	}
+	hasTabs := bytes.HasSuffix(b, []byte(" tabs"))
+	b = bytes.TrimSuffix(b, []byte(" tabs"))
 	if len(b) < 9 || (b[8] != '0' && b[8] != '1') || len(b) > 9 && b[9] != ' ' {
 		return nil, false
 	}
@@ -171,7 +251,7 @@ func accountDesktopCredentials(b []byte) (map[string]any, bool) {
 			density = 1.5
 		}
 	}
-	return map[string]any{"password": string(b[:8]), "native_input": b[8] == '1', "display_scale": density, "dynamic_scale": dynamic}, true
+	return map[string]any{"browser_tabs": hasTabs, "browser_wheel_divisor": divisor, "password": string(b[:8]), "native_input": b[8] == '1', "display_scale": density, "dynamic_scale": dynamic}, true
 }
 
 // The instance's X display is in its private /tmp and, with a dedicated
@@ -201,20 +281,6 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 	var key []byte
 	if starting {
 		scope = "shared"
-		if account.DesktopDedicatedNetwork {
-			scope = "dedicated"
-		}
-		if account.ProxyNodeID != "" {
-			if err = s.ensureAccountNetwork(parent, account.ID, account.ProxyNodeID); err != nil {
-				return err
-			}
-			if account.BrowserProfile {
-				if err = s.checkAccountBrowserNode(parent, account.ProxyNodeID); err != nil {
-					return err
-				}
-			}
-			scope = "node-" + account.ID
-		}
 		key, err = s.account.desktopKey()
 		if err != nil {
 			return err
@@ -238,33 +304,32 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 			s.syncHostToolsConfigNow(parent)
 		}
 	}
-	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
-	defer cancel()
-	envPrefix := ""
-	if starting && account.ProxyNodeID != "" {
-		tz, lang := s.accountRegionOverrides(account.ProxyNodeID)
-		if tz != "" {
-			envPrefix += "CAGE_ACCOUNT_TZ=" + shellescape.Quote(tz) + " "
-		}
-		if lang != "" {
-			envPrefix += "CAGE_ACCOUNT_LANGUAGE=" + shellescape.Quote(lang) + " "
-		}
+	timeout := 100 * time.Second
+	if action == "start" {
+		timeout = cage.ClaudeDesktopOpenTimeout
 	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
 	profile := "legacy"
-	if account.BrowserProfile {
+	if account.BrowserProfile || action == "start" && validClaudeID(instance) {
 		profile = "persistent"
 	}
-	command := fmt.Sprintf("exec env %s/bin/bash -c %s -- %s %s %s %s %s", envPrefix, shellescape.Quote(linuxAccountDesktop), instance, code, scope, profile, action)
-	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", command)
+	command := fmt.Sprintf("exec /bin/bash -c %s -- %s %s %s %s %s", shellescape.Quote(linuxAccountDesktop), instance, code, scope, profile, action)
+	cmd := s.link().sshProgram(ctx, sshExecutable(), "-oLogLevel=ERROR", false, "-T", s.sshTarget(), "--", command)
 	cmd.Stdin = bytes.NewReader(key)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
+		// The profile store redacts sensitive values before bounding the event.
+		_ = diagnostics.New(s.profile).Record("warn", "account-desktop", fmt.Sprintf("action=%s err=%v output=%s", action, errors.Join(ctx.Err(), err), bytes.TrimSpace(output)))
 		if action == "delete" {
 			return errors.New("无法清理客机内的 Desktop 实例数据，暂未删除记录，请重试")
 		}
 		msg := "Desktop 操作失败，请确认已安装 Claude Desktop 并检查客机服务"
 		if action == "browser" {
-			msg = "账号浏览器未能打开，请检查 Chromium 和账号出口。"
+			msg = "浏览器未能打开，请检查 Firefox 和环境网络。"
+		}
+		if bytes.Contains(output, []byte("请先关闭该账号的 Desktop")) {
+			return errors.New("请先关闭该账号的 Desktop，再启用浏览器")
 		}
 		if bytes.Contains(output, []byte("专属网络尚未就绪")) {
 			msg = "此账号的专属网络尚未就绪"
@@ -273,6 +338,9 @@ func (s *Server) changeAccountDesktop(parent context.Context, instance string, a
 	}
 	if action == "start" {
 		s.watchDesktopLogins()
+	}
+	if action == "delete" {
+		s.accountBrowserViews.Delete(instance)
 	}
 	return nil
 }

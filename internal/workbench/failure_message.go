@@ -4,38 +4,25 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
-	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 const failureHelp = "在设置中导出诊断包，并附上出错时正在执行的操作。"
-
-var limaNameTooLong = regexp.MustCompile("\\binstance name [`'\"]?[a-z0-9_.-]+[`'\"]? too long\\b")
 
 // Only recognize known diagnostics. Unrecognized process output stays in the
 // existing operation log and never becomes an arbitrary user-facing message.
 func executionFailure(action string, err error, output string) error {
 	lower := strings.ToLower(output)
-	if strings.Contains(lower, "unix_path_max") ||
-		strings.Contains(lower, "vm name too long") ||
-		strings.Contains(output, cage.LimaSocketPathReason) ||
-		limaNameTooLong.MatchString(lower) {
-		return usererror.New(action, cage.LimaSocketPathReason, cage.LimaSocketPathHelp, err)
+	if strings.Contains(output, containerenv.ErrShareStartup.Error()) {
+		return usererror.New(action, containerenv.ErrShareStartup.Error(), "请重试启动。若仍失败，请管理员检查服务器的 FUSE 挂载和 AppArmor 拒绝记录。", err)
 	}
-	if reason, next, ok := imageDownloadFailure(output); ok {
-		return usererror.New(action, reason, next, err)
-	}
-	if strings.Contains(output, vm.DirectoryProbeFailure) {
-		return usererror.New(action, "多次检查后仍无法确认环境内的目录访问状态", "请稍后重试。若仍失败，请打开操作详情查看连接错误。", err)
-	}
-	if strings.Contains(output, vm.ErrStartPending.Error()) {
-		return usererror.New(action, "虚拟机管理进程尚未就绪，启动状态待确认", "请稍候，再次启动时 Cage 会检查已有进程。若持续无响应，请查看操作详情。", err)
+	if failure := startupFailure(action, err, output, lower); failure != nil {
+		return failure
 	}
 	for _, rule := range []struct {
 		patterns     []string
@@ -45,7 +32,6 @@ func executionFailure(action string, err error, output string) error {
 		{[]string{strings.ToLower(host.HypervisorLaunchUnchecked)}, "Windows 虚拟机监控程序没有运行，未能确认本次启动的 hypervisorlaunchtype", "请在管理员终端运行只读命令 bcdedit /enum 查看当前启动项的 hypervisorlaunchtype；为 Off 时改为 Auto 并重启电脑。同时确认固件已开启 CPU 虚拟化、已启用 Windows Hypervisor Platform。"},
 		{[]string{strings.ToLower(host.HypervisorPlatformMissing), strings.ToLower(host.HypervisorNotReady)}, "Windows 虚拟化尚未就绪", "请在“启用或关闭 Windows 功能”中启用 Windows Hypervisor Platform（Windows 虚拟机监控程序平台），确认固件已开启 CPU 虚拟化，重启电脑后再继续。"},
 		{[]string{"is still running, or lima cannot say"}, "无法确认环境已停止：环境进程状态异常（例如虚拟机管理进程已退出而虚拟机仍在运行）", "Cage 已保留环境。请重试停止；仍失败时在设置中导出诊断包，不要删除环境目录。"},
-		{[]string{`qemu-img": executable file not found`, `qemu-img\": executable file not found`, `qemu-system-x86_64": executable file not found`, `qemu-system-x86_64\": executable file not found`, "lima needs 'qemu-"}, "找不到运行虚拟机所需的 QEMU 组件（如 qemu-img）", "请重新运行 Cage 安装程序以恢复随附的 QEMU；从 WSL 或脚本启动 Cage 时，确认环境变量 PATHEXT 包含 .EXE。"},
 		{[]string{"base vm not found"}, "基础模板缺失，无法创建或重置环境", "请先完成环境安装；已有环境的磁盘应保留，不要删除或重置个人数据。"},
 		{[]string{"base vm setup did not complete"}, "基础模板尚未安装完成", "请继续环境安装后重试；已有环境的磁盘应保留，不要删除或重置个人数据。"},
 		{[]string{"desktop file service state=failed"}, "Claude Desktop 的文件服务已经退出", "请从 Cage 重新打开 Claude Desktop；若应用反复退出，请在设置中查看资源用量并导出诊断包。"},
@@ -101,13 +87,13 @@ func fileServiceFailure(status int, data []byte) error {
 		"每个文件不能超过 2 GB":           "单个文件超过 2 GB 上限。请缩小文件后重新上传。",
 		"项目文件夹尚未连接，请重新打开项目":       "项目文件夹尚未连接。请先在 Cage 中重新打开该项目，再选择目录。",
 		"目标没有接收文件，请点击支持附件的输入框后重试": "目标没有接收文件。请先点击应用内支持附件的输入框，再重新选择文件。",
-		"上传已取消":                   "上传已被取消。需要继续时，请重新选择文件。",
-		"当前窗口没有请求文件夹":             "当前窗口需要选择文件，不能接收文件夹。请按应用的窗口提示重新选择。",
-		"文件夹正在交给应用":               "文件夹仍在传给应用。请等待当前操作结束后再选择。",
-		"文件位置无法读取":                "接收文件的应用无法读取该位置。请确认项目目录已连接，并重新选择。",
-		"下载服务不可用":                 "环境内的下载服务尚未就绪。请重新打开应用；旧环境请先更新环境组件。",
-		"文件请求过大":                  "这次文件请求超过服务允许的大小。请减少一次传递的文件数量。",
-		"请选择项目文件夹":                "当前操作需要一个已连接的项目文件夹。请先在 Cage 中打开项目，再重新选择目录。",
+		"上传已取消":       "上传已被取消。需要继续时，请重新选择文件。",
+		"当前窗口没有请求文件夹": "当前窗口需要选择文件，不能接收文件夹。请按应用的窗口提示重新选择。",
+		"文件夹正在交给应用":   "文件夹仍在传给应用。请等待当前操作结束后再选择。",
+		"文件位置无法读取":    "接收文件的应用无法读取该位置。请确认项目目录已连接，并重新选择。",
+		"下载服务不可用":     "环境内的下载服务尚未就绪。请重新打开应用；旧环境请先更新环境组件。",
+		"文件请求过大":      "这次文件请求超过服务允许的大小。请减少一次传递的文件数量。",
+		"请选择项目文件夹":    "当前操作需要一个已连接的项目文件夹。请先在 Cage 中打开项目，再重新选择目录。",
 	}
 	if reason := known[strings.TrimSpace(string(data))]; reason != "" {
 		return fmt.Errorf("传递文件失败：%s", reason)
@@ -160,4 +146,12 @@ func (b *failureOutput) writer(dst io.Writer) io.Writer {
 		return b
 	}
 	return io.MultiWriter(dst, b)
+}
+
+func desktopInstallFailure(action string, err error, output, lower string) error {
+	if strings.Contains(output, "正在验证 Anthropic 安装源") &&
+		strings.Contains(lower, "the requested url returned error: 403") {
+		return usererror.New(action, "Claude Desktop 签名密钥下载被拒绝（HTTP 403）", "请检查所选代理能否访问 downloads.claude.ai，或在网络与代理设置中换一个节点后重试。", err)
+	}
+	return nil
 }

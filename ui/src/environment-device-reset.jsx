@@ -13,7 +13,6 @@ const customTextFields = [
   ["work_home", "工作账户主目录", "留空使用 /home/<工作账户>", 69],
   ["browser_username", "Linux 浏览器账户", "留空随机生成，须与工作账户不同", 24],
   ["browser_home", "浏览器账户主目录", "留空使用 /home/<浏览器账户>", 69],
-  ["extension_name", "Linux 控制扩展名称", "留空随机选择", 64],
 ];
 
 const customDimensions = [
@@ -471,23 +470,6 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
                       tr("创建时从 {0} 个型号中随机选择", info.audio_models?.length || 12)}
                   </output>
                 </label>
-                <label>
-                  {tr("图形渲染后端")}
-                  <InlineSelect
-                    inline
-                    aria-label={tr("图形渲染后端")}
-                    value={customProfile.graphics_backend || "auto"}
-                    onValueChange={(value) => updateCustomField("graphics_backend", value)}
-                    disabled={busy || customProfile.webgl === "disabled"}
-                  >
-                    <option value="auto">{tr("自动使用客机可用设备")}</option>
-                    <option value="vulkan" disabled={customProfile.gpu_backend === "virgl"}>
-                      {tr("ANGLE / Vulkan（需要驱动支持，VirGL 不适用）")}
-                    </option>
-                    <option value="opengl">ANGLE / OpenGL</option>
-                    <option value="software">{tr("SwiftShader 软件兼容模式")}</option>
-                  </InlineSelect>
-                </label>
                 {info.host_os === "linux" && !info.container && (
                   <label>
                     {tr("虚拟 GPU")}
@@ -512,18 +494,6 @@ export function EnvironmentDeviceReset({ status, onConfirm, onOpenProxy }) {
                   >
                     <option value="native">{tr("使用客机原生图形能力")}</option>
                     <option value="disabled">{tr("关闭网页 3D 图形能力")}</option>
-                  </InlineSelect>
-                </label>
-                <label>
-                  {tr("Canvas 图像读取")}
-                  <InlineSelect
-                    inline
-                    aria-label={tr("Canvas 图像读取")}
-                    value={customProfile.canvas || "native"}
-                    onValueChange={(value) => updateCustomField("canvas", value)}
-                  >
-                    <option value="native">{tr("允许网页读取 Canvas 图像")}</option>
-                    <option value="blocked">{tr("阻止网页读取 Canvas 图像")}</option>
                   </InlineSelect>
                 </label>
                 <button type="button" onClick={randomizeCustomProfile}>

@@ -223,7 +223,7 @@ func (s *Server) cliDefaultAccount(ctx context.Context, project string) (claudeS
 	if a.Enabled || a.Status != "ready" || a.CodeUnlinked {
 		return selection, err
 	}
-	if a.Source == "managed" && !a.BrowserProfile {
+	if a.Source == "managed" && (!a.BrowserProfile || a.ArchivedCode) {
 		// An archived login keeps its settings in the default directory.
 		// Probe its identity without enrolling a different subscription.
 		probe, cancel := context.WithTimeout(ctx, claudeDefaultProbeTimeout)

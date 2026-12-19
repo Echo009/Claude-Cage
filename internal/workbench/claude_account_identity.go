@@ -2,7 +2,6 @@ package workbench
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -39,31 +38,29 @@ func (s *Server) verifiedCodeAccount(ctx context.Context, guest, routeID string)
 	if err != nil {
 		return empty, err
 	}
+	// A fresh terminal may have authenticated a known, usable identity.
+	// Continue in its original directory without transferring web data.
+	if routeID == "" {
+		if draft := list.find(guest); draft != nil && draft.browserDraft() {
+			if existing := list.bySubject(reading.subject()); existing != nil && existing.Status == "ready" && !existing.CodeUnlinked {
+				draft.Status = "duplicate"
+				if err := s.saveClaudeAccounts(list); err != nil {
+					return empty, err
+				}
+				return list.explicitCodeAccount(existing.ID)
+			}
+		}
+	}
 	return s.archiveCodeReading(ctx, &list, guest, reading)
 }
 
-func (s *Server) probeCodeLogin(ctx context.Context, guest, routeID string) (claudeGuestSnapshot, error) {
-	if routeID == "" || s.claudeAccounts.probe != nil {
-		return s.probeClaude(ctx, guest)
+func (s *Server) probeCodeLogin(ctx context.Context, guest, accountID string) (claudeGuestSnapshot, error) {
+	if accountID != "" && s.claudeAccounts.probe == nil {
+		if _, err := s.accountForRoute(accountID); err != nil {
+			return claudeGuestSnapshot{}, err
+		}
 	}
-	var reading claudeGuestSnapshot
-	a, err := s.accountForRoute(routeID)
-	if err != nil {
-		return reading, err
-	}
-	if a.ProxyNodeID == "" {
-		return s.probeClaude(ctx, guest)
-	}
-	cmd, err := s.routeSelected(ctx, a, claudeSnapshotCommand(guest))
-	if err != nil {
-		return reading, err
-	}
-	data, err := s.guest(ctx, cmd)
-	if err != nil {
-		return reading, err
-	}
-	err = json.Unmarshal(data, &reading)
-	return reading, err
+	return s.probeClaude(ctx, guest)
 }
 
 // Caller holds the account lock. Use the canonical registry ID for labels
@@ -77,7 +74,7 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 	}
 	dest := list.bySubject(subject)
 	if dest != nil && dest.BrowserProfile && dest.CodeUnlinked && guest != dest.guestID() {
-		return empty, errors.New("请在此账号浏览器中授权 Code，以保留独立登录资料")
+		return empty, errors.New("请在此浏览器中授权 Code，以保留独立登录资料")
 	}
 	if guest == "default" {
 		if err := s.archiveDefaultIfAvailable(ctx, list, reading, now, true); err != nil {
@@ -127,7 +124,7 @@ func (s *Server) archiveCodeReading(ctx context.Context, list *claudeAccountList
 			dest = &list.Accounts[len(list.Accounts)-1]
 		}
 		if dest.Email == "" || dest.CodeUnlinked || dest.Source == "default" {
-			dest.Source, dest.ProfileID, dest.CodeUnlinked = "managed", guest, false
+			dest.Source, dest.ProfileID, dest.CodeUnlinked, dest.ArchivedCode = "managed", guest, false, false
 		}
 		if dest.guestID() != guest && dest.Status != "ready" {
 			recovered, err := s.recoverClaudeLogin(ctx, dest.ID, dest.guestID(), guest, subject)

@@ -7,20 +7,11 @@ import (
 	"net/http"
 	"slices"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 )
 
-type vaultBrowserInput struct {
-	Action    string   `json:"action"`
-	Tab       string   `json:"tab"`
-	ID        string   `json:"id"`
-	Candidate string   `json:"candidate"`
-	Document  string   `json:"document"`
-	Origin    string   `json:"origin"`
-	Lease     string   `json:"lease,omitempty"`
-	Username  string   `json:"username,omitempty"`
-	Password  string   `json:"password,omitempty"`
-	Blocked   []string `json:"blocked,omitempty"`
-}
+type vaultBrowserInput = controlapi.VaultBrowserInput
 type vaultCandidate struct {
 	ID       string `json:"id"`
 	Tab      string `json:"tab"`

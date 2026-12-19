@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 func TestStorageFirstSelectionAndMigrationThroughWorkbench(t *testing.T) {
@@ -47,7 +48,7 @@ func TestStorageFirstSelectionAndMigrationThroughWorkbench(t *testing.T) {
 		t.Fatal(location, real, err)
 	}
 	for _, path := range []string{target, filepath.Dir(target), filepath.Join(target, "state")} {
-		if _, err := validateWorkspace(path, s.profile); err == nil {
+		if _, err := desktopclient.ValidateWorkspace(path, s.profile); err == nil {
 			t.Fatal("environment storage exposed as project", path)
 		}
 	}
@@ -101,13 +102,13 @@ func TestStorageFirstSelectionAndMigrationThroughWorkbench(t *testing.T) {
 func TestStorageChangeIsLocalAndRequiresUnlockedSession(t *testing.T) {
 	s := testServer(t)
 	const endpoint = "/api/environment/storage"
-	s.remote = newRemoteGateway(s.profile)
-	defer s.remote.manager.Close()
-	s.remote.setRemote(true)
+	s.remote = desktopclient.NewGateway(s.profile)
+	defer s.remote.Manager.Close()
+	s.remote.SetRemote(true)
 	if r := request(s, "POST", endpoint, s.origin, "{}", true); r.Code != http.StatusForbidden {
 		t.Fatal("remote connection routed a storage request", r.Code)
 	}
-	s.remote.setRemote(false)
+	s.remote.SetRemote(false)
 	s.account.lock()
 	if r := request(s, "POST", endpoint, s.origin, "{}", true); r.Code != http.StatusLocked {
 		t.Fatal("locked user could change storage", r.Code)
@@ -159,6 +160,18 @@ func TestDeletedStorageDirectoryCanBeReplaced(t *testing.T) {
 		if err := json.Unmarshal(r.Body.Bytes(), &status); err != nil {
 			t.Fatalf("decode status: %v (%s)", err, r.Body.String())
 		}
+		// #1649: the transfer folder in environment_directory is not the
+		// missing VM storage. Report the latter only while it is unavailable.
+		raw, err := desktopclient.AgentCall(t.Context(), s.configPath, "status", nil)
+		var agent struct {
+			Directory string `json:"storage_missing_directory"`
+		}
+		if err != nil || json.Unmarshal(raw, &agent) != nil {
+			t.Fatalf("read agent status: %v", err)
+		}
+		if status.Missing && agent.Directory != moved.Directory || !status.Missing && agent.Directory != "" {
+			t.Fatalf("missing=%t, agent reports storage %q, old location %q", status.Missing, agent.Directory, moved.Directory)
+		}
 		return status.Missing
 	}
 	s.cacheDeletedStorage()
@@ -179,7 +192,7 @@ func TestDeletedStorageDirectoryCanBeReplaced(t *testing.T) {
 	if job := write(map[string]any{"directory": next, "previous": gone.Directory, "migrate": false}); job.Error == "" {
 		t.Fatal("a request unaware of the deleted directory was accepted")
 	}
-	observed, err := AgentCall(t.Context(), s.configPath, "storage.get", nil)
+	observed, err := desktopclient.AgentCall(t.Context(), s.configPath, "storage.get", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +204,7 @@ func TestDeletedStorageDirectoryCanBeReplaced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := AgentCall(t.Context(), s.configPath, "storage.set", input); err != nil {
+	if _, err := desktopclient.AgentCall(t.Context(), s.configPath, "storage.set", input); err != nil {
 		t.Fatal(err)
 	}
 	if job := awaitJobIdle(t, &s.jobs); job.Error != "" {

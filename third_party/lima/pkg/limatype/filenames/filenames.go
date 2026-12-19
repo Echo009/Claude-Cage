@@ -7,6 +7,8 @@
 // See https://lima-vm.io/docs/dev/internals/
 package filenames
 
+import "github.com/Lee-xeo/Claude-Cage/shared/socketpath"
+
 // Instance names starting with an underscore are reserved for lima internal usage
 
 const (
@@ -52,7 +54,7 @@ const (
 	SerialPCISock           = "serialp.sock"
 	SerialVirtioLog         = "serialv.log" // virtio serial
 	SerialVirtioSock        = "serialv.sock"
-	SSHSock                 = "ssh.sock"
+	SSHSock                 = socketpath.SSHSock
 	SSHConfig               = "ssh.config"
 	VhostSock               = "virtiofsd-%d.sock"
 	VNCDisplayFile          = "vncdisplay"
@@ -95,15 +97,7 @@ const (
 	InUseBy  = "in_use_by"
 )
 
-// LongestSock is the longest socket name.
-// On macOS, the full path of the socket (excluding the NUL terminator) must be less than 104 characters.
-// See unix(4).
-//
-// On Linux, the full path must be less than 108 characters.
-//
-// ssh appends 16 bytes of random characters when it first creates the socket:
-// https://github.com/openssh/openssh-portable/blob/V_8_7_P1/mux.c#L1271-L1285
-const LongestSock = SSHSock + ".1234567890123456"
+const LongestSock = socketpath.LongestSock
 
 func PIDFile(name string) string {
 	return name + ".pid"

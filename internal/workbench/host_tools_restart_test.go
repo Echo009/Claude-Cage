@@ -19,6 +19,9 @@ import (
 // serves one MCP tool reporting its arguments and process, after an
 // optional start-up delay.
 func TestMain(m *testing.M) {
+	if calls := os.Getenv("CAGE_TEST_STOP_CALLS"); calls != "" && len(os.Args) > 1 && os.Args[1] == "stop" {
+		os.Exit(simulateInstanceStop(calls, os.Args[1:]))
+	}
 	if out := os.Getenv("TEST_CODEX_ENV_OUT"); out != "" {
 		runTestCodexEnvHelper(out)
 		return

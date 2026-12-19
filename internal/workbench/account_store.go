@@ -22,8 +22,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"golang.org/x/crypto/argon2"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 type accountRecord struct {
@@ -241,7 +243,7 @@ func (a *localAccount) exists() bool {
 // both answer 423, but only an existing account can be unlocked.
 func (a *localAccount) markMissingAccount(w http.ResponseWriter) {
 	if !a.exists() {
-		w.Header().Set("X-Cage-Recovery", accountMissingRecovery)
+		w.Header().Set("X-Cage-Recovery", desktopclient.AccountMissingRecovery)
 	}
 }
 

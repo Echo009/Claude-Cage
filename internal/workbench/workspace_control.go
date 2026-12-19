@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 )
 
@@ -397,7 +398,7 @@ func (b *workspaceControlBridge) handleExtensions(w http.ResponseWriter, r *http
 	switch body.Action {
 	case "enable", "disable":
 		targetName := resolveExtensionAlias(body.Name)
-		if targetName == hostCommandsPlugin {
+		if targetName == desktopclient.HostCommandsPlugin {
 			http.Error(w, "built-in core tools cannot be changed by this action", http.StatusForbidden)
 			return
 		}

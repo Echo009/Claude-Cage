@@ -118,7 +118,7 @@ func TestE2E(t *testing.T) {
 	if code, out := run(proj, "run", "sh", "-c", `cd / && sudo umount -l "$1"`, "sh", proj); code != 0 {
 		t.Fatalf("umount: %d %s", code, out)
 	}
-	code, out = run(proj, "run", "cat", "f")
+	code, out = run(proj, "--repair", "run", "cat", "f")
 	if code != 0 || !strings.Contains(out, "the project share is not mounted") || !strings.Contains(out, "v2, longer") {
 		t.Errorf("lost share: %d %s", code, out)
 	}

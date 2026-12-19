@@ -99,6 +99,19 @@ func Lookup(ctx context.Context, client *http.Client, address net.IP) (Location,
 	return LookupWithOptions(ctx, client, address, LookupOptions{})
 }
 
+// LocationLookupError classifies provider failures separately from exit policy
+// rejections. Its message never includes the measured address.
+type LocationLookupError struct {
+	error
+	Code string
+}
+
+const (
+	LocationRateLimited = "location_rate_limited"
+	LocationTLSFailed   = "location_tls_failed"
+	LocationUnavailable = "location_unavailable"
+)
+
 // LookupWithOptions is Lookup with the user's opt-in fallbacks.
 func LookupWithOptions(ctx context.Context, client *http.Client, address net.IP, options LookupOptions) (Location, error) {
 	type provider struct {
@@ -119,6 +132,7 @@ func LookupWithOptions(ctx context.Context, client *http.Client, address net.IP,
 		providers = append(providers, provider{IPInfoFallbackHost, "https://" + IPInfoFallbackHost + "/" + address.String() + "/json", false, true, true})
 	}
 	failures := make([]string, 0, len(providers))
+	var code string
 	for _, provider := range providers {
 		if err := ctx.Err(); err != nil {
 			return Location{}, err
@@ -136,6 +150,13 @@ func LookupWithOptions(ctx context.Context, client *http.Client, address net.IP,
 			}
 			return loc, nil
 		}
+		// Do not blame a single cause when providers failed in different ways.
+		failure, ok := err.(*LocationLookupError)
+		if !ok || (code != "" && code != failure.Code) {
+			code = LocationUnavailable
+		} else {
+			code = failure.Code
+		}
 		// Only our own summaries reach the UI; transport errors may contain
 		// local network details and provider bodies are untrusted text.
 		failures = append(failures, provider.name+"："+err.Error())
@@ -143,7 +164,7 @@ func LookupWithOptions(ctx context.Context, client *http.Client, address net.IP,
 	if err := ctx.Err(); err != nil {
 		return Location{}, err
 	}
-	return Location{}, fmt.Errorf("已测得出口 IP，但位置查询均失败（%s）；请重试或切换节点。未使用直连回退", strings.Join(failures, "；"))
+	return Location{}, &LocationLookupError{Code: code, error: fmt.Errorf("已测得出口 IP，但位置查询均失败（%s）；请重试或切换节点。未使用直连回退", strings.Join(failures, "；"))}
 }
 
 func queryLocation(ctx context.Context, client *http.Client, endpoint string, requireSuccess, countryFieldCode bool, address net.IP) (Location, error) {
@@ -179,18 +200,22 @@ func queryLocation(ctx context.Context, client *http.Client, endpoint string, re
 		if inTLS {
 			var netErr net.Error
 			if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
-				return Location{}, errors.New("TLS 握手超时")
+				return Location{}, &LocationLookupError{Code: LocationTLSFailed, error: errors.New("TLS 握手超时")}
 			}
 			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-				return Location{}, errors.New("TLS 握手失败（EOF）")
+				return Location{}, &LocationLookupError{Code: LocationTLSFailed, error: errors.New("TLS 握手失败（EOF）")}
 			}
-			return Location{}, errors.New("TLS 握手失败")
+			return Location{}, &LocationLookupError{Code: LocationTLSFailed, error: errors.New("TLS 握手失败")}
 		}
 		return Location{}, errors.New("连接失败或超时")
 	}
 	defer r.Body.Close()
 	if r.StatusCode != http.StatusOK {
-		return Location{}, fmt.Errorf("HTTP %d", r.StatusCode)
+		err := fmt.Errorf("HTTP %d", r.StatusCode)
+		if r.StatusCode == http.StatusTooManyRequests {
+			return Location{}, &LocationLookupError{Code: LocationRateLimited, error: err}
+		}
+		return Location{}, err
 	}
 	var v struct {
 		networkResponse

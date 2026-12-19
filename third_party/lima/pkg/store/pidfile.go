@@ -10,10 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/sirupsen/logrus"
-
 	"github.com/lima-vm/lima/v2/pkg/limatype/filenames"
 	"github.com/lima-vm/lima/v2/pkg/osutil"
+	"github.com/sirupsen/logrus"
+
+	"github.com/Lee-xeo/Claude-Cage/shared/processid"
 )
 
 // pidFileSuffix is the suffix of the PID files of an instance.
@@ -141,7 +142,7 @@ var ErrHostAgentStarting = errors.New("hostagent startup is pending")
 // RecordHostAgentLaunch records the exact child even if the caller is canceled
 // before the child publishes ha.pid. The record never authorizes a signal.
 func RecordHostAgentLaunch(dir string, pid int) error {
-	started := osutil.ProcessStartToken(pid)
+	started := processid.StartToken(pid)
 	if started == "" {
 		return fmt.Errorf("cannot identify launching hostagent PID %d", pid)
 	}
@@ -154,7 +155,7 @@ func RecordHostAgentLaunch(dir string, pid int) error {
 func RetireHostAgentLaunch(dir string, pid int) {
 	path := filepath.Join(dir, filenames.HostAgentStartingPID)
 	b, err := os.ReadFile(path)
-	if err == nil && string(b) == fmt.Sprintf("%d %s\n", pid, osutil.ProcessStartToken(pid)) {
+	if err == nil && string(b) == fmt.Sprintf("%d %s\n", pid, processid.StartToken(pid)) {
 		_ = os.Remove(path)
 	}
 }
@@ -173,7 +174,7 @@ func CheckHostAgentLaunch(dir string) error {
 	if _, err := fmt.Sscan(string(b), &pid, &started); err != nil || pid <= 0 || started == "" {
 		return nil // Only an interrupted write leaves such a record: it names no live process.
 	}
-	if !processExited(pid) && osutil.ProcessStartToken(pid) == started {
+	if !processExited(pid) && processid.StartToken(pid) == started {
 		return fmt.Errorf("%w: PID %d", ErrHostAgentStarting, pid)
 	}
 	return nil

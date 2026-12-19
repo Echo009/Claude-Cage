@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 	"github.com/Lee-xeo/Claude-Cage/internal/relay"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotelink"
@@ -66,7 +67,7 @@ func TestDesktopPhonePairingLifecycle(t *testing.T) {
 		r.Header.Set("Origin", s.origin)
 		r.Header.Set("Content-Type", "application/json")
 		r.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
-		r.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: trustedViewProof(s.token)})
+		r.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: desktopclient.TrustedViewProof(s.token)})
 		w := httptest.NewRecorder()
 		s.handler().ServeHTTP(w, r)
 		return w
@@ -278,7 +279,7 @@ func TestDesktopMultiplePhonePairingLifecycle(t *testing.T) {
 		r.Header.Set("Origin", s.origin)
 		r.Header.Set("Content-Type", "application/json")
 		r.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
-		r.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: trustedViewProof(s.token)})
+		r.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: desktopclient.TrustedViewProof(s.token)})
 		w := httptest.NewRecorder()
 		s.handler().ServeHTTP(w, r)
 		return w

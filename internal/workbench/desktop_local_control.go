@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"sort"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 )
 
 // The launcher authenticates these requests with the private controller record.
@@ -41,7 +43,7 @@ func (s *Server) desktopLocalSnapshot() desktopLocalReply {
 	reply := desktopLocalReply{
 		DesktopLocalStatus: DesktopLocalStatus{Available: true, ServiceRunning: true},
 		Identity:           s.identity, OwnerID: localControllerID(s.token), InstanceID: s.instanceID,
-		LaunchID: os.Getenv("CAGE_DESKTOP_START_ID"), SessionID: desktopSessionID(), JobID: job.ID, JobRunning: job.Running, JobFailed: job.Error != "",
+		LaunchID: os.Getenv("CAGE_DESKTOP_START_ID"), SessionID: desktopclient.DesktopSessionID(), JobID: job.ID, JobRunning: job.Running, JobFailed: job.Error != "",
 	}
 	owners, err := controllerVMOwners(s.profile)
 	reply.Running = len(owners) != 0
@@ -61,7 +63,7 @@ func (s *Server) desktopLocalSnapshot() desktopLocalReply {
 	s.mu.Lock()
 	reply.Busy = s.closing || job.Running
 	s.mu.Unlock()
-	if len(s.mobileCLI.activeAccounts()) != 0 || (s.remote != nil && s.remote.isRemote()) {
+	if len(s.mobileCLI.activeAccounts()) != 0 || (s.remote != nil && s.remote.IsRemote()) {
 		reply.Busy = true
 	}
 	if reply.Busy {
@@ -79,7 +81,7 @@ func (s *Server) desktopLocalControl(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &request) {
 		return
 	}
-	if s.clientOnly || !equalSecret(request.Token, s.token) {
+	if s.clientOnly || !desktopclient.EqualSecret(request.Token, s.token) {
 		http.Error(w, "Launcher refused", http.StatusUnauthorized)
 		return
 	}

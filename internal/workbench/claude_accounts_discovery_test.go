@@ -564,6 +564,23 @@ func TestExistingAccountLoginReportsCurrentAttempt(t *testing.T) {
 	}
 }
 
+func TestFailedBrowserLoginDoesNotConfirmPreviousCredentials(t *testing.T) {
+	s := testServer(t)
+	id := strings.Repeat("a", 24)
+	s.claudeAccounts.loginAccount = id
+	login := &terminalSession{claudeAccountID: id, browserInstanceID: id, loginNotice: loginFailure("callback").notice()}
+	s.finishAccountLogin(login)
+	if got := s.claudeAccounts.loginNotice; got != login.loginNotice {
+		t.Fatalf("panel lost the callback failure: %q", got)
+	}
+	s.claudeAccounts.loginAccount = strings.Repeat("b", 24)
+	s.claudeAccounts.loginNotice = ""
+	s.finishAccountLogin(login)
+	if got := s.claudeAccounts.loginNotice; got != "" {
+		t.Fatalf("other account received this failure: %q", got)
+	}
+}
+
 func TestOlderClaudeLoginErrorPreservesNewLoginNotice(t *testing.T) {
 	s := testServer(t)
 	a, b := strings.Repeat("a", 24), strings.Repeat("b", 24)
@@ -626,4 +643,85 @@ func TestClaudeLoginConfirmationFollowsDraftArchivedByPanelPoll(t *testing.T) {
 			t.Fatalf("final check after draft was bound to existing account: probes=%d, err=%v", probes, err)
 		}
 	})
+}
+
+func TestCloudInterruptedLoginSettlesWhenIdle(t *testing.T) {
+	for _, action := range []string{"panel", "cancel"} {
+		for _, mode := range []string{"active", "unavailable", "no_subject", "completed", "signed_out"} {
+			t.Run(action+"/"+mode, func(t *testing.T) {
+				s := testServer(t)
+				s.ready = true
+				if err := writePrivate(filepath.Join(s.profile, "container.json"), map[string]string{}); err != nil {
+					t.Fatal(err)
+				}
+				login, err := s.selectClaudeAccount("", true, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var discarded string
+				s.claudeAccounts.discardProfile = func(_ context.Context, id string) error { discarded = id; return nil }
+				s.claudeAccounts.probe = func(_ context.Context, id string) (claudeGuestSnapshot, error) {
+					if id == login.ID {
+						switch mode {
+						case "completed":
+							return claudeGuestSnapshot{LoggedIn: true, Email: "verified@example.org"}, nil
+						case "no_subject":
+							return claudeGuestSnapshot{LoggedIn: true}, nil
+						case "unavailable":
+							return claudeGuestSnapshot{}, errors.New("unavailable")
+						case "active":
+							t.Fatal("probed active login")
+						}
+					}
+					return claudeGuestSnapshot{}, nil
+				}
+				if mode == "active" {
+					s.terminals.sessions = map[string]*terminalSession{"login": {claudeAccountID: login.ID, kind: "claude-login"}}
+				}
+
+				if action == "panel" {
+					if mode == "signed_out" {
+						// The original cancellation collided with another operation.
+						s.op.Lock()
+						err = s.confirmClaudeLogin(t.Context(), login.ID)
+						s.op.Unlock()
+						if err != nil || discarded != "" {
+							t.Fatal(err, discarded)
+						}
+					}
+					panel, _, err := s.claudePanelView(t.Context())
+					if err != nil || (len(panel.Accounts) == 1) != (mode == "completed") {
+						t.Fatal(panel, err)
+					}
+				} else {
+					w := request(s, "POST", "/api/claude-accounts", s.origin, `{"action":"cancel","id":"`+login.ID+`"}`, true)
+					want := http.StatusConflict
+					if mode == "signed_out" {
+						want = http.StatusOK
+					}
+					if w.Code != want || mode == "no_subject" && !strings.Contains(w.Body.String(), "身份") {
+						t.Fatal(w.Code, w.Body.String())
+					}
+				}
+				list, err := s.loadClaudeAccounts()
+				if err != nil {
+					t.Fatal(err)
+				}
+				switch mode {
+				case "signed_out":
+					if list.PendingLogin != "" || len(list.Accounts) != 0 || discarded != login.ID {
+						t.Fatal("stale signed-out login", list, discarded)
+					}
+				case "completed":
+					if list.PendingLogin != "" || list.find(login.ID) == nil || discarded != "" {
+						t.Fatal("lost completed login", list)
+					}
+				default:
+					if list.PendingLogin != login.ID || discarded != "" {
+						t.Fatal("lost in-flight or unverified login", list)
+					}
+				}
+			})
+		}
+	}
 }

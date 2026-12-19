@@ -86,6 +86,12 @@ func TestCoreSourceNodeDNSIsolation(t *testing.T) {
 		if i < 2 {
 			input = sourceDNSInput(host, fmt.Sprintf("https://resolver-%d.example.test/dns-query", i))
 		}
+		if i == 0 {
+			// The node and the second source share a server name. Only
+			// this source redirects it, before the node resolver is chosen.
+			input = strings.Replace(input, host, "second.example.test", 1) +
+				"hosts: {second.example.test: first.example.test}\n"
+		}
 		input = strings.Replace(input, "port: 8080", fmt.Sprintf("port: %d", upstream.Listener.Addr().(*net.TCPAddr).Port), 1)
 		if err := s.Import(fmt.Sprint(i), "", []byte(input), fmt.Sprint(i), 0, ""); err != nil {
 			t.Fatal(err)

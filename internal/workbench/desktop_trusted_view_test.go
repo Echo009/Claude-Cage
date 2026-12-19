@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 )
 
@@ -21,7 +22,7 @@ func launchWindowSession(t *testing.T, s *Server, launchBody string) []*http.Coo
 	if w.Code != http.StatusOK {
 		t.Fatalf("launch %s = %d: %s", launchBody, w.Code, w.Body.String())
 	}
-	var launched launchResponse
+	var launched desktopclient.LaunchResponse
 	if err := json.Unmarshal(w.Body.Bytes(), &launched); err != nil {
 		t.Fatal(err)
 	}
@@ -97,19 +98,19 @@ func TestDesktopEntryWindowCanManageRemotePlugins(t *testing.T) {
 		Context:   ctx,
 		Manifest:  remotehost.PublicManifest{Platform: "linux", InstanceID: strings.Repeat("c", 64)},
 	}
-	s.remote = newDesktopGateway(s.profile, &gatewayLocalFixture{endpoint: upstream})
-	t.Cleanup(s.remote.close)
-	d := s.remote.desktop
-	d.mu.Lock()
-	d.active = &desktopTarget{id: "conn-remote-1", mode: "remote", ctx: ctx, cancel: cancel, session: session}
-	d.generation = "conn-remote-1"
-	d.mu.Unlock()
+	s.remote = desktopclient.NewDesktopGateway(s.profile, &gatewayLocalFixture{endpoint: upstream})
+	t.Cleanup(s.remote.Close)
+	d := s.remote.Desktop
+	d.Mu.Lock()
+	d.Active = &desktopclient.DesktopTarget{Id: "conn-remote-1", Mode: "remote", Ctx: ctx, Cancel: cancel, Session: session}
+	d.Generation = "conn-remote-1"
+	d.Mu.Unlock()
 
 	enable := func(cookies []*http.Cookie) int {
 		r := httptest.NewRequest(http.MethodPost, s.origin+"/api/host-tools", strings.NewReader(`{"enabled":true}`))
 		r.Header.Set("Origin", s.origin)
 		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set(connectionHeader, "conn-remote-1")
+		r.Header.Set(desktopclient.ConnectionHeader, "conn-remote-1")
 		for _, c := range cookies {
 			r.AddCookie(c)
 		}
@@ -135,15 +136,15 @@ func TestLocalGatewayChecksApprovalWindowBeforeForwarding(t *testing.T) {
 
 	s := testServer(t)
 	s.desktopEntry = true
-	s.remote = newDesktopGateway(s.profile, &gatewayLocalFixture{endpoint: stub})
-	t.Cleanup(s.remote.close)
+	s.remote = desktopclient.NewDesktopGateway(s.profile, &gatewayLocalFixture{endpoint: stub})
+	t.Cleanup(s.remote.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	target := &desktopTarget{id: "local-test", mode: "local", ctx: ctx, cancel: cancel, session: &remotehost.Session{
+	target := &desktopclient.DesktopTarget{Id: "local-test", Mode: "local", Ctx: ctx, Cancel: cancel, Session: &remotehost.Session{
 		Origin: stub.URL, Context: ctx, Transport: stub.Client().Transport,
 	}}
-	s.remote.desktop.active = target
-	s.remote.desktop.generation = target.id
+	s.remote.Desktop.Active = target
+	s.remote.Desktop.Generation = target.Id
 	browser := launchWindowSession(t, s, `{"token":"`+s.token+`"}`)
 	window := launchWindowSession(t, s, `{"token":"`+s.token+`","trusted_view":true}`)
 
@@ -159,14 +160,14 @@ func TestLocalGatewayChecksApprovalWindowBeforeForwarding(t *testing.T) {
 			want      int
 		}{
 			{"browser", browser, "", http.StatusForbidden},
-			{"agent", window, jobInitiatorAgent, http.StatusForbidden},
+			{"agent", window, desktopclient.JobInitiatorAgent, http.StatusForbidden},
 			{"window", window, "", http.StatusNoContent},
 		} {
 			t.Run(path+"/"+tc.name, func(t *testing.T) {
 				r := httptest.NewRequest(method, s.origin+"/api/host-tools/approvals/"+path, nil)
 				r.Header.Set("Origin", s.origin)
-				r.Header.Set(connectionHeader, target.id)
-				r.Header.Set(jobInitiatorHeader, tc.initiator)
+				r.Header.Set(desktopclient.ConnectionHeader, target.Id)
+				r.Header.Set(desktopclient.JobInitiatorHeader, tc.initiator)
 				for _, cookie := range tc.cookies {
 					r.AddCookie(cookie)
 				}

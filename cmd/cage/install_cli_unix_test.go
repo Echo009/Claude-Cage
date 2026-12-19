@@ -4,9 +4,12 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 func TestInstallTerminalCommandPreservesUserShellAndExistingCommand(t *testing.T) {
@@ -81,5 +84,33 @@ func TestInstallTerminalCommandReplacesLinkToRemovedApp(t *testing.T) {
 	entries, err := os.ReadDir(bin)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("left extra files beside the command: %v %v", entries, err)
+	}
+}
+
+// A detached controller must keep the app path even if the user later
+// removes or replaces the install-cli link (#1202, #1537).
+func TestInstalledAliasResolvesToAppForDetachedCommands(t *testing.T) {
+	if want := os.Getenv("CAGE_TEST_APP_BINARY"); want != "" {
+		if got, err := host.Executable(); err != nil || got != want {
+			t.Fatalf("detached executable = %q, %v, want %q", got, err, want)
+		}
+		return
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/bash")
+	t.Setenv("PATH", t.TempDir())
+	if code := installTerminalCommand(); code != 0 {
+		t.Fatal(code)
+	}
+	link := filepath.Join(home, ".local", "bin", "cage")
+	target, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(link, "-test.run=^TestInstalledAliasResolvesToAppForDetachedCommands$")
+	cmd.Env = append(os.Environ(), "CAGE_TEST_APP_BINARY="+target)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("installed alias: %v: %s", err, out)
 	}
 }

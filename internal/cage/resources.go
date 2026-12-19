@@ -48,9 +48,11 @@ func vmCPULimit(goos string, cpus int) int {
 
 const resourceProbe = `LC_ALL=C; export LC_ALL
 awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ {print $1,$2}' /proc/meminfo
+awk '$1 ~ /^\/dev\/zram[0-9]+$/ {used+=$4} END {printf "zram_used %.0f\n",used}' /proc/swaps 2>/dev/null || true
 awk '/^(oom_kill|balloon_inflate|balloon_deflate) / {print $1,$2}' /proc/vmstat
 printf 'page_size '; getconf PAGESIZE
-cat /proc/pressure/memory
+awk 'NR==1 {print "memory_psi", $0}' /proc/pressure/memory 2>/dev/null || true
+awk 'NR==1 {print "io_psi", $0}' /proc/pressure/io 2>/dev/null || true
 head -n 1 /proc/stat
 df -B1 --output=size,used,avail / 2>/dev/null | awk 'NR==2 {print "disk_root",$1,$2,$3}'
 printf 'boot '; cat /proc/sys/kernel/random/boot_id`
@@ -63,11 +65,31 @@ type ResourceSample struct {
 	OOMKills          uint64  `json:"oom_kills"`
 	Balloon           uint64  `json:"balloon_bytes"`
 	Stall             float64 `json:"memory_stall_percent"`
+	MemoryStall300    float64 `json:"memory_stall_300_percent,omitempty"`
+	IOStall           float64 `json:"io_stall_percent,omitempty"`
+	IOStall300        float64 `json:"io_stall_300_percent,omitempty"`
 	DiskTotal         uint64  `json:"disk_total_bytes,omitempty"`
 	DiskUsed          uint64  `json:"disk_used_bytes,omitempty"`
 	DiskAvail         uint64  `json:"disk_avail_bytes,omitempty"`
 	Boot              string  `json:"boot_id"`
 	cpuTotal, cpuIdle uint64
+	zramUsed          uint64 // logical swap bytes already backed by guest RAM
+	reclaimIncomplete bool
+}
+
+func psiAverage(fields []string, name string) (float64, bool) {
+	prefix := name + "="
+	for _, value := range fields {
+		if !strings.HasPrefix(value, prefix) {
+			continue
+		}
+		v, err := strconv.ParseFloat(strings.TrimPrefix(value, prefix), 64)
+		if err != nil || math.IsNaN(v) || v < 0 || v > 100 {
+			return 0, false
+		}
+		return v, true
+	}
+	return 0, false
 }
 
 func parseResources(data []byte) (ResourceSample, error) {
@@ -82,10 +104,15 @@ func parseResources(data []byte) (ResourceSample, error) {
 		key := strings.TrimSuffix(f[0], ":")
 		n, err := strconv.ParseUint(f[1], 10, 64)
 		switch key {
+		case "zram_used":
+			if err == nil && n <= 1<<40 {
+				s.zramUsed = n << 10
+			}
 		case "balloon_inflate", "balloon_deflate", "page_size":
 			if err != nil || n > 1<<40 {
 				return s, errors.New("invalid balloon observation")
 			}
+			seen[key] = true
 			if key == "balloon_inflate" {
 				inflated = n
 			}
@@ -112,11 +139,20 @@ func parseResources(data []byte) (ResourceSample, error) {
 			case "oom_kill":
 				s.OOMKills = n
 			}
-		case "some":
-			for _, value := range f[1:] {
-				if strings.HasPrefix(value, "avg10=") {
-					s.Stall, _ = strconv.ParseFloat(strings.TrimPrefix(value, "avg10="), 64)
-				}
+		case "some", "memory_psi":
+			if avg, ok := psiAverage(f[1:], "avg10"); ok {
+				s.Stall = avg
+				seen["memory_psi"] = true
+			}
+			if avg, ok := psiAverage(f[1:], "avg300"); key == "memory_psi" && ok {
+				s.MemoryStall300 = avg
+			}
+		case "io_psi":
+			if avg, ok := psiAverage(f[1:], "avg10"); ok {
+				s.IOStall = avg
+			}
+			if avg, ok := psiAverage(f[1:], "avg300"); ok {
+				s.IOStall300 = avg
 			}
 		case "boot":
 			s.Boot = f[1]
@@ -146,11 +182,21 @@ func parseResources(data []byte) (ResourceSample, error) {
 	if !seen["MemAvailable"] || !seen["oom_kill"] || s.Total < 256<<20 || s.Available > s.Total || s.SwapFree > s.SwapTotal || len(s.Boot) != 36 || math.IsNaN(s.Stall) || s.Stall < 0 || s.Stall > 100 {
 		return s, errors.New("incomplete guest resource observation")
 	}
+	validPageSize := pageSize >= 4096 && pageSize <= 65536 && pageSize&(pageSize-1) == 0
+	// Partial probes still feed monitoring and restoration. Only a complete
+	// reading can distinguish zero pressure and zero swap from missing data.
+	s.reclaimIncomplete = !seen["memory_psi"] || !seen["SwapTotal"] || !seen["SwapFree"] ||
+		!seen["balloon_inflate"] || !seen["balloon_deflate"] || !validPageSize
 	if inflated != 0 || deflated != 0 {
-		if inflated < deflated || pageSize < 4096 || pageSize > 65536 || pageSize&(pageSize-1) != 0 {
+		if inflated < deflated || !validPageSize {
 			return s, errors.New("invalid balloon counters")
 		}
 		s.Balloon = (inflated - deflated) * pageSize
+	}
+	// /proc/swaps and /proc/meminfo are not atomic. Keep the full swap
+	// allowance when the device counters cannot match the total.
+	if s.zramUsed > s.SwapTotal-s.SwapFree {
+		s.zramUsed = 0
 	}
 	return s, nil
 }
@@ -188,8 +234,18 @@ const (
 // The requested target is not a measurement of the guest or host's resident RAM.
 type memoryPolicy struct {
 	maximum, target   uint64
+	observeOnly       bool
 	hostPressureSince time.Time
 	hostCalmSince     time.Time
+}
+
+func newMemoryPolicy(maximum uint64, vmType, hostArch string) memoryPolicy {
+	// On Apple Silicon, inflating the VZ balloon can grow the host footprint
+	// while taking memory away from the guest (#1727). Keep probing both.
+	return memoryPolicy{
+		maximum: maximum, target: maximum,
+		observeOnly: vmType == "vz" && hostArch == "arm64",
+	}
 }
 
 func (p *memoryPolicy) resetTimers() {
@@ -197,13 +253,27 @@ func (p *memoryPolicy) resetTimers() {
 	p.hostCalmSince = time.Time{}
 }
 
-func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) uint64 {
-	const mib = uint64(1 << 20)
-	used := s.Total - s.Available + s.SwapTotal - s.SwapFree
+func (s ResourceSample) memoryPressure() bool {
+	return s.Available < max(uint64(512<<20), s.Total/8) || s.Stall >= 1
+}
+
+func (s ResourceSample) memoryBudget(maximum uint64) uint64 {
+	// The driver target includes boot reservations but excludes balloon
+	// pages. Compressed zram storage is already in Total - Available.
+	reserved := maximum - min(maximum, s.Total+s.Balloon)
+	used := reserved + (s.Total - s.Available) + (s.SwapTotal - s.SwapFree - s.zramUsed)
 	reserve := max(uint64(1<<30), used/4)
-	// Kernel bookkeeping and balloon pages are absent from MemTotal.
-	desired := min(p.maximum, max(min(uint64(2<<30), p.maximum), ((used+reserve+256*mib+255*mib)/(256*mib))*(256*mib)))
-	pressure := s.Available < max(uint64(512*mib), s.Total/8) || s.Stall >= 1
+	const unit = 256 << 20
+	return min(maximum, max(uint64(2<<30), (used+reserve+unit+unit-1)/unit*unit))
+}
+
+func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) uint64 {
+	if p.observeOnly {
+		return p.maximum
+	}
+	const mib = uint64(1 << 20)
+	desired := s.memoryBudget(p.maximum)
+	pressure := s.memoryPressure()
 	if !hostPressure {
 		p.hostPressureSince = time.Time{}
 		if p.target >= p.maximum {
@@ -222,7 +292,7 @@ func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) 
 		return p.target
 	}
 	p.hostCalmSince = time.Time{}
-	if pressure || desired+512*mib > p.target {
+	if s.reclaimIncomplete || pressure || desired+512*mib > p.target {
 		p.hostPressureSince = time.Time{}
 		return p.target
 	}
@@ -244,12 +314,12 @@ func (p *memoryPolicy) next(now time.Time, s ResourceSample, hostPressure bool) 
 
 // StartResourceManager belongs to the VM hostagent, so closing a window cannot
 // strand a small balloon target. stop joins the loop before the driver stops.
-func StartResourceManager(parent context.Context, dir string, maximum uint64, cpus int, read func(context.Context, string) ([]byte, error), set func(context.Context, uint64) error) func() {
+func StartResourceManager(parent context.Context, dir, vmType string, maximum uint64, cpus int, read func(context.Context, string) ([]byte, error), set func(context.Context, uint64) error) func() {
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		p := memoryPolicy{maximum: maximum, target: maximum}
+		p := newMemoryPolicy(maximum, vmType, runtime.GOARCH)
 		status := ResourceStatus{Version: 1, PID: os.Getpid(), Maximum: maximum, Target: maximum, CPUs: cpus}
 		if configPath := os.Getenv(ConfigEnv); runtime.GOOS == "windows" && configPath != "" {
 			allocation, err := LoadResourceAllocation(configPath)
@@ -302,7 +372,11 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 				if cause == "" {
 					cause = "环境未能返回完整有效的内存与 CPU 数据"
 				}
-				status.Error = "读取资源用量失败：" + cause + "。自动回收内存已暂停；若持续出现，请在设置中导出诊断包。"
+				status.Error = "读取资源用量失败：" + cause + "。"
+				if !p.observeOnly {
+					status.Error += "自动回收内存已暂停。"
+				}
+				status.Error += "若持续出现，请在设置中导出诊断包。"
 				detail = fmt.Sprintf("%s: %v", status.Error, err)
 				// A stalled guest may itself be out of memory. Restore its budget
 				// without relying on a command that needs guest RAM to execute.
@@ -312,7 +386,7 @@ func StartResourceManager(parent context.Context, dir string, maximum uint64, cp
 			} else {
 				status.Error = ""
 				status.ObservedAt, status.Guest = now, &sample
-				status.Pressure = sample.Available < max(uint64(512<<20), sample.Total/8) || sample.Stall >= 1
+				status.Pressure = sample.memoryPressure()
 				if previous.Boot == sample.Boot && sample.cpuTotal > previous.cpuTotal && sample.cpuIdle >= previous.cpuIdle {
 					total, idle := sample.cpuTotal-previous.cpuTotal, sample.cpuIdle-previous.cpuIdle
 					status.CPUPercent = 100 * float64(total-min(idle, total)) / float64(total)

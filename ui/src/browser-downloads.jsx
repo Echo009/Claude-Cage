@@ -21,7 +21,8 @@ import {
   runtimeURL,
 } from "./client-context.mjs";
 import { translate, useTranslation } from "./interface-language.mjs";
-import { nativeChooserMatches } from "./desktop-file-routing.mjs";
+import { nativeChooserMatches, runNativeDesktopChooser } from "./desktop-file-routing.mjs";
+import { sameState } from "./workspace-state.mjs";
 
 export function useDownloadNotifications(
   downloads = [],
@@ -35,6 +36,8 @@ export function useDownloadNotifications(
     queue = useRef(Promise.resolve());
   useEffect(() => {
     for (const item of downloads) {
+      const sharedBrowserFile = item.target !== "desktop" && item.state === "saved" &&
+        item.path && !isRemoteClient();
       if (
         ["downloading", "saving"].includes(item.state) ||
         (item.target === "desktop" &&
@@ -46,7 +49,7 @@ export function useDownloadNotifications(
           translate("“{0}”未能保存：{1}", item.name, item.error ? translate(item.error) : translate("请在下载列表中重试")),
         );
       if (
-        item.target === "desktop" &&
+        (item.target === "desktop" || sharedBrowserFile) &&
         item.autoPrompt !== false &&
         observed.current.has(item.id) &&
         previous.current.get(item.id)?.state !== item.state
@@ -64,7 +67,7 @@ export function useDownloadNotifications(
         item.autoPrompt !== false &&
         observed.current.has(item.id) &&
         !prompted.current.has(item.id) &&
-        (item.state === "saved" ||
+        ((item.state === "saved" && !sharedBrowserFile) ||
           (item.target !== "desktop" &&
             item.state === "failed" &&
             item.retryable))
@@ -114,46 +117,33 @@ export function useDesktopFiles(ready, onStatus, nativeDesktops, windowVisible =
     let disposed = false,
       timer,
       failures = 0;
-    const handled = new Set();
+    const handled = new Map();
     let polling = false;
     const poll = async () => {
       polling = true;
       try {
         const value = await api("/input/files/desktop/requests");
         failures = 0;
-        if (!disposed)
-          setFiles({
-            uploads: value.uploads || [],
-            downloads: value.downloads || [],
-          });
+        if (!disposed) {
+          const next = { uploads: value.uploads || [], downloads: value.downloads || [] };
+          // Pending web choosers use a fresh poll to retry a failed cancel,
+          // even when the broker still lists exactly the same requests.
+          setFiles(previous => !next.uploads.length && sameState(previous, next) ? previous : next);
+        }
         for (const request of value.uploads || []) {
           if (disposed || !nativeAvailable()) break;
-          if (request.directory || (request.kind && request.kind !== "chooser") || handled.has(request.id)) continue;
+          if (request.directory || (request.kind && request.kind !== "chooser") || handled.get(request.id) === "done") continue;
           // Re-read for each request: the view may change while a chooser is open.
           if (!nativeChooserMatches(request, viewDesktops.current)) continue;
-          const body = { target: "desktop", id: request.id, ...(request.desktop ? { desktop: request.desktop } : {}) };
-          try {
-            assertConnection(connection);
-            const selection = await native("chooseUploadFiles", { multiple: request.multiple });
-            assertConnection(connection);
-            if (selection.canceled) {
-              await api("/input/files/cancel", body);
-            } else {
-              // The upload reaches the broker that the poll recorded as this request's owner.
-              await native("uploadHostFiles", { target: "desktop", id: request.id, selection: selection.fileSelection });
-              await api("/input/files/finish", body);
-              status.current?.("所选文件已交给应用，请在应用中确认上传结果");
-            }
-          } catch (error) {
-            assertConnection(connection);
-            await api("/input/files/cancel", body);
-            status.current?.(error.message);
-          }
-          handled.add(request.id);
+          const state = await runNativeDesktopChooser({
+            request, state: handled.get(request.id), connection, assertConnection, native, api,
+            onStatus: message => { if (!disposed) status.current?.(message); },
+          });
+          handled.set(request.id, state);
         }
         for (const request of value.opens || []) {
           if (disposed || handled.has(request.id)) continue;
-          handled.add(request.id);
+          handled.set(request.id, "done");
           try {
             assertConnection(connection);
             if (!nativeAvailable()) {
@@ -174,7 +164,7 @@ export function useDesktopFiles(ready, onStatus, nativeDesktops, windowVisible =
       } catch (error) {
         // Closing Desktop invalidates its outstanding file choosers.
         if (!disposed) {
-          setFiles((previous) => ({ ...previous, uploads: [] }));
+          setFiles(previous => previous.uploads.length ? { ...previous, uploads: [] } : previous);
           if (failures === 0 && error.status !== 409)
             status.current?.(error.message);
           failures++;

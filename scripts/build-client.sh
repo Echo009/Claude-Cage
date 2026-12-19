@@ -29,28 +29,27 @@ if [[ "$platform" == macos ]]; then
   macos_check_toolchain
 fi
 if [[ "$skip_ui" == false ]]; then
-  [[ -d ui/node_modules ]] || npm --prefix ui ci --no-audit --no-fund
+  [[ -d ui/node_modules ]] || npm --prefix ui ci --include=dev --no-audit --no-fund
   npm --prefix ui run build
 else
   node ui/scripts/verify-build.mjs
 fi
-[[ -f internal/workbench/web/index.html ]] || { echo 'Build the UI before using --skip-ui.' >&2; exit 1; }
-go list -deps ./cmd/cage-client > "$stage/dependencies.txt"
-if grep -Eq 'internal/limaembed|github.com/lima-vm/lima/v2|github.com/Code-Hex/vz' "$stage/dependencies.txt"; then
-  echo 'The client unexpectedly depends on a virtual machine runtime; build stopped.' >&2; exit 1
-fi
+[[ -f internal/desktopclient/web/index.html ]] || { echo 'Build the UI before using --skip-ui.' >&2; exit 1; }
+online=$(node scripts/bundle-cloud-kit.mjs --list-dependencies)
+if [[ -n "$online" ]]; then make tailnet-assets; fi
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/Lee-xeo/Claude-Cage/internal/version.Version=$version" -o "$stage/cage" ./cmd/cage-client
+go run ./cmd/check-client "$stage/cage"
 "$stage/cage" verify-web-assets
 mkdir -p "$stage/result"
 
 if [[ "$platform" == macos ]]; then
   bundle="$stage/result/Cage Client.app"
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-  xcrun swiftc ${swift_flags[@]+"${swift_flags[@]}"} -O -target "$(uname -m)-apple-macosx14.0" -parse-as-library \
+  xcrun swiftc ${swift_flags[@]+"${swift_flags[@]}"} -import-objc-header desktop/ProcessBridge.h -O -target "$(uname -m)-apple-macosx14.0" -parse-as-library \
     -framework Cocoa -framework WebKit -framework Security -framework LocalAuthentication -framework UserNotifications \
-    desktop/Cage.swift desktop/InterfaceLanguage.swift desktop/MacKeyboard.swift desktop/NativeInput.swift desktop/Updates.swift desktop/AccountDevice.swift \
+    desktop/Cage.swift desktop/InterfaceLanguage.swift desktop/MacKeyboard.swift desktop/NativeInput.swift desktop/SharedClipboard.swift desktop/Updates.swift desktop/AccountDevice.swift \
     -o "$bundle/Contents/MacOS/Cage"
-  node scripts/bundle-cloud-kit.mjs "$bundle/Contents/Resources"
+  node scripts/bundle-cloud-kit.mjs --container-only "$bundle/Contents/Resources"
   cp "$stage/cage" "$bundle/Contents/Resources/cage"
   node scripts/collect-app-licenses.mjs "$bundle/Contents/Resources/licenses"
   # 先编译再运行图标生成器：仅装 Command Line Tools 时，Swift 解释器的 JIT 可能解析不到 AppKit 符号（#687）
@@ -94,7 +93,7 @@ else
     "-DCAGE_VERSION=\"$version\"" -DCAGE_CLIENT_ONLY=1 desktop/linux/cage-desktop.c \
     $(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 json-glib-1.0) -o "$app/cage-desktop"
   install -m 755 "$stage/cage" "$app/cage"
-  node scripts/bundle-cloud-kit.mjs "$app"
+  node scripts/bundle-cloud-kit.mjs --container-only "$app"
   touch "$app/client-only"
   node scripts/collect-app-licenses.mjs "$app/licenses"
   printf '%s\n' 'libwebkit2gtk-4.1-0 (>= 2.40), libgtk-3-0, libjson-glib-1.0-0, libglib2.0-bin, ca-certificates' > "$app/dependencies.txt"
@@ -104,7 +103,7 @@ else
 Cage 轻量远程客户端（Linux 开发构建）
 在兼容 BUILD-PLATFORM.txt 所列发行版的图形桌面中，以普通用户运行 cage-desktop。
 系统依赖见 dependencies.txt。项目、应用与网络在云端运行；本机连接配置默认位于 ~/.claude-cage/client。
-构建不安装或覆盖现有应用，不包含虚拟机、Mihomo 或 OpenSSH 程序。验收范围以项目测试报告为准。
+本机不需要虚拟机。随附的部署包包含 Linux 服务器使用的代理核心。
 LINUX_README
   "$app/cage-desktop" --self-test
   tar -C "$stage/result" -czf "$stage/result/Cage-Client-linux-$arch.tar.gz" app
@@ -114,7 +113,7 @@ printf '%s\n' "$version" > "$stage/result/VERSION"
 cat > "$stage/result/README.txt" <<'README'
 Cage 轻量远程客户端（开发构建）
 
-本机只提供窗口、SSH 连接、输入和文件传递；项目、浏览器、终端与网络在云端 Cage 运行。
+从 SSH 主机列表连接服务器。空白主机可在确认后部署容器服务。终端、浏览器与网络出口位于服务器。
 默认连接配置目录为 ~/.claude-cage/client；显式设置 CLAUDE_CAGE_CONFIG 时沿用指定路径。
 此目录为独立构建产物，不会安装或替换已安装的 Cage。当前构建使用手动更新。
 macOS 运行 Cage Client.app。Linux 安装 app/dependencies.txt 中的系统依赖后运行 app/cage-desktop。

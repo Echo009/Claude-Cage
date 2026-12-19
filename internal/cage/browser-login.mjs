@@ -1,4 +1,3 @@
-import net from "node:net";
 
 const official = new Set(["claude.ai", "claude.com", "console.anthropic.com", "platform.claude.com", "platform.anthropic.com"]);
 export function isClaudeSignIn(address, explicitLogin = false) {
@@ -18,28 +17,35 @@ export function isClaudeSignIn(address, explicitLogin = false) {
   } catch { return false; }
 }
 
-// Chrome accepts TCP proxy URLs. The only upstream of this loopback listener
-// is the selected account's Unix socket; the relay resolves every name there.
-async function accountProxy(route) {
-  if (!/^[a-f0-9]{24}$/.test(route)) throw new Error("账号出口无效");
-  const sockets = new Set();
-  const server = net.createServer(client => {
-    const remote = net.connect({ path: `/run/account-routes/${route}/browser.sock` });
-    for (const [socket, peer] of [[client, remote], [remote, client]]) {
-      sockets.add(socket);
-      socket.on("error", () => socket.destroy());
-      socket.on("close", () => { sockets.delete(socket); peer.destroy(); });
-    }
-    client.pipe(remote).pipe(client);
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  return {
-    options: { proxyServer: "socks5://127.0.0.1:" + server.address().port, proxyBypassList: "<-loopback>" },
-    close() { server.close(); for (const socket of sockets) socket.destroy(); },
-  };
+// Account tabs and their history must agree on which URLs carry login data.
+export function isAccountLogin(url) {
+  return !!magicLinkPage(url) || isClaudeSignIn(url, true) ||
+    /^https:\/\/claude\.ai\/api\/challenge_redirect(?:[?#]|$)/.test(url) ||
+    /[?#]/.test(url) && /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/i.test(url);
+}
+
+// Mail clients can open the link as an ordinary tab, outside a login target.
+export function magicLinkPage(address) {
+  if (!/^https:\/\/claude\.(ai|com)\/(?:cai\/)?magic-link\/?(?:[?#]|$)/.test(address)) return "";
+  return address.split(/[?#]/, 1)[0];
+}
+
+// Read only on request. No network interception, response bodies or polling.
+export async function verificationStatus(cdp, sessionId) {
+  const { result } = await cdp("Runtime.evaluate", {
+    expression: `(() => {
+      if (!(${magicLinkPage})(location.href)) return 0;
+      for (const entry of performance.getEntriesByType("resource").reverse()) {
+        const url = new URL(entry.name);
+        if (url.origin === location.origin && url.pathname.startsWith("/api/") &&
+            url.pathname.endsWith("/verify_magic_link")) return entry.responseStatus;
+      }
+      return 0;
+    })()`,
+    returnByValue: true,
+  }, sessionId);
+  const status = result?.value;
+  return Number.isInteger(status) && status >= 400 && status < 600 ? { status } : {};
 }
 
 const cdpMethodPattern = /\b(Target|Page|Browser|Storage|Runtime|Emulation|Input|Network|Extensions|Security|DOM)\.([A-Za-z][A-Za-z0-9]*)\b/g;
@@ -83,33 +89,43 @@ export class LoginBrowser {
         ["https://claude.ai", "https://claude.com"].includes(origin) &&
         /^\/(?:cai\/)?(?:new\/?)?$/.test(url.pathname));
     } catch {}
-    return { ...raw, login: true, resumeAuthorization, incognito: entry?.private ?? previous?.incognito, url: origin, title: "账号授权" };
+    return { ...raw, login: true, emailVerification: Boolean(magicLinkPage(raw.url)), resumeAuthorization, incognito: entry?.private ?? previous?.incognito, url: origin, title: "账号授权" };
   }
 
-  async open(login, address, activate, { private: privateLogin = true, route, account, external = false } = {}) {
+  async open(login, address, activate, { private: privateLogin = false, route, account, external = false } = {}) {
     if (typeof login !== "string" || !/^[a-f0-9-]{16,64}$/.test(login)) throw new Error("登录任务无效");
     const url = new URL(address);
     if (url.protocol !== "https:" || url.username || url.password || url.port ||
         !(external && route || official.has(url.hostname) || isClaudeSignIn(address, true))) throw new Error("仅可打开官方登录地址");
-    // Reuse the regular browser for the default route. A bound account can
-    // restore only the selected account's cookies.
+    // Older openers send a route ID. Use it only as an identity fallback
+    // for their stored cookies, never as a network selector.
     const key = account || route;
     if (key && !/^[a-f0-9]{24}$/.test(key)) throw new Error("授权账号无效");
     if (route && !/^[a-f0-9]{24}$/.test(route)) throw new Error("账号出口无效");
     let stage = "finish-previous";
-    let profile, proxy, createdProfile = false;
-    const profileKey = key ? (route || "shared") + ":" + key : "";
+    let profile, createdProfile = false;
+    const profileKey = key || "";
+    // The CLI may open a link automatically before the user clicks that same
+    // link in its terminal. Keep the active page and the callback tied to the same request.
+    const previous = this.logins.get(login);
+    const request = previous?.authorization;
+    const resume = !external && previous?.private === privateLogin && previous.profileKey === profileKey &&
+      request?.url === url.href && previous.targets.has(request.targetId);
     try {
+      if (resume) {
+        stage = "resume-authorization";
+        const { targetId } = request;
+        await this.resumeAuthorization(targetId, () => activate({
+          targetId, browserContextId: previous.profile?.browserContextId, type: "page", url: url.href,
+        }));
+        return { id: targetId, incognito: privateLogin };
+      }
       await this.finish(login);
       profile = !privateLogin && profileKey ? this.accountProfiles.get(profileKey) : undefined;
       if (!profile && (privateLogin || profileKey)) {
-        if (route) {
-          stage = "account-proxy";
-          proxy = await accountProxy(route);
-        }
         stage = "create-context";
-        const { browserContextId } = await this.cdp("Target.createBrowserContext", { disposeOnDetach: true, ...proxy?.options }, undefined, this.commandTimeout);
-        profile = { browserContextId, proxy, users: 0 };
+        const { browserContextId } = await this.cdp("Target.createBrowserContext", { disposeOnDetach: true }, undefined, this.commandTimeout);
+        profile = { browserContextId, users: 0 };
         createdProfile = true;
         if (!privateLogin && key) {
           stage = "load-cookies";
@@ -143,16 +159,14 @@ export class LoginBrowser {
       return { id: targetId, incognito: privateLogin };
     } catch (error) {
       console.error(`Login browser open failed (stage=${stage}): ${formatCDPDiagnostic(error)}`);
-      if (this.logins.has(login)) {
+      // A failed retry must not discard an already signed-in session.
+      if (!resume && this.logins.has(login)) {
         await this.finish(login).catch(() => {});
       } else if (createdProfile && profile) {
         if (!privateLogin && profileKey && this.accountProfiles.get(profileKey) === profile) {
           this.accountProfiles.delete(profileKey);
         }
         await this.cdp("Target.disposeBrowserContext", { browserContextId: profile.browserContextId }).catch(() => {});
-        proxy?.close();
-      } else {
-        proxy?.close();
       }
       throw new Error("授权页面未能打开");
     }
@@ -231,8 +245,7 @@ export class LoginBrowser {
       }
     } finally {
       if (dispose) {
-        try { await this.cdp("Target.disposeBrowserContext", {browserContextId:profile.browserContextId}); }
-        finally { profile.proxy?.close(); }
+        await this.cdp("Target.disposeBrowserContext", {browserContextId:profile.browserContextId});
       } else await Promise.all([...entry.targets].map(targetId=>this.cdp("Target.closeTarget", {targetId}).catch(()=>{})));
     }
   }

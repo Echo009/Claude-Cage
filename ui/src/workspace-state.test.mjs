@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   isClientProjectPath,
+  liveBrowserSnapshot,
   mergeBrowserTabs,
   mergeTabs,
   orderedProjects,
@@ -94,6 +95,18 @@ test("mergeTabs preserves previous array and item references when unchanged", ()
   assert.equal(updated[0], previous[0], "unchanged tab keeps previous object identity");
   assert.equal(updated[1].title, "Claude 2");
   assert.equal(updated[2].id, "b2");
+});
+
+test("a delayed focus for a closed download popup keeps the selected page and download", () => {
+  const tabs = [{ id: "oldest" }, { id: "report" }];
+  const downloads = [{ id: "export", state: "saved" }];
+  const stale = { active: "popup", focus: true, tabs, downloads };
+  assert.deepEqual(liveBrowserSnapshot(stale, "report"), {
+    active: "report", focus: false, tabs, downloads,
+  });
+  assert.equal(liveBrowserSnapshot({ ...stale, tabs: [] }, "report").active, "");
+  const next = { ...stale, active: "oldest" };
+  assert.equal(liveBrowserSnapshot(next, "report"), next);
 });
 
 test("mergeBrowserTabs preserves terminals and avoids replacing unchanged browser tabs", () => {

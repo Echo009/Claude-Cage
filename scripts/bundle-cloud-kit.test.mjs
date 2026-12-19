@@ -56,3 +56,33 @@ test("显式选择 ARM64 时拒绝退回 amd64 或继续使用损坏的包", t =
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Cloud deployment kit checksum mismatch \(arm64\)/);
 });
+
+test("Windows 预取依赖只列出需要在线构建的架构", t => {
+  const { env } = offlineKits(t);
+  const list = () => execFileSync(process.execPath, [script, "--arch", "all", "--list-dependencies"], {
+    env, encoding: "utf8",
+  }).trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  assert.deepEqual(list(), []);
+  delete env.CAGE_CLOUD_KIT_ARM64;
+  const [arm] = list();
+  assert.match(arm.file, /linux-arm64/);
+  assert.ok(arm.url.endsWith("/" + arm.file));
+  assert.match(arm.sha256, /^[0-9a-f]{64}$/);
+  delete env.CAGE_CLOUD_KIT;
+  const [amd, second] = list();
+  assert.match(amd.file, /linux-amd64/);
+  assert.deepEqual(second, arm);
+});
+
+test("轻量客户端拒绝摘要正确但无法验证服务程序的离线包", t => {
+  const { root, env, files } = offlineKits(t);
+  // An empty tar must reach the executable check, even when the checksum matches.
+  const empty = Buffer.alloc(1024);
+  writeFileSync(files.amd64, empty);
+  writeFileSync(files.amd64 + ".sha256", createHash("sha256").update(empty).digest("hex") + "\n");
+  const dest = path.join(root, "client");
+  const result = spawnSync(process.execPath, [script, "--container-only", dest], { env, encoding: "utf8" });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /cloud kit has no matching server binary/);
+  assert.deepEqual(readdirSync(dest), []);
+});

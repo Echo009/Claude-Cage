@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 )
 
@@ -55,7 +56,7 @@ func (p *mobilePairing) pairedRequestLocked(r *http.Request) bool {
 	return p.matchPhoneLocked(r) != nil
 }
 
-func (s *Server) mobileSurfaceRoutes(mux routeRegistrar) {
+func (s *Server) mobileSurfaceRoutes(mux desktopclient.RouteRegistrar) {
 	mux.HandleFunc("GET /api/mobile/browser/favorites", s.serveFavorites)
 	mux.HandleFunc("POST /api/mobile/browser/favorites", s.serveFavorites)
 	mux.HandleFunc("GET /api/mobile/browser/history", s.servePhoneHistory)
@@ -404,7 +405,7 @@ func (s *Server) phoneSurfaceRequest(surface phoneSurface, w http.ResponseWriter
 		// start job could never succeed, so say so instead of queueing it.
 		if !s.hasDefaultDesktop() {
 			s.retirePhoneSurfaceState(state, surface, b)
-			http.Error(w, "请在电脑的「新建 Desktop」中选择「恢复默认 Desktop」，然后从手机重试", http.StatusConflict)
+			http.Error(w, "请在电脑的「Claude 账号管理」中选择「恢复默认 Desktop」，然后从手机重试", http.StatusConflict)
 			return
 		}
 		job := s.jobs.snapshot()

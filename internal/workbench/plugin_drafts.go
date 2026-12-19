@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostbridge"
 )
@@ -452,7 +453,7 @@ func extractPlainTar(r io.Reader, dst string) error {
 }
 
 func (s *Server) existingPluginSource(name string) (exists bool, ver string, source string, protected bool) {
-	if name == hostCommandsPlugin {
+	if name == desktopclient.HostCommandsPlugin {
 		return true, "", "builtin", true
 	}
 	target := filepath.Join(s.hostPluginDir(), name)
@@ -711,7 +712,7 @@ func (s *Server) installHostPluginDraft(w http.ResponseWriter, r *http.Request) 
 	// Security invariant: installing or replacing a plugin from a draft ALWAYS
 	// revokes any previous "always allow" grant for that plugin name, even when
 	// declared permissions did not change.
-	_ = s.hostGrantStore().revokePlugin(body.ID)
+	_ = s.hostGrantStore().RevokePlugin(body.ID)
 	// What the user entered for the plugin it replaces, secrets included, was
 	// entered for that program and is not handed to this one.
 	if exists {

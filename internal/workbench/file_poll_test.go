@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 )
 
@@ -80,7 +81,7 @@ func TestDesktopFilesPollAllMergesDefaultAndAccountDesktops(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(runRoot) })
 	accountID := strings.Repeat("a", 24)
-	defaultDir := filepath.Join(runRoot, "cage-desktop")
+	defaultDir := filepath.Join(runRoot, "desktop-session")
 	accountDir := filepath.Join(runRoot, "desktop-"+accountID)
 	if err := os.MkdirAll(defaultDir, 0700); err != nil {
 		t.Fatal(err)
@@ -104,12 +105,18 @@ func TestDesktopFilesPollAllMergesDefaultAndAccountDesktops(t *testing.T) {
 	const accountUploadID = "22222222-2222-4222-8222-222222222222"
 	const accountOpenID = "33333333-3333-4333-8333-333333333333"
 
-	fixture := `systemctl() {
-  case "$2" in
-    desktop-session.service) printf '%s\n' "$DEFAULT_STATE"; [ "$DEFAULT_STATE" = active ] ;;
-    desktop-` + accountID + `.service) printf '%s\n' "$ACCOUNT_STATE"; [ "$ACCOUNT_STATE" = active ] ;;
-    *) printf 'inactive\n'; return 3 ;;
-  esac
+	// A second read could cross a service restart. Both desktops must
+	// be polled from one service snapshot, including when one is down.
+	fixture := `id() { printf 'worker\n'; }
+systemctl() {
+  if [ -e "$POLL_MARK" ]; then return 1; fi
+  : > "$POLL_MARK"
+  if [ "$1" = show ]; then
+    printf 'Id=desktop-session.service\nActiveState=%s\n\n' "$DEFAULT_STATE"
+    printf 'Id=desktop-` + accountID + `.service\nActiveState=%s\n' "$ACCOUNT_STATE"
+    return
+  fi
+  return 1
 }
 curl() {
   sock=""
@@ -127,7 +134,8 @@ curl() {
   esac
 }
 `
-	script := strings.ReplaceAll(desktopFilesPollAllScript(""), "/run/", runRoot+"/")
+	script := "POLL_MARK=" + runRoot + "/poll-$$\nexport -f curl\n" +
+		strings.ReplaceAll(desktopFilesPollAllScript("worker"), "/run/", runRoot+"/")
 
 	// Case 1: default inactive, account desktop active -> account uploads/opens still polled!
 	cmd := exec.Command(bash, "--noprofile", "--norc", "-s")
@@ -259,7 +267,7 @@ func TestOpenDownloadedFileAcceptsCaseInsensitiveParentOnNoCaseFS(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := openDownloadedFile(filepath.Join(realDir, "report.txt"))
+	f, err := desktopclient.OpenDownloadedFile(filepath.Join(realDir, "report.txt"))
 	if err != nil {
 		t.Fatalf("openDownloadedFile failed on real path: %v", err)
 	}
@@ -268,7 +276,7 @@ func TestOpenDownloadedFileAcceptsCaseInsensitiveParentOnNoCaseFS(t *testing.T) 
 	// On case-insensitive filesystems (macOS/Windows), differing case in parent path must still succeed.
 	if paths.NoCase() {
 		altDir := filepath.Join(filepath.Dir(realDir), strings.ToLower(filepath.Base(realDir)))
-		f, err := openDownloadedFile(filepath.Join(altDir, "report.txt"))
+		f, err := desktopclient.OpenDownloadedFile(filepath.Join(altDir, "report.txt"))
 		if err != nil {
 			t.Fatalf("openDownloadedFile rejected case-different parent on NoCase FS: %v", err)
 		}

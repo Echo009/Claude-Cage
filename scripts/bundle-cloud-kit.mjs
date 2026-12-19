@@ -14,29 +14,36 @@ const offlineKits = { amd64: process.env.CAGE_CLOUD_KIT, arm64: process.env.CAGE
 
 function parseArgs(args) {
   let arch = process.env.CAGE_CLOUD_KIT_ARCHES || "amd64";
-  let prefetch = false;
+  let containerOnly = false;
+  let action;
   let destination;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--arch") arch = args[++i];
-    else if (arg === "--prefetch") prefetch = true;
+    else if (arg === "--container-only") containerOnly = true;
+    else if ((arg === "--prefetch" || arg === "--list-dependencies") && !action) action = arg;
     else if (!arg.startsWith("-") && !destination) destination = arg;
     else throw Error(`Unexpected cloud kit option: ${arg}`);
   }
-  if ((!prefetch && !destination) || (prefetch && destination) || !["all", ...supportedArches].includes(arch)) {
-    throw Error("Usage: node scripts/bundle-cloud-kit.mjs [--arch amd64|arm64|all] (--prefetch | <destination>)");
+  if ((!action && !destination) || (action && destination) || !["all", ...supportedArches].includes(arch)) {
+    throw Error("Usage: node scripts/bundle-cloud-kit.mjs [--arch amd64|arm64|all] [--container-only] (--prefetch | --list-dependencies | <destination>)");
   }
-  return { arches: arch === "all" ? supportedArches : [arch], destination, prefetch };
+  return { arches: arch === "all" ? supportedArches : [arch], destination, action, containerOnly };
+}
+
+function coreAsset(arch) {
+  const mihomo = readPin().assets[`linux-${arch}`];
+  if (!mihomo) throw Error(`No proxy core is pinned for linux-${arch}`);
+  return mihomo;
 }
 
 async function prepareCore(arch) {
-  const mihomo = readPin().assets[`linux-${arch}`];
-  if (!mihomo) throw Error(`No proxy core is pinned for linux-${arch}`);
+  const mihomo = coreAsset(arch);
   const archive = await fetchBuildArtifact(mihomo.url, mihomo.sha256, path.resolve("_output/linux-deps", mihomo.file));
   return { archive, checksum: mihomo.sha256 };
 }
 
-async function bundleOnline(target, arch) {
+async function bundleOnline(target, arch, containerOnly) {
   const { archive, checksum } = await prepareCore(arch);
   const stage = fs.mkdtempSync(path.join(os.tmpdir(), "cage-bootstrap-"));
   try {
@@ -45,7 +52,8 @@ async function bundleOnline(target, arch) {
     for (const tailnetArch of supportedArches) {
       if (!fs.existsSync(path.resolve("internal/tailnetassets/assets/cage-tailnet-linux-" + tailnetArch + ".gz"))) throw Error("Build Tailscale guest assets before packaging the cloud kit");
     }
-    execFileSync("go", ["build", "-trimpath", "-ldflags", "-s -w -X github.com/Lee-xeo/Claude-Cage/internal/version.Version=" + version, "-o", binary, "./cmd/cage"], {
+    const tags = containerOnly ? ["-tags", "cage_cloud"] : [];
+    execFileSync("go", ["build", ...tags, "-trimpath", "-ldflags", "-s -w -X github.com/Lee-xeo/Claude-Cage/internal/version.Version=" + version, "-o", binary, "./cmd/cage"], {
       env: {...process.env, CGO_ENABLED:"0", GOOS:"linux", GOARCH:arch}, stdio:"inherit"
     });
     await pipeline(fs.createReadStream(binary), createGzip(), fs.createWriteStream(binary + ".gz"));
@@ -58,7 +66,8 @@ async function bundleOnline(target, arch) {
     for (const name of ["Dockerfile.guest","restore-apt-sources.sh","build-guest.sh"])
       fs.copyFileSync(path.join("deploy/cloud",name),path.join(recipe,name));
     fs.mkdirSync(path.join(stage,"internal/cage"),{recursive:true});
-    fs.copyFileSync("internal/cage/apt-bootstrap.sh",path.join(stage,"internal/cage/apt-bootstrap.sh"));
+    for (const name of ["apt-lock.sh","apt-bootstrap.sh"])
+      fs.copyFileSync(path.join("internal/cage", name),path.join(stage,"internal/cage", name));
     for (const name of ["cage-server.service","cage-container-engine.service"])
       fs.copyFileSync(path.join("deploy/cloud",name),path.join(stage,name));
     const runtime = JSON.parse(fs.readFileSync("deploy/cloud/runtime-artifacts.json"));
@@ -71,22 +80,41 @@ async function bundleOnline(target, arch) {
   } finally { fs.rmSync(stage,{recursive:true,force:true}); }
 }
 
-const { arches, destination, prefetch } = parseArgs(process.argv.slice(2));
+const { arches, destination, action, containerOnly } = parseArgs(process.argv.slice(2));
 for (const arch of arches) {
   const offline = offlineKits[arch];
-  if (prefetch) {
+  if (action === "--list-dependencies") {
+    if (!offline) console.log(JSON.stringify(coreAsset(arch)));
+    continue;
+  }
+  if (action === "--prefetch") {
     if (!offline) console.log("Verified cloud kit dependency at " + (await prepareCore(arch)).archive);
     continue;
   }
   const target = path.resolve(destination, `cloud-linux-${arch}.tar`);
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  if (offline) {
-    if (await digest(offline) !== fs.readFileSync(offline + ".sha256", "utf8").trim()) {
-      throw Error(`Cloud deployment kit checksum mismatch (${arch})`);
+  const stage = fs.mkdtempSync(path.join(path.dirname(target), ".cloud-kit-"));
+  const archive = path.join(stage, path.basename(target));
+  try {
+    if (offline) {
+      fs.copyFileSync(offline, archive);
+      if (await digest(archive) !== fs.readFileSync(offline + ".sha256", "utf8").trim()) {
+        throw Error(`Cloud deployment kit checksum mismatch (${arch})`);
+      }
+    } else {
+      await bundleOnline(archive, arch, containerOnly);
     }
-    fs.copyFileSync(offline, target);
-  } else {
-    await bundleOnline(target, arch);
+    if (containerOnly) {
+      try {
+        execFileSync("go", ["run", "./cmd/check-client", "-arch", arch, archive], { stdio: "inherit" });
+      } catch (cause) {
+        throw Error(`Cloud kit verification failed (linux/${arch})`, { cause });
+      }
+    }
+    const checksum = await digest(archive);
+    fs.renameSync(archive, target);
+    fs.writeFileSync(target + ".sha256", checksum + "\n");
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
   }
-  fs.writeFileSync(target + ".sha256", await digest(target) + "\n");
 }

@@ -16,6 +16,9 @@ type networkInterruption struct {
 	LastError            string     `json:"last_error,omitempty"`
 	Next                 *time.Time `json:"next,omitempty"`
 	RecoveryStatus       string     `json:"recovery_status,omitempty"`
+	// Wait is a fixed token for the status bar: guest_memory, host_memory,
+	// both_memory, memory, or browser_check. It is not free text.
+	Wait string `json:"wait,omitempty"`
 }
 
 // Called when publishing an accepted gate state, with s.mu held. A status poll
@@ -67,7 +70,7 @@ func (s *Server) interruptionStatusLocked(now time.Time) *networkInterruption {
 	if gate == nil || s.networkPaused || s.closing || gate.Mode == cage.GateOpen {
 		return nil
 	}
-	recovery, next := s.networkRecoveryStatusLocked(now)
+	recovery, next, wait := s.networkRecoveryStatusLocked(now)
 	current := s.safety.interruption
 	if current == nil && recovery == "" {
 		return nil
@@ -78,5 +81,8 @@ func (s *Server) interruptionStatusLocked(now time.Time) *networkInterruption {
 	}
 	view.RecoveryStatus = recovery
 	view.Next = next
+	if wait != "" {
+		view.Wait = wait
+	}
 	return &view
 }

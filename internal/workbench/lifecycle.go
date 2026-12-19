@@ -131,7 +131,7 @@ func (s *Server) closeService() error {
 		// Closing PTYs first releases handlers blocked writing terminal input.
 		// The manager also rejects a terminal created by an already-admitted call.
 		s.terminals.close()
-		s.uiApprovals.close()
+		s.clientState.UIApprovals.Close()
 		s.remoteApprovals.close()
 		s.clientBridge.close()
 		s.desktopAppOps.close()

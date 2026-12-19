@@ -8,9 +8,9 @@ import {
 } from "./browser-omnibox.mjs";
 import { useTranslation } from "./interface-language.mjs";
 
-export function BrowserAddressBar({ tab, tabs, ready, onNavigate, onSelect }) {
+export function BrowserAddressBar({ tab, tabs, ready, onNavigate, onSelect, requestHistory }) {
   const tr = useTranslation();
-  const url = tab.url === "about:blank" ? "" : tab.url || "";
+  const url = tab.url === "about:blank" || tab.url === "about:newtab" ? "" : tab.url || "";
   const [address, setAddress] = useState(url);
   const [typed, setTyped] = useState("");
   const [focused, setFocused] = useState(false);
@@ -48,7 +48,7 @@ export function BrowserAddressBar({ tab, tabs, ready, onNavigate, onSelect }) {
     if (!ready) return;
     const seq = ++historySeq.current;
     try {
-      const data = await api("/browser/history", {
+      const data = await requestHistory({
         mode: "list",
         query: queryText.trim().slice(0, 200),
         limit: queryText.trim() ? 30 : 60,
@@ -59,7 +59,7 @@ export function BrowserAddressBar({ tab, tabs, ready, onNavigate, onSelect }) {
     } catch {
       /* Older guests without history endpoint degrade gracefully. */
     }
-  }, [ready]);
+  }, [ready, requestHistory]);
 
   useEffect(() => {
     if (!focused || !ready) return;
@@ -270,6 +270,8 @@ export function BrowserAddressBar({ tab, tabs, ready, onNavigate, onSelect }) {
             void loadFavorites();
           }}
           onBlur={() => {
+            historySeq.current++;
+            setHistory([]);
             setFocused(false);
             setOpen(false);
             setActiveIndex(-1);

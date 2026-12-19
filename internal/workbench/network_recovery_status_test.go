@@ -20,6 +20,21 @@ func TestFailedNetworkRecoveryShowsLatestCheckReason(t *testing.T) {
 	}
 }
 
+func TestFreshGrantClearsStaleRecoveryPromise(t *testing.T) {
+	s := testServer(t)
+	closed := cage.GateStatus{RunID: "old-run", Epoch: 3, Configuration: "cfg-old", Mode: cage.GateClosed, Report: &cage.SafetyReport{ID: "r1"}}
+	s.publishGate(closed)
+	s.scheduleNetworkRecovery(closed)
+	if s.recovery.RunID != closed.RunID {
+		t.Fatal("closure did not schedule recovery")
+	}
+	fresh := cage.GateStatus{RunID: "new-run", Epoch: 4, Configuration: "cfg-old", Mode: cage.GateOpen, Report: &cage.SafetyReport{ID: "r2"}}
+	s.publishGate(fresh)
+	if s.recovery.RunID != "" {
+		t.Fatalf("fresh grant kept stale recovery: %+v", s.recovery)
+	}
+}
+
 func TestNetworkRecoveryStatusExplainsWaitWithoutChangingPermission(t *testing.T) {
 	s, gate := failedMonitoringServer(t)
 	now := time.Now()

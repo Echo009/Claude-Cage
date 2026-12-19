@@ -4,7 +4,26 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AccountLoginCookies } from "./browser-cookies.mjs";
-import { LoginBrowser, formatCDPDiagnostic, isClaudeSignIn } from "./browser-login.mjs";
+import { magicLinkPage, verificationStatus, LoginBrowser, formatCDPDiagnostic, isClaudeSignIn } from "./browser-login.mjs";
+
+test("email verification exposes only the last same-origin HTTP failure", async () => {
+  const url = "https://claude.ai/magic-link?token=private#private";
+  assert.equal(magicLinkPage(url), "https://claude.ai/magic-link");
+  assert.equal(magicLinkPage("https://claude.ai.example.test/magic-link"), "");
+  assert.equal(magicLinkPage("http://claude.ai/magic-link"), "");
+  const entries = [
+    { name: "https://claude.ai/api/auth/verify_magic_link?token=private", responseStatus: 400 },
+    { name: "https://other.test/api/auth/verify_magic_link", responseStatus: 403 },
+    { name: "https://claude.ai/api/auth/other", responseStatus: 500 },
+  ];
+  const evaluate = async (_, { expression }) => ({ result: {
+    value: Function("location", "performance", "return " + expression)(new URL(url), { getEntriesByType: () => [...entries] }),
+  } });
+  assert.deepEqual(await verificationStatus(evaluate, "tab"), { status: 400 });
+  entries.push({ ...entries[0], responseStatus: 200 });
+  assert.deepEqual(await verificationStatus(evaluate, "tab"), {});
+  assert.deepEqual(await verificationStatus(async () => ({ result: { value: "private" } }), "tab"), {});
+});
 
 test("login redirects and popups stay private, closing one login leaves the other open", async () => {
   const closed = [];
@@ -24,7 +43,7 @@ test("login redirects and popups stay private, closing one login leaves the othe
     await browser.open(id.repeat(24), page.url, async tab => {
       assert.equal(browser.tab(tab).url, "https://claude.ai");
       return "prepared-page";
-    });
+    }, { private: true });
   }
   const popup = { ...page, targetId: "popup", browserContextId: "1", url: "http://localhost:9123/callback?code=secret" };
   const privateTab = browser.tab(popup);
@@ -48,6 +67,7 @@ test("regular account cookies survive a browser restart without entering other l
     let sequence=0;
     const cdp=async (action,params) => {
       if (action==="Target.createBrowserContext") {
+        assert.equal(params.proxyServer, undefined, "a legacy route must not install a browser proxy");
         const id=String(++sequence); contexts.set(id,[]); return {browserContextId:id};
       }
       if (action==="Target.createTarget") return {targetId:"tab-"+sequence};
@@ -60,7 +80,7 @@ test("regular account cookies survive a browser restart without entering other l
   const first=launch();
   await first.browser.open(a,authorization,async ({browserContextId})=>{
     first.contexts.set(browserContextId,[cookie]); return "session";
-  },{private:false,account:a});
+  },{private:false,account:a,route:"c".repeat(24)});
   await first.browser.finish(a);
   assert.equal(first.contexts.size,0);
   assert.ok(!(await readFile(join(root,a))).includes(Buffer.from(cookie.value)));
@@ -112,6 +132,7 @@ test("slow Page.navigate hands off the live login tab instead of disposing it (#
     "c".repeat(24),
     "https://claude.ai/oauth/authorize?state=slow-proxy",
     async () => "session-1",
+    { private: true },
   );
   assert.deepEqual(opened, { id: "tab-1", incognito: true });
   assert.deepEqual(disposed, [], "slow navigation must not dispose the login browser context");
@@ -172,7 +193,7 @@ test("login open failures log stage and redaction-safe CDP method and still clea
         }
       });
       await assert.rejects(
-        browser.open("d".repeat(24), "https://claude.ai/oauth/authorize?state=fail", async () => "session"),
+        browser.open("d".repeat(24), "https://claude.ai/oauth/authorize?state=fail", async () => "session", { private: true }),
         /授权页面未能打开/,
       );
     } finally {
@@ -222,4 +243,63 @@ test("a signed-in Claude homepage can resume its own Code authorization in the s
   assert.equal(targets, 1);
   await browser.finish(id);
   await assert.rejects(browser.resumeAuthorization("tab-1", async () => "original"));
+});
+
+test("reopening the same Code authorization link preserves only that login's private session (#1693)", async () => {
+  let sequence = 0;
+  const sessions = new Map(), visits = [];
+  const browser = new LoginBrowser(async (method, params, session) => {
+    if (method === "Target.createBrowserContext") {
+      const browserContextId = "profile-" + ++sequence;
+      sessions.set(browserContextId, {});
+      return { browserContextId };
+    }
+    if (method === "Target.disposeBrowserContext") sessions.delete(params.browserContextId);
+    if (method === "Target.createTarget") return { targetId: "tab-" + sequence };
+    if (method === "Page.navigate") visits.push([params.url, sessions.get(session).signedIn]);
+    return {};
+  });
+  let active;
+  const activate = async tab => {
+    active = sessions.get(tab.browserContextId);
+    return tab.browserContextId;
+  };
+  const id = "a".repeat(24), account = "b".repeat(24);
+  const url = "https://claude.ai/oauth/authorize?state=one";
+  const first = await browser.open(id, url, activate, { account, private: true });
+  active.signedIn = true;
+  const reopened = await browser.open(id, url, activate, { account, private: true });
+  assert.equal(reopened.id, first.id);
+  assert.deepEqual(visits, [[url, undefined], [url, true]]);
+
+  await browser.open(id, url, activate, { account: "c".repeat(24), private: true });
+  assert.equal(visits.at(-1)[1], undefined);
+  active.signedIn = true;
+  await browser.open(id, url + "-other", activate, { account: "c".repeat(24), private: true });
+  assert.equal(visits.at(-1)[1], undefined);
+  await browser.finish(id);
+  assert.equal(sessions.size, 0);
+});
+
+test("reopening a regular login keeps the callback in the same tab without a private context", async () => {
+  const visits = [];
+  const browser = new LoginBrowser(async (method, params) => {
+    if (method === "Target.createTarget") {
+      assert.equal(params.browserContextId, undefined);
+      return { targetId: "regular" };
+    }
+    if (method === "Page.navigate") visits.push(params.url);
+    else assert.equal(method, "Target.closeTarget");
+  });
+  const url = "https://claude.com/cai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fcallback&state=test";
+  const login = "b".repeat(24);
+  for (let i = 0; i < 2; i++) {
+    const result = await browser.open(login, url, async tab => {
+      assert.equal(browser.tab(tab).url, "https://claude.com");
+      return "session";
+    });
+    assert.deepEqual(result, { id: "regular", incognito: false });
+  }
+  assert.deepEqual(visits, [url, url]);
+  await browser.finish(login);
 });

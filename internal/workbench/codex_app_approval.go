@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 // Accept only the bundled Computer Use app-access form. Other requests can
@@ -105,7 +106,7 @@ func runCodexConfirmation(ctx context.Context, input []byte, args ...string) boo
 }
 
 func runCodexConfirmationOutput(ctx context.Context, input []byte, args ...string) (string, bool) {
-	exe, err := os.Executable()
+	exe, err := host.Executable()
 	if err != nil || filepath.Base(filepath.Dir(exe)) != "Resources" {
 		return "", false
 	}

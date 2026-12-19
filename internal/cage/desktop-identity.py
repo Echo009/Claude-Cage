@@ -64,13 +64,24 @@ def main():
         nonlocal previous
         if value != previous:
             public = {key: entry for key, entry in value.items() if key != "account_uuid"} if value else None
+            if value and value["logged_in"]:
+                identity = value["email"].strip().lower() + "\n" + value["organization"]
+                digest = hashlib.sha256(identity.encode()).hexdigest()
+                # Keep the native UUID local, even after the user signs out.
+                try:
+                    folder = Path.home() / ".local/state/desktop-identities"
+                    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    marker = folder / digest
+                    marker.with_suffix(".tmp").write_text(value["account_uuid"])
+                    marker.with_suffix(".tmp").replace(marker)
+                except OSError:
+                    print("Could not record the Desktop history owner.", file=sys.stderr)
             temporary.write_text(json.dumps(public))
             temporary.replace(path)
             previous = value
             if history and value and value["logged_in"]:
                 config, subject = history
-                identity = value["email"].strip().lower() + "\n" + value["organization"]
-                if hashlib.sha256(identity.encode()).hexdigest() == subject:
+                if digest == subject:
                     try:
                         recover = runpy.run_path(str(Path(__file__).with_name("desktop-history.py")))["recover"]
                         recover(Path.home(), Path(config), value["account_uuid"], value["organization"])

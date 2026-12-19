@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 # A cold Debian guest (notably under Windows hosts) can need 80-90 seconds
-# after the systemd restart before Chromium and its controller report ready.
+# after the systemd restart before Firefox and its controller report ready.
 # Keep a bounded budget with headroom; a ready browser still returns at once.
 COLD_START_TIMEOUT = 180
 

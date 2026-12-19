@@ -10,9 +10,10 @@ import (
 	"testing"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 func TestGuestHostnameRecoveryRequiresOriginalIdentity(t *testing.T) {
@@ -86,7 +87,7 @@ func TestGuestHostnameScriptIsNeutral(t *testing.T) {
 func TestCanManageGuestHostnameCrossPlatform(t *testing.T) {
 	s := testServer(t)
 	localReq := httptest.NewRequest(http.MethodPost, "/api/environment/device-reset/hostname", nil)
-	localReq.Header.Set(connectionHeader, "local")
+	localReq.Header.Set(desktopclient.ConnectionHeader, "local")
 	if !s.canManageGuestHostname(localReq) {
 		t.Fatal("expected local Lima VM storage to allow hostname management on all host platforms")
 	}
@@ -97,7 +98,7 @@ func TestCanManageGuestHostnameCrossPlatform(t *testing.T) {
 	}
 
 	remoteReq := httptest.NewRequest(http.MethodPost, "/api/environment/device-reset/hostname", nil)
-	remoteReq.Header.Set(connectionHeader, "remote-1")
+	remoteReq.Header.Set(desktopclient.ConnectionHeader, "remote-1")
 	if s.canManageGuestHostname(remoteReq) {
 		t.Fatal("expected remote connection to be rejected")
 	}
@@ -121,9 +122,9 @@ func TestGuestHostnameHandlerValidation(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, s.origin+"/api/environment/device-reset/hostname", strings.NewReader(body))
 		req.Header.Set("Origin", s.origin)
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(connectionHeader, "local")
+		req.Header.Set(desktopclient.ConnectionHeader, "local")
 		req.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
-		req.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: trustedViewProof(s.token)})
+		req.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: desktopclient.TrustedViewProof(s.token)})
 		rec := httptest.NewRecorder()
 		s.handler().ServeHTTP(rec, req)
 		return rec

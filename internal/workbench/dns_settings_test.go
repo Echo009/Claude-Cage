@@ -147,17 +147,6 @@ func TestSettingsDNSCheckRouteAndAgentCapabilityAreReadOnly(t *testing.T) {
 		t.Fatalf("invalid DoH URL not rejected: %d %s", w.Code, w.Body.String())
 	}
 
-	// Verify settings.dns_check is registered in agent operations.
-	var found bool
-	for _, op := range AgentOperations() {
-		if op.Name == "settings.dns_check" && op.path == "/api/settings/dns-check" && op.method == "POST" {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatal("settings.dns_check missing from AgentOperations")
-	}
 }
 
 func TestBootstrapDNSReplacementPreflightsCandidateCoreAndPreservesIsolation(t *testing.T) {
@@ -213,7 +202,7 @@ func TestBootstrapDNSReplacementPreflightsCandidateCoreAndPreservesIsolation(t *
 		var preflightStarts, preflightCloses, coreRestarts atomic.Int32
 		var preflightBootstrap []string
 		var reloadedBootstrap []string
-		startPreflightProxy = func(_ context.Context, _ string, candidate managedproxy.Store) (*managedproxy.PreflightProxy, error) {
+		startPreflightProxy = func(_ context.Context, _ string, candidate managedproxy.Store, _ string) (*managedproxy.PreflightProxy, error) {
 			preflightStarts.Add(1)
 			preflightBootstrap = append([]string(nil), candidate.BootstrapDNS...)
 			// Simulate PreflightProxy via exported type cannot set unexported cleanup directly;
@@ -302,7 +291,7 @@ func TestBootstrapDNSReplacementPreflightsCandidateCoreAndPreservesIsolation(t *
 
 				oldPreflight, oldProbe := startPreflightProxy, probeEnvironmentLocation
 				t.Cleanup(func() { startPreflightProxy, probeEnvironmentLocation = oldPreflight, oldProbe })
-				startPreflightProxy = func(_ context.Context, _ string, _ managedproxy.Store) (*managedproxy.PreflightProxy, error) {
+				startPreflightProxy = func(_ context.Context, _ string, _ managedproxy.Store, _ string) (*managedproxy.PreflightProxy, error) {
 					return &managedproxy.PreflightProxy{Endpoint: candidateEndpoint}, nil
 				}
 				probeEnvironmentLocation = func(_ context.Context, c cage.Config, _ Preferences) (Location, error) {
@@ -339,7 +328,7 @@ func TestBootstrapDNSReplacementPreflightsCandidateCoreAndPreservesIsolation(t *
 		t.Cleanup(func() { startPreflightProxy, probeEnvironmentLocation = oldPreflight, oldProbe })
 
 		var preflightCalls atomic.Int32
-		startPreflightProxy = func(_ context.Context, _ string, _ managedproxy.Store) (*managedproxy.PreflightProxy, error) {
+		startPreflightProxy = func(_ context.Context, _ string, _ managedproxy.Store, _ string) (*managedproxy.PreflightProxy, error) {
 			preflightCalls.Add(1)
 			return &managedproxy.PreflightProxy{Endpoint: candidateEndpoint}, nil
 		}

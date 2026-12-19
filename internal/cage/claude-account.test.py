@@ -25,6 +25,38 @@ FIRST = "1" * 24
 SECOND = "2" * 24
 
 
+class AccountPreferences(unittest.TestCase):
+    def test_browser_upgrade_removes_only_previous_preferences(self):
+        opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
+        with tempfile.TemporaryDirectory() as tmp:
+            profile = Path(tmp)
+            startup = profile / "user.js"
+            saved = profile / "prefs.js"
+            personal = '// keep\nuser_pref("browser.zoom.siteSpecific", false);\n'
+            old = ('user_pref("intl.accept_languages", "ja-JP,ja");\n'
+                   'user_pref("intl.locale.requested", "ja-JP");\n'
+                   'user_pref("browser.startup.page", 0);\n'
+                   'user_pref("network.trr.mode", 5);\n'
+                   'user_pref("network.http.http3.enable", false);\n'
+                   'user_pref("media.peerconnection.enabled", false);\n'
+                   'user_pref("extensions.startupScanScopes", 8);\n'
+                   'user_pref("extensions.enabledScopes", 13);\n')
+            startup.write_text(personal + old)
+            saved.write_text(personal + old + 'user_pref("remote.prefs.recommended.applied", true);\n'
+                             'user_pref("extensions.autoDisableScopes", 0);\n'
+                             'user_pref("browser.safebrowsing.phishing.enabled", false);\n'
+                             'user_pref("dom.max_script_run_time", 20);\n')
+            opener["prepare_profile"](profile, tabs=True)
+            expected = personal + 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);\n'
+            self.assertEqual(startup.read_text(), expected)
+            self.assertEqual(saved.read_text(), personal + 'user_pref("dom.max_script_run_time", 20);\n')
+            custom = 'user_pref("network.trr.mode", 5);\nuser_pref("signon.rememberSignons", false);\n'
+            saved.write_text(custom)
+            opener["prepare_profile"](profile, tabs=True)
+            self.assertEqual(startup.read_text(), expected)
+            self.assertEqual(saved.read_text(), custom)
+
+
 class ClaudeAccountTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -96,6 +128,26 @@ printf '%s\\n' "$@"
         self.assertEqual(json.loads(self.run_helper("quotas", FIRST).stdout)[FIRST]["five_hour"], window)
         self.assertNotEqual(self.run_helper("run", FIRST, env=other_env, check=False).returncode, 0)
         self.assertNotEqual(self.run_helper("quotas", "../outside", check=False).returncode, 0)
+
+    def test_rebind_keeps_history_and_separates_private_grants(self):
+        _, base, credential, _ = self.recovery_profiles()
+        original = {"claudeAiOauth": {"accessToken": "new-login"}, "mcpOAuth": {"service": "private-grant"}}
+        credential.write_text(json.dumps(original))
+        history = credential.parent / "history.jsonl"
+        history.write_text("old session")
+        wrong = self.run_helper("rebind-login", SECOND, "0" * 64, check=False)
+        self.assertEqual(json.loads(credential.read_text()), original)
+        self.assertFalse(json.loads(wrong.stdout)["logged_in"])
+        for _ in range(2):
+            result = self.run_helper("rebind-login", SECOND, self.subject)
+            self.assertEqual(json.loads(result.stdout)["email"], self.email)
+            self.assertNotIn("private-grant", result.stdout + result.stderr)
+            self.assertNotIn("new-login", result.stdout + result.stderr)
+        self.assertEqual(json.loads(credential.read_text()), {"claudeAiOauth": original["claudeAiOauth"]})
+        self.assertEqual(history.read_text(), "old session")
+        backups = list(base.glob("private-grants-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(json.loads(backups[0].read_text()), {"mcpOAuth": original["mcpOAuth"]})
 
     def recovery_profiles(self):
         with patch.dict(os.environ, self.env):
@@ -552,6 +604,15 @@ printf '%s\\n' "$@"
         self.assertEqual(denied.stdout, "")
         self.assertEqual(self.run_helper("native", FIRST, "auth", "logout", env=changed).stdout, "auth\0logout\0")
 
+    def test_missing_cli_notice_names_the_recovery_and_keeps_history(self):
+        output = io.StringIO()
+        with patch.object(helper, "main", side_effect=helper.ClaudeCLINotInstalled("x")), contextlib.redirect_stderr(output):
+            self.assertEqual(helper.entrypoint(["run", FIRST]), 1)
+        # The workbench classifies the leading clause; the rest is the recovery.
+        self.assertTrue(output.getvalue().startswith("未找到官方 Claude Code CLI"))
+        self.assertIn("更新环境工具", output.getvalue())
+        self.assertIn("会话历史已保留", output.getvalue())
+
     def test_official_process_receives_no_controller_flags_and_callbacks_still_work(self):
         capture = self.home / "child-environment"
         env = {**self.env, "BROWSER_LANG": "en-US", "WORKBENCH_TERMINAL": "1", "TEST_CAPTURE_ENV": str(capture)}
@@ -579,6 +640,39 @@ printf '%s\\n' "$@"
         result = subprocess.run(runtime["command"](probe), env=runtime["environment"](self.env),
                                 text=True, capture_output=True, check=True)
         self.assertEqual(json.loads(result.stdout), {"flags": [], "subject": self.subject})
+
+    @unittest.skipUnless(sys.platform == "linux" and shutil.which("unshare"), "noexec mounts need a Linux mount namespace")
+    def test_browser_launcher_runs_when_tmp_is_mounted_noexec(self):
+        # Container engines mount /tmp noexec; the login BROWSER launcher must
+        # still run there or the authorization page never opens (#1652).
+        tmp = self.scratch / "tmp"
+        tmp.mkdir()
+        probe = self.scratch / "probe.py"
+        probe.write_text(
+            "import os, runpy, subprocess, sys\n"
+            "runtime = runpy.run_path(sys.argv[1], init_globals={'_controller_context': {}})\n"
+            "launcher = runtime['launcher']('/bin/true', executable=True)\n"
+            "print(subprocess.run([launcher]).returncode, launcher.startswith(sys.argv[2]))\n")
+        script = 'mount -t tmpfs -o noexec tmpfs "$1" && exec "$2" -I "$3" "$4" "$1"'
+        env = {**self.env, "HOME": str(self.home), "TMPDIR": str(tmp)}
+        if subprocess.run(["unshare", "-rm", "sh", "-c", 'mount -t tmpfs -o noexec tmpfs "$1"', "sh", str(tmp)],
+                          capture_output=True).returncode != 0:
+            self.skipTest("unprivileged mount namespaces are unavailable")
+        result = subprocess.run(["unshare", "-rm", "sh", "-c", script, "sh", str(tmp), sys.executable, str(probe),
+                                 str(source.with_name("client_runtime.py"))], env=env, text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.split(), ["0", "False"])
+
+    def test_unrunnable_browser_launcher_reports_the_cause(self):
+        runtime = runpy.run_path(source.with_name("client_runtime.py"), init_globals={"_controller_context": self.env})
+        with patch.object(os, "access", return_value=False):
+            with self.assertRaises(runtime["LauncherNotExecutable"]):
+                runtime["launcher"]("/bin/true", executable=True)
+        with patch.object(helper, "main", side_effect=helper._runtime["LauncherNotExecutable"]()):
+            output = io.StringIO()
+            with contextlib.redirect_stderr(output):
+                self.assertEqual(helper.entrypoint(["login", FIRST]), 1)
+        self.assertIn("noexec", output.getvalue())
 
     def test_installed_account_symlink_finds_its_versioned_runtime(self):
         installed = self.home / "version"
@@ -854,6 +948,122 @@ printf '%s\\n' "$@"
         self.assertFalse(any(key.upper().startswith("CAGE_") for key in child_env))
         self.assertNotIn("cage", child_env["BROWSER"].lower())
         self.assertNotIn("cage", child_env["CLAUDE_CONFIG_DIR"].lower())
+
+    @unittest.skipIf(os.name == "nt", "The Debian opener uses Unix sockets")
+    def test_browser_dispatch_resume_and_completion_are_account_scoped(self):
+        # Use a short path for AF_UNIX on macOS. The real opener and service
+        # exchange messages, only the final browser executable is a fixture.
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            path = Path(tmp)
+            opener = path / "open.py"
+            code = source.with_name("desktop-auth-browser.py").read_text()
+            opener.write_text(code.replace('Path("/run", "desktop-"', 'Path(' + repr(tmp) + ', "desktop-"'))
+            fake = path / "firefox-esr"
+            fake.write_text('#!/bin/sh\nfor arg; do last=$arg; done\necho "$last" >> "$HOME/visited"\n')
+            fake.chmod(0o700)
+            runtime = path / ("desktop-" + FIRST)
+            runtime.mkdir()
+            env = dict(self.env, XDG_RUNTIME_DIR=str(runtime), PATH=tmp + ":" + os.defpath)
+            command = [sys.executable, "-I", str(opener)]
+            service = subprocess.Popen([*command, "--serve", "start"], env=env)
+            def send(action, key=SECOND):
+                return subprocess.run([*command, "--account-id", FIRST, "--login-id", key, action],
+                                      env=env, capture_output=True, timeout=7).returncode
+
+            def expect_visits(*expected):
+                # The opener can acknowledge a running browser before the
+                # fixture process has recorded the navigation.
+                visited = self.home / "visited"
+                deadline = time.monotonic() + 5
+                while True:
+                    data = visited.read_text() if visited.exists() else ""
+                    if data.count("\n") >= len(expected) or time.monotonic() >= deadline:
+                        self.assertEqual(data.splitlines(), list(expected))
+                        return
+                    self.assertIsNone(service.poll())
+                    time.sleep(.02)
+
+            try:
+                deadline = time.monotonic() + 5
+                while not (runtime / "account-browser.sock").exists():
+                    self.assertIsNone(service.poll())
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(.02)
+                url = "https://claude.com/cai/oauth/authorize?state=one&redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fcallback"
+                self.assertEqual(send(url), 0)
+                expect_visits(url)
+                self.assertEqual(send(url), 0)
+                manual = "https://claude.com/cai/oauth/authorize?state=one&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback"
+                self.assertEqual(subprocess.run([*command, "--account-id", FIRST, "--stdin"], input=manual.encode(),
+                                                env=env, capture_output=True, timeout=7).returncode, 0)
+                expect_visits(url, manual)
+                self.assertEqual(send("--resume-login", FIRST), 1)
+                self.assertEqual(send("--resume-login"), 0)
+                self.assertEqual(send("--finish-login"), 0)
+                self.assertEqual(send("--resume-login"), 1)
+                expect_visits(url, manual, url)
+                # Opening the browser from the sidebar should look like Firefox's
+                # "+" button. A caller explicitly requesting a blank page still gets one.
+                for address in (b"", b"about:blank"):
+                    subprocess.run([*command, "--account-id", FIRST, "--stdin"], input=address,
+                                   env=env, capture_output=True, timeout=7, check=True)
+                expect_visits(url, manual, url, "about:newtab", "about:blank")
+            finally:
+                service.terminate()
+                service.wait(8)
+            self.assertFalse((runtime / "account-browser.sock").exists())
+
+    def test_interactive_opener_preserves_project_file_handling(self):
+        opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
+        with patch.object(os, "execv", side_effect=SystemExit) as execute:
+            with self.assertRaises(SystemExit):
+                opener["account_opener"]([FIRST, "/project/example.txt"])
+            execute.assert_called_once_with("/usr/local/bin/xdg-open", ["/usr/local/bin/xdg-open", "/project/example.txt"])
+
+    @unittest.skipIf(os.name == "nt", "The Debian launcher uses bash and POSIX paths")
+    def test_interactive_login_stops_waiting_on_this_browser_start_failure(self):
+        opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
+        fn = opener["account_opener"]
+        launcher = (source.parent.parent / "workbench/linux-account-desktop.sh").read_text()
+        # Run the actual launcher and failure cleanup, substituting only system services.
+        launcher = launcher.replace(". /usr/local/lib/desktop-start.sh", "desktop_start() { return 1; }")
+        launcher = "systemctl() { return 1; }; sudo() { :; }; flock() { :; }\n" + launcher
+
+        def fail_start(account):
+            result = subprocess.run(["bash", "-c", launcher, "--", account, "default", "shared", "persistent", "browser"],
+                                    env=self.env, capture_output=True, text=True, timeout=3)
+            self.assertEqual(result.returncode, 1, result.stderr)
+
+        with patch.dict(os.environ, self.env):
+            fail_start(FIRST)  # A previous failure must not reject a retry.
+            waits = []
+
+            def wait(_):
+                waits.append(True)
+                if len(waits) == 1:
+                    fail_start(SECOND)
+                elif len(waits) == 2:
+                    fail_start(FIRST)
+                else:
+                    self.fail("login still waiting after Firefox failed to start")
+
+            with patch.dict(fn.__globals__, {"request_workbench": lambda *args: True}), \
+                    patch.object(time, "sleep", wait):
+                self.assertEqual(fn([FIRST, "https://claude.ai/login?state=private"]), 1)
+            self.assertEqual(len(waits), 2)
+
+    def test_interactive_login_requests_only_the_matching_display_when_closed(self):
+        opener = runpy.run_path(str(source.with_name("desktop-auth-browser.py")))
+        fn = opener["account_opener"]
+        url = "https://claude.ai/oauth/authorize?state=private"
+        from unittest.mock import Mock
+        wake = Mock(return_value=True)
+        send = Mock(return_value=0)
+        with patch.dict(fn.__globals__, {"request_workbench": wake, "send_account_address": send}), \
+                patch.object(Path, "exists", side_effect=[False, False, True]):
+            self.assertEqual(fn([FIRST, url]), 0)
+        wake.assert_called_once_with("--account-id", FIRST, "--account-browser")
+        send.assert_called_once_with(Path("/run/desktop-" + FIRST + "/account-browser.sock"), url, "")
 
     def install_usage_fixture(self):
         cli = self.home / ".local/bin/claude"

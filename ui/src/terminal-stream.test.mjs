@@ -70,6 +70,46 @@ function fixture(t, pendingControl = () => false) {
   };
 }
 
+test("an unexpected close reconnects automatically with backoff, a completed session does not", async (t) => {
+  const f = fixture(t);
+  f.view.setVisible(true);
+  f.sockets[0].open();
+  f.sockets[0].close();
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  assert.ok(f.sockets.length >= 2, "unexpected close must schedule a reconnect");
+  f.view.close();
+  const afterClose = f.sockets.length;
+  f.sockets[afterClose - 1].close();
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  assert.equal(f.sockets.length, afterClose, "an explicit close must not reconnect");
+});
+
+test("a visible terminal recovers from a stalled renderer without a tab switch", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  f.view.setVisible(true);
+  const first = f.sockets[0];
+  first.open();
+  first.message({ type: "replay", start: 0, end: 0, generation: "g", lease: "one" });
+  first.message(Buffer.from("ok"));
+  const burst = Buffer.alloc(1 << 20, 65);
+  for (let i = 0; i < 11; i++) first.message(burst);
+  assert.deepEqual(first.sent.at(-1), { type: "pause", position: 2 });
+  f.flush();
+  t.mock.timers.tick(1100);
+  assert.equal(f.sockets.length, 2);
+  const next = f.sockets[1];
+  assert.equal(next.url.searchParams.get("after"), "2");
+  assert.equal(next.url.searchParams.get("lease"), "one");
+  next.open();
+  next.message({ type: "replay", start: 2, end: 6, generation: "g", lease: "two" });
+  next.message(Buffer.from("more"));
+  f.flush();
+  assert.equal(Buffer.concat(f.written.map(x => x.bytes)).toString(), "okmore");
+  assert.equal(f.view.readyState, WebSocket.OPEN);
+  f.view.close();
+});
+
 test("a hidden pane opens no socket and resumes only bytes its xterm hasn't consumed", (t) => {
   const f = fixture(t);
   f.view.setVisible(false);

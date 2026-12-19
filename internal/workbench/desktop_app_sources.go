@@ -19,6 +19,13 @@ type desktopAppReview struct {
 }
 
 var reviewedDesktopApps = map[string]desktopAppReview{
+	"adspower-app": {
+		appID: "adspower",
+		digests: []string{
+			"6ce44e87fbb3741a53af6d4b2b8a6844ea2f293bd694fd0a5eac7771a684864b", // 0.1.0 linux-x64
+		},
+		httpsHosts: []string{"api.adspower.com", "version-v2.adspower.net"},
+	},
 	"codex-app": {
 		appID: "codex",
 		digests: []string{

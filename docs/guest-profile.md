@@ -15,10 +15,10 @@
 | Linux 音频设备 | 从 12 个真实 USB 音频产品型号中自动选择 | 型号描述与设备名保持对应，设备名加独立随机后缀；首次设置不需要手填。已有自定义音频配置继续保留 |
 | Linux 虚拟显示 | 从 1920×1080、1920×1200、2560×1440、2560×1600、2880×1800、3840×2160 中随机选择 | 宽 800–3840、高 600–2160，宽高一起填写 |
 | 浏览器初始窗口 | 从适合显示尺寸的常见窗口大小中随机选择 | 同上；Linux 初始窗口不能大于虚拟显示。实际工作台视窗、全屏、像素密度和用户后续调整仍会影响最终可见尺寸 |
-| Linux 控制扩展名称 | 从普通标签/窗口管理名称中随机选择 | 1–64 位普通 ASCII 文字；扩展安装路径与由路径派生的扩展 ID 同时按环境随机化 |
-| WebGL | 保持原生行为 | 可选择关闭网页 3D 图形能力，在浏览器进程启动时应用 |
-| Canvas 图像读取 | 保持原生行为 | 可选择阻止网页读取 Canvas 图像，覆盖同一浏览器进程的普通窗口和授权窗口 |
-| 浏览器图形后端 | 自动使用环境可用设备 | 可选 ANGLE 的 Vulkan、OpenGL，或 SwiftShader 软件兼容模式 |
+| Linux 控制扩展名称 | 沿用保存的配置 | Firefox 使用内置控制接口，无需加载控制扩展 |
+| WebGL | 保持原生行为 | 可在工作台和手机接续的 Firefox 中关闭 |
+| Canvas 图像读取 | 保持原生行为 | Firefox 不使用旧版的 Canvas 读取开关 |
+| 浏览器图形后端 | 自动使用环境可用设备 | Firefox 自行选择渲染后端 |
 | Linux QEMU 虚拟 GPU | 保持现有设备 | Linux 主机可选择实验性的 VirGL + DRI3，需宿主 GPU、支持 OpenGL 的 QEMU 及支持 `-rendernode` 的 TigerVNC；容器不提供此选项 |
 
 名称、设备描述和扩展名称不接受控制字符、引号或脚本片段。尺寸有明确上限。不能通过这些设置注入任意浏览器参数、修改代理、关闭沙箱或开放调试端口。
@@ -37,19 +37,17 @@ Lima 从基础模板派生工作实例时使用本环境已经选定的主机名
 
 ## 图形选项的含义
 
-Vulkan 和 OpenGL 后端依赖环境中实际可用的驱动，不代表物理 GPU 直通。SwiftShader 明确作为软件模式提供，检测会区分软件回退和虚拟 GPU。
-
-选择 Vulkan 或 OpenGL 时，浏览器请求使用所选后端，并通过 `--enable-zero-copy` 请求零拷贝上传。Chromium 根据驱动能力和兼容性屏蔽列表决定是否使用 GPU 栅格化，Canvas 2D 加速还取决于页面的绘制方式。自动模式和 SwiftShader 沿用各自的默认上传方式。
+Firefox 根据环境中的设备和驱动选择渲染后端。旧配置中的 ANGLE 和 SwiftShader 参数不会传给 Firefox。
 
 Linux 主机的新建虚拟机可额外选择 VirGL：使用 QEMU `egl-headless` 和加速版 virtio GPU，客机通过 Mesa、TigerVNC 的 DRI3 render node 提供 OpenGL 渲染。创建前检查当前用户是否可打开宿主 DRM render 节点；置备时检查客机 `/dev/dri/renderD128`、VNC 参数支持和浏览器账户访问权限，缺少条件会明确失败。不会修改宿主驱动、设备权限或防火墙。该路径未接入 Venus/Gfxstream，不能与 Vulkan 选项组合。驱动仍会报告 VirGL；这不是从显卡型号库中任选一款物理 GPU 的实现。
 
 浏览器保持实际安装版本的原生 UA 与 Client Hints，不拼接随机浏览器版本、操作系统或显卡型号。桌面浏览器的 UA 通常不包含实体主板型号，修改字符串不能提供与该硬件一致的渲染行为。
 
-关闭 WebGL 使用 Chromium 自身的 `--disable-3d-apis` 和 `--disable-webgl`；阻止 Canvas 读取使用 `--disable-reading-from-canvas`。这些选项控制浏览器能力，不往图像中添加随机噪声。
+工作台与手机接续使用 Firefox 的 `webgl.disabled` 首选项控制 WebGL。账号浏览器使用独立配置。旧版的 Canvas 读取限制在 Firefox 中不生效。
 
-依赖 3D 渲染、图片编辑、Canvas 导出或验证码的网站可能受到影响，因此这两项默认保留原生行为。关闭功能本身也可被网页观察到。其他浏览器、应用、内核、字体、GPU、软件版本和 Cage 内部服务仍可能存在共同特征；这些设置不保证环境无法被识别。
+依赖 3D 渲染、图片编辑、Canvas 导出或验证码的网站可能受到影响，因此默认保留原生行为。关闭功能本身也可被网页观察到。其他浏览器、应用、内核、字体、GPU、软件版本和 Cage 内部服务仍可能存在共同特征；这些设置不保证环境无法被识别。
 
-浏览器运行所必需的受控网络、沙箱和管理参数仍由 Cage 管理。相关参数的差异来自用户选择的图形能力、窗口尺寸和独立扩展，而非无意义地打乱启动参数顺序。
+Cage 管理浏览器运行所需的网络、沙箱与控制连接。
 
 ## 检测实际生效情况
 
@@ -63,4 +61,4 @@ Linux 主机的新建虚拟机可额外选择 VirGL：使用 QEMU `egl-headless`
 
 VirGL 仍需在 Linux 主机上实际启动环境验收。
 
-参考：[QEMU virtio-gpu 后端](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html)、[TigerVNC rendernode](https://github.com/TigerVNC/tigervnc/blob/master/unix/xserver/hw/vnc/Xvnc.man)、[Chromium 官方开关定义](https://chromium.googlesource.com/chromium/src/+/HEAD/content/public/common/content_switches.cc)、[机器身份](guest-identity.md)。
+参考：[QEMU virtio-gpu 后端](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html)、[TigerVNC rendernode](https://github.com/TigerVNC/tigervnc/blob/master/unix/xserver/hw/vnc/Xvnc.man)、[机器身份](guest-identity.md)。

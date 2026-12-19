@@ -8,6 +8,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 )
 
 // InitialStorageDirectory supplies a fresh packaged Windows installation's
@@ -88,7 +89,7 @@ func windowsStoragePathExcluded(candidate string, excluded []string) bool {
 		}
 		roots = append(roots, root)
 		if filepath.IsAbs(root) {
-			if real, err := StoragePhysicalPath(root); err == nil && real != "" {
+			if real, err := storagepath.Physical(root); err == nil && real != "" {
 				roots = append(roots, real)
 			}
 		}
@@ -100,12 +101,12 @@ func windowsStoragePathExcluded(candidate string, excluded []string) bool {
 		return true
 	}
 	if filepath.IsAbs(candidate) {
-		if real, err := StoragePhysicalPath(candidate); err == nil && real != "" {
+		if real, err := storagepath.Physical(candidate); err == nil && real != "" {
 			if host.WindowsPathWithin(real, roots) {
 				return true
 			}
 		} else if parent := filepath.Dir(candidate); parent != candidate {
-			if realParent, parentErr := StoragePhysicalPath(parent); parentErr == nil && realParent != "" {
+			if realParent, parentErr := storagepath.Physical(parent); parentErr == nil && realParent != "" {
 				if host.WindowsPathWithin(realParent, roots) {
 					return true
 				}

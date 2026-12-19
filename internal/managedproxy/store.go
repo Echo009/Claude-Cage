@@ -4,6 +4,7 @@ package managedproxy
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,7 +34,32 @@ type Node struct {
 	Name   string         `json:"name"`
 	Type   string         `json:"type"`
 	Config map[string]any `json:"config"`
+	// Nil follows the current source. Never overwrite the imported option.
+	RealityMLKEM *bool `json:"reality_mlkem,omitempty"`
 }
+
+func (n Node) SupportsRealityMLKEM() bool {
+	options, _ := n.Config["reality-opts"].(map[string]any)
+	key, _ := options["public-key"].(string)
+	return n.Type == "vless" && key != ""
+}
+
+// A refresh preserves the choice only while the same source and named
+// REALITY node exist. A removed node must not leave a preference behind.
+func retainRealityOverrides(previous, next []Node) {
+	overrides := make(map[string]*bool)
+	for _, n := range previous {
+		if n.RealityMLKEM != nil && n.SupportsRealityMLKEM() {
+			overrides[n.ID] = n.RealityMLKEM
+		}
+	}
+	for i := range next {
+		if choice := overrides[next[i].ID]; choice != nil && next[i].SupportsRealityMLKEM() {
+			next[i].RealityMLKEM = choice
+		}
+	}
+}
+
 type Source struct {
 	ID        string                 `json:"id"`
 	Name      string                 `json:"name"`
@@ -287,6 +313,7 @@ func (s *Store) importSource(name, rawURL string, data []byte, id string, interv
 	src := Source{ID: id, Name: name, URL: rawURL, Interval: interval, Updated: time.Now(), Attempted: time.Now(), Nodes: nodes, Usage: usage, Skipped: skipped, NodeDNS: nodeDNS, Relays: relays}
 	for i := range s.Sources {
 		if s.Sources[i].ID == id {
+			retainRealityOverrides(s.Sources[i].Nodes, src.Nodes)
 			if len(s.RouteHops) > 0 {
 				nextHops, pruned, err := s.refreshRouteHopsForSource(i, src)
 				var removed *RouteRemovedError
@@ -392,6 +419,25 @@ func unsafeField(key string, value any) bool {
 	return unsafeOption(value)
 }
 
+// inlineWireGuardPrivateKey reports whether value is an inline WireGuard
+// private key: exactly 32 bytes of canonical standard Base64. The bundled
+// core decodes private-key with base64.StdEncoding and does not read a file.
+// A path, a wrong length, or any other encoding fails that check. The shared
+// unsafeField still treats every private-key as a file reference; import
+// removes a validated top-level WireGuard key before that walk.
+func inlineWireGuardPrivateKey(value any) bool {
+	key, ok := value.(string)
+	return ok && canonicalWireGuardPrivateKey(key)
+}
+
+func canonicalWireGuardPrivateKey(key string) bool {
+	raw, err := base64.StdEncoding.DecodeString(key)
+	if err != nil || len(raw) != 32 {
+		return false
+	}
+	return base64.StdEncoding.EncodeToString(raw) == key
+}
+
 // Route returns the actual hops from entry to exit. Explicit UI chains override
 // dialers at runtime without modifying subscription nodes or their credentials.
 func (s Store) Route() ([]string, error) {
@@ -491,8 +537,11 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 				continue
 			}
 			config := make(map[string]any, len(n.Config))
-			for key, value := range n.Config {
-				config[key] = value
+			maps.Copy(config, n.Config)
+			if n.RealityMLKEM != nil && n.SupportsRealityMLKEM() {
+				options := maps.Clone(config["reality-opts"].(map[string]any))
+				options[RealityMLKEMOption] = *n.RealityMLKEM
+				config["reality-opts"] = options
 			}
 			// Older stores may contain legacy headers accepted before normalization.
 			if err := normalizeWebSocket(config); err != nil {
@@ -579,13 +628,14 @@ func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
 
 func routeHasIPv6Server(route []string, nodes map[string]map[string]any) bool {
 	for _, id := range route {
-		server, _ := nodes[id]["server"].(string)
-		server = strings.TrimSpace(server)
-		if strings.HasPrefix(server, "[") && strings.HasSuffix(server, "]") {
-			server = server[1 : len(server)-1]
-		}
-		if addr, err := netip.ParseAddr(server); err == nil && addr.Is6() && !addr.Is4In6() {
-			return true
+		for _, server := range nodeServers(nodes[id]) {
+			server = strings.TrimSpace(server)
+			if strings.HasPrefix(server, "[") && strings.HasSuffix(server, "]") {
+				server = server[1 : len(server)-1]
+			}
+			if addr, err := netip.ParseAddr(server); err == nil && addr.Is6() && !addr.Is4In6() {
+				return true
+			}
 		}
 	}
 	return false

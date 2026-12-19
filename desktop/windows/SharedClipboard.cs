@@ -195,6 +195,22 @@ internal static class SharedClipboard
         return cells ? "" : null;
     }
 
+    // Write-side only: text that a guest echo must not replace. Besides RTF and
+    // cells this covers CF_HTML (e.g. Figma layers, browser selections), which
+    // Read deliberately leaves out of RichText so an image copied with HTML and
+    // a URL keeps its image priority.
+    public static string? PreservedText(IDataObject? data)
+    {
+        if (RichText(data) is { } rich) return rich;
+        if (data == null || !data.GetFormats(autoConvert: false).Contains(DataFormats.Html)) return null;
+        return data.TryGetData<string>(DataFormats.UnicodeText, autoConvert: true, out var text) && text.Length > 0 ? text : null;
+    }
+
+    // A guest may echo the host text with Unix line endings. Keep the original
+    // clipboard owner and its native formats; genuinely new text still writes.
+    public static bool IsHostEcho(IDataObject? data, string incoming) =>
+        PreservedText(data) is { } existing && existing.Replace("\r\n", "\n") == incoming.Replace("\r\n", "\n");
+
     public static async Task<object> Read(JsonElement request, CancellationToken token)
     {
         var revision = Revision;
@@ -317,10 +333,7 @@ internal static class SharedClipboard
                 lastImageDigest = null;
                 var value = text.GetString() ?? "";
                 if (System.Text.Encoding.UTF8.GetByteCount(value) > 2 * 1024 * 1024) throw new InvalidDataException("文本不能超过 2 MB");
-                // A guest may echo the cell text with Unix line endings. Keep
-                // the original clipboard owner, formulas and formatting.
-                var existing = RichText(WithRetry(Clipboard.GetDataObject));
-                if (existing == null || existing.Replace("\r\n", "\n") != value.Replace("\r\n", "\n"))
+                if (!IsHostEcho(WithRetry(Clipboard.GetDataObject), value))
                 {
                     WithRetry(() => { if (value.Length == 0) Clipboard.Clear(); else Clipboard.SetText(value); });
                 }

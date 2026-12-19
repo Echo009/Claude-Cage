@@ -398,6 +398,201 @@ test(
   },
 );
 
+// Issue #1673: PCRE2 is static inside the private GLib; no shared libpcre2
+// from an older cache may survive into GLib's or QEMU's link.
+test(
+  "reset_stale_pcre2 keeps a current static PCRE2 and discards shared or unstamped installs with everything linked to them",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "cage-pcre2 cache-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const cache = path.join(root, "intel-runtime");
+    const lib = path.join(cache, "dependencies", "lib");
+    const dependants = ["pcre-build", "glib-build", "build", "prefix"];
+    const identity = runBash(`set -euo pipefail\nsource ${JSON.stringify(runtimeScript)}\npcre2_build_identity`);
+    assert.equal(identity.status, 0, identity.stderr);
+    assert.match(identity.stdout, /^pcre2-10\.47 .*--disable-shared --enable-static/);
+    assert.doesNotMatch(identity.stdout, /--enable-shared/);
+    const populate = async ({ stamp = identity.stdout, archive = true, dylib = false } = {}) => {
+      await rm(cache, { recursive: true, force: true });
+      await mkdir(lib, { recursive: true });
+      for (const dir of dependants) {
+        await mkdir(path.join(cache, dir), { recursive: true });
+        await writeFile(path.join(cache, dir, "marker"), "");
+      }
+      await mkdir(path.join(cache, "downloads"), { recursive: true });
+      await mkdir(path.join(cache, "source"), { recursive: true });
+      await writeFile(path.join(lib, "libglib-2.0.0.dylib"), "");
+      if (stamp !== null) await writeFile(path.join(cache, "dependencies", ".cage-pcre2"), stamp);
+      if (archive) await writeFile(path.join(lib, "libpcre2-8.a"), "");
+      if (dylib) await writeFile(path.join(lib, "libpcre2-8.0.dylib"), "");
+    };
+    const reset = () => runBash([
+      "set -euo pipefail",
+      `source ${JSON.stringify(runtimeScript)}`,
+      `reset_stale_pcre2 ${JSON.stringify(cache)} "$(pcre2_build_identity)"`,
+    ].join("\n"));
+    const kept = () => existsSync(path.join(lib, "libglib-2.0.0.dylib")) &&
+      dependants.every((dir) => existsSync(path.join(cache, dir, "marker")));
+    const discarded = () => !existsSync(path.join(cache, "dependencies")) &&
+      dependants.every((dir) => !existsSync(path.join(cache, dir)));
+
+    await populate();
+    let res = reset();
+    assert.equal(res.status, 0, res.stderr);
+    assert.ok(kept(), "a current static PCRE2 keeps the incremental build");
+
+    for (const [label, state] of [
+      ["an older shared+static cache without a stamp", { stamp: null, dylib: true }],
+      ["a stamped prefix that still holds a shared libpcre2", { dylib: true }],
+      ["another PCRE2 configuration", { stamp: "pcre2-10.47 --enable-shared --enable-static\n" }],
+      ["an interrupted build without the archive", { archive: false }],
+    ]) {
+      await populate(state);
+      res = reset();
+      assert.equal(res.status, 0, res.stderr);
+      assert.ok(discarded(), `${label} must be rebuilt with GLib and QEMU`);
+      assert.ok(existsSync(path.join(cache, "downloads")) && existsSync(path.join(cache, "source")),
+        "verified downloads and prepared sources are reused");
+    }
+  },
+);
+
+test(
+  "pin_static_pcre2_pkgconfig makes GLib link the PCRE2 archive itself",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "cage-pcre2-pc-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const pc = path.join(root, "libpcre2-8.pc");
+    const pin = () => runBash(`set -euo pipefail\nsource ${JSON.stringify(runtimeScript)}\npin_static_pcre2_pkgconfig ${JSON.stringify(pc)}`);
+    await writeFile(pc, "prefix=/x\nlibdir=${prefix}/lib\nName: libpcre2-8\nVersion: 10.47\nLibs: -L${libdir} -lpcre2-8\nLibs.private: \nCflags: -I${includedir} -DPCRE2_STATIC\n");
+    let res = pin();
+    assert.equal(res.status, 0, res.stderr);
+    const text = await readFile(pc, "utf8");
+    assert.match(text, /^Libs: \$\{libdir\}\/libpcre2-8\.a$/m);
+    assert.doesNotMatch(text, /-lpcre2-8/);
+    assert.match(text, /^Cflags: -I\$\{includedir\} -DPCRE2_STATIC$/m);
+    assert.deepEqual(await readdir(root), ["libpcre2-8.pc"]);
+
+    await writeFile(pc, "Name: libpcre2-8\n");
+    res = pin();
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /No Libs line to pin/);
+    assert.equal(await readFile(pc, "utf8"), "Name: libpcre2-8\n");
+    assert.deepEqual(await readdir(root), ["libpcre2-8.pc"]);
+  },
+);
+
+const hasPython311 = process.platform !== "win32" &&
+  spawnSync("python3", ["-c", "import sys; sys.exit(sys.version_info < (3, 11))"]).status === 0;
+
+function runtimeChecks(code, args, options = {}) {
+  return spawnSync("python3", ["-I", "-c",
+    `import sys; sys.path.insert(0, sys.argv[1]); import intel_runtime_checks as c\n${code}`,
+    path.join(repoRoot, "scripts"), ...args], { encoding: "utf8", ...options });
+}
+
+test(
+  "packaging refuses a bundled libpcre2, a host GLib and install names outside the runtime",
+  { skip: !hasPython311 && "needs Python 3.11 or newer" },
+  async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "cage-runtime-closure-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const cache = path.join(root, "cache");
+    const runtime = path.join(root, "intel-macos", "runtime");
+    await mkdir(path.join(runtime, "bin"), { recursive: true });
+    await mkdir(path.join(runtime, "lib"), { recursive: true });
+    await writeFile(path.join(runtime, "lib", "libglib-2.0.0.dylib"), "");
+    const closure = (...sources) => runtimeChecks("c.check_closure(sys.argv[3:], sys.argv[2])", [cache, ...sources]);
+    const privateGlib = path.join(cache, "dependencies", "lib", "libglib-2.0.0.dylib");
+
+    let res = closure(path.join(cache, "prefix", "bin", "qemu-img"), privateGlib,
+      "/usr/local/Cellar/pixman/0.46.4/lib/libpixman-1.0.dylib");
+    assert.equal(res.status, 0, res.stderr);
+    res = closure(privateGlib, path.join(cache, "dependencies", "lib", "libpcre2-8.0.dylib"));
+    assert.match(res.stderr, /PCRE2 must be linked statically into GLib/);
+    res = closure("/usr/local/Cellar/glib/2.88.3/lib/libglib-2.0.0.dylib");
+    assert.match(res.stderr, /must come from the private GLib build/);
+    res = closure("/usr/local/opt/pcre2/lib/libpcre2-8.0.dylib");
+    assert.match(res.stderr, /PCRE2 must be linked statically/);
+
+    const relocated = (target, ...names) => runtimeChecks(
+      "c.check_relocated(sys.argv[2], {sys.argv[3]: sys.argv[4:]})", [runtime, target, ...names]);
+    const img = path.join(runtime, "bin", "qemu-img");
+    const glib = path.join(runtime, "lib", "libglib-2.0.0.dylib");
+    res = relocated(img, "@executable_path/../lib/libglib-2.0.0.dylib", "/usr/lib/libSystem.B.dylib",
+      "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation");
+    assert.equal(res.status, 0, res.stderr);
+    res = relocated(glib, "@loader_path/libglib-2.0.0.dylib", "/usr/lib/libiconv.2.dylib");
+    assert.equal(res.status, 0, res.stderr);
+    for (const [target, name] of [
+      [img, "/usr/local/opt/pcre2/lib/libpcre2-8.0.dylib"],
+      [img, "@rpath/libglib-2.0.0.dylib"],
+      [img, "@executable_path/../lib/libpcre2-8.0.dylib"],
+      [img, "@loader_path/libglib-2.0.0.dylib"],
+      [glib, `${path.join(cache, "dependencies", "lib")}/libpcre2-8.0.dylib`],
+    ]) {
+      res = relocated(target, name);
+      assert.notEqual(res.status, 0, `${name} must be refused`);
+      assert.match(res.stderr, /which is not a library in the runtime/);
+    }
+  },
+);
+
+test(
+  "package-time smoke runs the bundled qemu-img as the launcher does and reports loader errors",
+  { skip: !hasPython311 && "needs Python 3.11 or newer" },
+  async (t) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "cage-runtime smoke-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const runtime = path.join(root, "intel-macos", "runtime");
+    const bin = path.join(runtime, "bin");
+    const hostBin = path.join(root, "host-bin");
+    await mkdir(bin, { recursive: true });
+    await mkdir(hostBin, { recursive: true });
+    // A DYLD_ variable from the build shell could hide a broken install name.
+    const guard = 'for v in DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH; do eval "[ -z \\"\\${$v+x}\\" ]" || { echo "$v leaked" >&2; exit 3; }; done\n';
+    const tool = async (dir, name, body) => {
+      await writeFile(path.join(dir, name), `#!/bin/sh\n${guard}${body}`);
+      await chmod(path.join(dir, name), 0o755);
+    };
+    await tool(bin, "qemu-system-x86_64", 'echo "QEMU emulator version 11.1.3"\n');
+    // A host qemu-img that works must not stand in for the bundled one.
+    await tool(hostBin, "qemu-img", 'echo "qemu-img version 11.1.3"\n');
+    // Harmless for python3 itself: an empty directory and the default fallback.
+    const emptyLib = path.join(root, "empty-lib");
+    await mkdir(emptyLib);
+    const env = {
+      ...process.env,
+      PATH: `${hostBin}:${process.env.PATH || "/usr/bin:/bin"}`,
+      DYLD_LIBRARY_PATH: emptyLib,
+      DYLD_FALLBACK_LIBRARY_PATH: "/usr/local/lib:/usr/lib",
+    };
+    const smoke = () => runtimeChecks("c.smoke_test(sys.argv[2])", [runtime], { env });
+
+    let res = smoke();
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /qemu-img on the launcher PATH is .*, not the bundled/);
+
+    await tool(bin, "qemu-img", 'echo "qemu-img version 11.1.3 (cage)"\necho "Copyright (c) 2003-2026 Fabrice Bellard and the QEMU Project developers"\n');
+    res = smoke();
+    assert.equal(res.status, 0, res.stderr);
+
+    await tool(bin, "qemu-img",
+      'echo "dyld[4242]: Symbol not found: __pcre2_default_compile_context_8" >&2\n' +
+      'echo "  Referenced from: <UUID> qemu-img" >&2\nexit 134\n');
+    res = smoke();
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /Bundled qemu-img --version failed \(exit 134\)/);
+    assert.match(res.stderr, /Symbol not found: __pcre2_default_compile_context_8/);
+
+    await tool(bin, "qemu-img", 'echo "qemu-img version 10.0.0"\n');
+    res = smoke();
+    assert.match(res.stderr, /Bundled qemu-img --version failed \(exit 0\)/);
+  },
+);
+
 test(
   "packaging refuses a runtime built with other patches than the ones shipped as source",
   {
@@ -448,3 +643,37 @@ test(
     assert.match(check().stderr, /not prepared by build-intel-macos-runtime\.sh/);
   },
 );
+
+test("GNU source mirrors can time out without losing license sources or accepting a bad hash", { skip: process.platform === "win32" }, async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "cage-gnu-source-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const curl = path.join(dir, "curl");
+  await writeFile(curl, `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    https://*) url=$1 ;;
+    -o) shift; dest=$1 ;;
+  esac
+  shift
+done
+echo "$url" >> "$REQUESTS"
+case "$url" in
+  https://ftp.gnu.org/gnu/gettext/gettext-1.0.tar.gz) printf 'source' > "$dest" ;;
+  *) printf 'partial' > "$dest"; exit 28 ;;
+esac
+`, { mode: 0o755 });
+  const url = "https://ftpmirror.gnu.org/gnu/gettext/gettext-1.0.tar.gz";
+  const requests = path.join(dir, "requests");
+  const download = hash => spawnSync(bashPath, ["-c", 'source "$1"; download_to "$2" src.tar.gz "$3" "$4"', "gnu", runtimeScript, dir, url, hash], {
+    encoding: "utf8", env: { ...process.env, PATH: dir + ":" + process.env.PATH, REQUESTS: requests },
+  });
+  const archive = path.join(dir, "src.tar.gz");
+  const corrupt = download("0".repeat(64));
+  assert.notEqual(corrupt.status, 0);
+  assert.match(corrupt.stderr, /SHA-256 mismatch/);
+  assert.equal(existsSync(archive), false);
+  const verified = download(createHash("sha256").update("source").digest("hex"));
+  assert.equal(verified.status, 0, verified.stderr);
+  assert.equal(await readFile(archive, "utf8"), "source");
+  assert.deepEqual((await readFile(requests, "utf8")).trim().split("\n"), [url, url.replace("ftpmirror.", "ftp."), url, url.replace("ftpmirror.", "ftp.")]);
+});

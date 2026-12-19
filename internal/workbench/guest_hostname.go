@@ -14,9 +14,10 @@ import (
 	"time"
 
 	"al.essio.dev/pkg/shellescape"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
-	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 //go:embed guest_hostname.py
@@ -36,7 +37,7 @@ type hostnameChange struct {
 }
 
 func (s *Server) canManageGuestHostname(r *http.Request) bool {
-	return requestConnection(r) == "local" && s.localVMStorage() && !s.storageRecoveryStatus().Required
+	return desktopclient.RequestConnection(r) == "local" && s.localVMStorage() && !s.storageRecoveryStatus().Required
 }
 
 func (s *Server) hostnameChangePath() string {
@@ -133,8 +134,8 @@ func (s *Server) changeGuestHostname(expected, target string) error {
 }
 
 func (s *Server) applyHostnameChange(ctx context.Context, profile *guestprofile.Profile, change *hostnameChange) error {
-	s.setMessage("正在安全关闭 Chromium")
-	if err := s.stopChromiumForHostname(ctx, profile); err != nil {
+	s.setMessage("正在安全关闭 Firefox")
+	if err := s.stopFirefoxForHostname(ctx, profile); err != nil {
 		return err
 	}
 	change.GuestWriteStarted = true
@@ -218,7 +219,7 @@ func (s *Server) rollbackHostnameChange(change hostnameChange) error {
 				return fmt.Errorf("恢复 Cage 环境失败: %w", err)
 			}
 		}
-		if err := s.startChromiumAfterHostname(ctx); err != nil {
+		if err := s.startFirefoxAfterHostname(ctx); err != nil {
 			return err
 		}
 		return os.Remove(s.hostnameChangePath())
@@ -226,7 +227,7 @@ func (s *Server) rollbackHostnameChange(change hostnameChange) error {
 
 	guestRestored := false
 	if s.vmRunning() {
-		if err := s.stopChromiumForHostname(ctx, profile); err != nil {
+		if err := s.stopFirefoxForHostname(ctx, profile); err != nil {
 			return err
 		}
 		if err := s.runGuestHostnameScript(ctx, "restore", change); err != nil {
@@ -249,13 +250,13 @@ func (s *Server) rollbackHostnameChange(change hostnameChange) error {
 	if running && restoredHostname != change.GuestHostname {
 		// A previous startup may have failed with the VM already stopped. Once
 		// it is reachable again, restore the saved guest files before retrying.
-		if err := s.stopChromiumForHostname(ctx, profile); err != nil {
+		if err := s.stopFirefoxForHostname(ctx, profile); err != nil {
 			return errors.Join(err, startErr)
 		}
 		if err := s.runGuestHostnameScript(ctx, "restore", change); err != nil {
 			return fmt.Errorf("恢复来宾主机名失败: %w", errors.Join(err, startErr))
 		}
-		if err := s.startChromiumAfterHostname(ctx); err != nil {
+		if err := s.startFirefoxAfterHostname(ctx); err != nil {
 			return errors.Join(err, startErr)
 		}
 		startErr = s.startHostnameEnvironment()
@@ -278,21 +279,6 @@ func (s *Server) startHostnameEnvironment() error {
 		return nil
 	}
 	return err
-}
-
-func (s *Server) writeHostnameMetadata(ctx context.Context, instance string, profile *guestprofile.Profile, identityHostname, profileHostname string) error {
-	err := s.withEnvironmentLima(func(l *vm.Lima) error {
-		return l.SetGuestHostname(ctx, instance, identityHostname)
-	})
-	if err != nil {
-		return fmt.Errorf("写入 Lima 启动元数据失败: %w", err)
-	}
-	next := *profile
-	next.Hostname = profileHostname
-	if err := guestprofile.Replace(s.profile, &next); err != nil {
-		return fmt.Errorf("写入设备配置失败: %w", err)
-	}
-	return nil
 }
 
 func (s *Server) finishHostnameChange(ctx context.Context, change hostnameChange) error {
@@ -346,33 +332,33 @@ func (s *Server) verifyGuestHostname(ctx context.Context, want string, verifySta
 	return nil
 }
 
-func (s *Server) stopChromiumForHostname(ctx context.Context, profile *guestprofile.Profile) error {
+func (s *Server) stopFirefoxForHostname(ctx context.Context, profile *guestprofile.Profile) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	stop := fmt.Sprintf(`set -eu
 systemctl stop browser-session.service
 test "$(systemctl show --property=Result --value browser-session.service)" = success
 test "$(systemctl show --property=ActiveState --value browser-session.service)" = inactive
-if pgrep -u %s -x 'chromium|chrome|chromium-browse' >/dev/null; then
+if pgrep -u %s -x 'firefox|firefox-esr' >/dev/null; then
 	exit 1
 else
 	test "$?" -eq 1
 fi
 lock=%s
 test ! -e "$lock"
-test ! -L "$lock"`, shellescape.Quote(profile.BrowserUsername), shellescape.Quote(profile.BrowserHomePath()+"/profile/SingletonLock"))
+test ! -L "$lock"`, shellescape.Quote(profile.BrowserUsername), shellescape.Quote(profile.BrowserHomePath()+"/.mozilla/firefox/editor/lock"))
 	command := shellescape.QuoteCommand([]string{"sudo", "-n", "bash", "-c", stop})
 	if _, err := s.guest(ctx, command); err != nil {
-		return errors.New("Chromium 未能正常关闭，主机名未能安全修改")
+		return errors.New("Firefox 未能正常关闭，主机名未能安全修改")
 	}
 	return nil
 }
 
-func (s *Server) startChromiumAfterHostname(ctx context.Context) error {
+func (s *Server) startFirefoxAfterHostname(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if _, err := s.guest(ctx, "sudo -n systemctl start browser-session.service"); err != nil {
-		return fmt.Errorf("重新启动 Chromium 失败: %w", err)
+		return fmt.Errorf("重新启动 Firefox 失败: %w", err)
 	}
 	return nil
 }

@@ -23,12 +23,13 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
-	"github.com/Lee-xeo/Claude-Cage/internal/vm"
+	"github.com/Lee-xeo/Claude-Cage/internal/storagepath"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
-	"github.com/lima-vm/lima/v2/pkg/guestidentity"
+	"github.com/Lee-xeo/Claude-Cage/shared/guestidentity"
 )
 
 //go:embed device_reset.py
@@ -152,7 +153,7 @@ type deviceResetHooks struct {
 	runGuestReset  func(context.Context, map[string]any) ([]byte, error)
 	stopEnv        func() error
 	startEnv       func(bool) error
-	currentLima    func(context.Context, string) (vm.IdentityInfo, error)
+	currentLima    func(context.Context, string) (guestprofile.IdentityInfo, error)
 	rotateLima     func(context.Context, string, *guestidentity.Identity) (*guestidentity.Identity, bool, error)
 	archiveDirSize func(string) int64
 }
@@ -214,7 +215,7 @@ func protectedDeviceResetItems() []string {
 	}
 }
 
-func (s *Server) registerDeviceReset(mux *discoverableMux) {
+func (s *Server) registerDeviceReset(mux *desktopclient.DiscoverableMux) {
 	mux.HandleFunc("POST /api/environment/device-reset/hostname", s.guestHostnameHandler)
 	mux.HandleFunc("GET /api/environment/device-reset", s.deviceResetStatusHandler)
 	mux.HandleFunc("POST /api/environment/device-reset/preview", s.deviceResetPreviewHandler)
@@ -233,53 +234,6 @@ func (s *Server) deviceResetLastResultPath() string {
 
 func (s *Server) deviceResetLimaHome() string {
 	return filepath.Join(s.profile, "state", "lima")
-}
-
-// withEnvironmentLima runs fn with the Lima home and state directory that
-// cmd/cage uses for this profile. With moved storage (the packaged Windows
-// default CageData included) state is a directory junction: a plain
-// profile/state/lima home makes Lima resolve it, and the VM looks missing.
-func (s *Server) withEnvironmentLima(fn func(*vm.Lima) error) error {
-	location, err := cage.GetStorageLocation(s.profile)
-	if err != nil {
-		return err
-	}
-	home, err := cage.ProfileLimaHome(s.profile, location.Custom)
-	if err != nil {
-		return err
-	}
-	state := filepath.Join(s.profile, "state")
-	if location.Custom {
-		state = filepath.Dir(home)
-	}
-	return vm.WithLimaAt(home, state, location.Custom, fn)
-}
-
-func (s *Server) hookCurrentLima(ctx context.Context, name string) (vm.IdentityInfo, error) {
-	if s.deviceReset.currentLima != nil {
-		return s.deviceReset.currentLima(ctx, name)
-	}
-	var info vm.IdentityInfo
-	err := s.withEnvironmentLima(func(l *vm.Lima) error {
-		var readErr error
-		info, readErr = l.CurrentIdentity(ctx, name)
-		return readErr
-	})
-	return info, err
-}
-
-func (s *Server) hookRotateLima(ctx context.Context, name string, next *guestidentity.Identity) (*guestidentity.Identity, bool, error) {
-	if s.deviceReset.rotateLima != nil {
-		return s.deviceReset.rotateLima(ctx, name, next)
-	}
-	var previous *guestidentity.Identity
-	var vzReset bool
-	err := s.withEnvironmentLima(func(l *vm.Lima) error {
-		var rotateErr error
-		previous, vzReset, rotateErr = l.RotateIdentity(ctx, name, next)
-		return rotateErr
-	})
-	return previous, vzReset, err
 }
 
 func (s *Server) hookStopEnv() error {
@@ -418,7 +372,7 @@ func (s *Server) loadLastDeviceResetResult() *deviceResetResult {
 func (s *Server) saveLastDeviceResetResult(result *deviceResetResult) error {
 	// With moved storage profile/state is a directory junction, which the
 	// private writer refuses: write through its real directory.
-	dir, err := cage.StoragePhysicalPath(filepath.Dir(s.deviceResetLastResultPath()))
+	dir, err := storagepath.Physical(filepath.Dir(s.deviceResetLastResultPath()))
 	if err != nil {
 		return err
 	}

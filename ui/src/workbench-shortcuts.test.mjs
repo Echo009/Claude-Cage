@@ -1,9 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveWorkbenchShortcut, terminalZoomAction } from "./workbench-shortcuts.mjs";
+import { macTerminalEditingInput, resolveWorkbenchShortcut, terminalZoomAction } from "./workbench-shortcuts.mjs";
 
 const ctrl = (key, extra = {}) => ({ key, ctrlKey: true, altKey: false, metaKey: false, shiftKey: false, ...extra });
 const cmd = (key, extra = {}) => ({ key, ctrlKey: false, altKey: false, metaKey: true, shiftKey: false, ...extra });
+
+test("only unmodified Mac editing chords in the normal terminal buffer send readline input", () => {
+  for (const [key, command, option] of [
+    ["ArrowLeft", "\x01", "\x1bb"],
+    ["ArrowRight", "\x05", "\x1bf"],
+    ["Backspace", "\x01\x0b", "\x1b\x7f"],
+  ]) {
+    const event = cmd(key, { type: "keydown" });
+    assert.equal(macTerminalEditingInput(event, "normal", true), command);
+    assert.equal(macTerminalEditingInput({ ...event, metaKey: false, altKey: true }, "normal", true), option);
+    assert.equal(macTerminalEditingInput(event, "normal", false), null);
+    assert.equal(macTerminalEditingInput(event, "alternate", true), null);
+    for (const extra of [{ type: "keyup" }, { isComposing: true }, { keyCode: 229 }, { ctrlKey: true },
+      { altKey: true }, { shiftKey: true }, { metaKey: false }])
+      assert.equal(macTerminalEditingInput({ ...event, ...extra }, "normal", true), null);
+  }
+});
 
 test("Windows/Linux terminal preserves Ctrl+W/D/L/O/T/H for shell and CLI apps", () => {
   const ctx = { isMac: false, inTerminal: true, hasCurrentTab: true, switchTabCount: 3 };
@@ -41,7 +58,7 @@ test("macOS keeps Cmd shortcuts in terminal and browser", () => {
   assert.equal(resolveWorkbenchShortcut(ctrl("d"), ctx), null);
 });
 
-test("browser on Windows keeps Ctrl+T/W/L/D/H/Shift+O/Shift+N and rejects Shift variants where unintended", () => {
+test("browser on Windows keeps Ctrl+T/W/L/D/H/Shift+O and rejects Shift variants where unintended", () => {
   const ctx = { isMac: false, hasCurrentTab: true, switchTabCount: 2 };
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("t"), ctx), { type: "new-page" });
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("w"), ctx), { type: "close-tab" });
@@ -49,7 +66,7 @@ test("browser on Windows keeps Ctrl+T/W/L/D/H/Shift+O/Shift+N and rejects Shift 
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("d"), ctx), { type: "add-favorite" });
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("h"), ctx), { type: "show-history" });
   assert.deepEqual(resolveWorkbenchShortcut(ctrl("O", { shiftKey: true }), ctx), { type: "show-favorites" });
-  assert.deepEqual(resolveWorkbenchShortcut(ctrl("N", { shiftKey: true }), ctx), { type: "new-incognito" });
+  assert.deepEqual(resolveWorkbenchShortcut(ctrl("N", { shiftKey: true }), ctx), null);
   assert.equal(resolveWorkbenchShortcut(ctrl("D", { shiftKey: true }), ctx), null);
   assert.equal(resolveWorkbenchShortcut(ctrl("L", { shiftKey: true }), ctx), null);
   assert.equal(resolveWorkbenchShortcut(ctrl("W", { shiftKey: true }), ctx), null);

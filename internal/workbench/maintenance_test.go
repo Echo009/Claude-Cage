@@ -189,6 +189,51 @@ func TestContainerMaintenanceKeepsAPTArchivesOutsideDefaultCleanup(t *testing.T)
 	}
 }
 
+func TestComponentRecoveryIgnoresUnrelatedRepositories(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the maintenance script runs in Debian")
+	}
+	dir := t.TempDir()
+	for name, entry := range map[string]string{
+		"debian.sources":      "Types: deb\nURIs: https://deb.debian.org/debian\nSuites: trixie trixie-updates\nComponents: main\n",
+		"unrelated.sources":   "Types: deb\nURIs: https://blocked.example/repo\nSuites: stable\nComponents: main\n",
+		"nodesource.list":     "deb https://deb.nodesource.com/node_24.x nodistro main\n",
+		"claude-desktop.list": "deb https://downloads.claude.ai/claude-desktop/apt/stable stable main\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(entry), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := fmt.Sprintf(`cage_apt_sources_dir=%q
+cage_refresh_apt_sources
+parts=$(sed -n 's/^Dir::Etc::sourceparts "\(.*\)";$/\1/p' "$CAGE_APT_CONFIG")
+ls -1 "${parts:-$cage_apt_sources_dir}"
+`, dir)
+	cmd := exec.Command("bash", "-se")
+	cmd.Stdin = strings.NewReader(maintenanceScript(script, "fixture", false))
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "debian.sources\n" {
+		t.Fatalf("component refresh would contact unrelated sources: %v\n%s", err, out)
+	}
+	if _, err := exec.LookPath("apt-get"); err == nil {
+		// Exercise APT's own parser without fetching anything or touching
+		// the machine's index cache.
+		cmd = exec.Command("bash", "-se")
+		cmd.Stdin = strings.NewReader(maintenanceScript(script+`
+mkdir -p "$cage_maintenance_dir/lists/partial"
+APT_CONFIG="$CAGE_APT_CONFIG" apt-get --print-uris -o Dir::State::lists="$cage_maintenance_dir/lists" update
+`, "fixture", false))
+		out, err := cmd.CombinedOutput()
+		uris := string(out)
+		if err != nil || !strings.Contains(uris, "deb.debian.org/debian/dists/trixie/InRelease") ||
+			strings.Contains(uris, "blocked.example") || strings.Contains(uris, "deb.nodesource.com") || strings.Contains(uris, "downloads.claude.ai") {
+			t.Fatalf("unexpected APT index targets: %v\n%s", err, uris)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 4 {
+		t.Fatalf("maintenance changed installed repositories: %v %v", entries, err)
+	}
+}
+
 func TestMaintenanceScriptScopesThirdPartyDesktopAppAPTSources(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the installer Bash script runs in the Linux guest, not the Windows host")
@@ -232,7 +277,7 @@ dir=$(sed -n 's/^Dir::Etc::sourceparts "\(.*\)";$/\1/p' "$CAGE_APT_CONFIG")
 ls -1 "$dir" | sort | tr '\n' ','
 printf '\n'
 printf 'deb https://downloads.claude.ai/claude-desktop/apt/stable stable main\n' > "$cage_apt_sources_dir/claude-desktop.list"
-cage_refresh_apt_sources
+cage_refresh_apt_sources claude-desktop.list
 ls -1 "$dir" | sort | tr '\n' ','
 printf '\n'
 `, sourcesDir, appsDir)

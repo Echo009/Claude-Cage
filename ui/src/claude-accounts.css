@@ -165,6 +165,9 @@
   background: var(--chrome);
   animation: popover-in 140ms var(--ease-out);
 }
+.claude-scheduling-card > .check-line {
+  margin: 0;
+}
 .claude-scheduling-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -585,6 +588,7 @@
 .claude-profile-empty p { margin: 6px 0; font-weight: 550; }
 .claude-profile-empty small { color: var(--muted); }
 .claude-tab-profile { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 48%; color: var(--muted); font-size: 0.78rem; }
+.session-worktree-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 36%; color: var(--muted); font-size: 0.78rem; }
 @container (max-width: 460px) {
   .claude-quota-grid,
   .claude-quota-grid:has(.claude-quota-stale) {
@@ -631,8 +635,28 @@
   .claude-quota-reset svg { display: none; }
 }
 
-.claude-add-form {display:grid;gap:12px;margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:6px;}
+.claude-add-form {display:grid;gap:12px;margin-bottom:12px;padding:14px;border:1px solid var(--line);border-radius:12px;}
 .claude-add-form label {display:grid;gap:5px;}
-.claude-add-form > div {display:flex;gap:8px;}
+.claude-add-form > div {display:flex;gap:8px;flex-wrap:wrap;}
 
-.claude-add-form > div {flex-wrap:wrap;}
+.claude-rebind-action {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--muted);
+  font-size: .84rem;
+  margin: 7px 0;
+}
+.claude-rebind { overflow-wrap: anywhere; }
+.claude-rebind dl {
+  display: grid;
+  grid-template-columns: fit-content(32%) minmax(0, 1fr);
+  gap: 12px;
+  padding-block: 14px;
+  border-block: 1px solid var(--line-subtle);
+}
+.claude-rebind dt, .claude-rebind small { color: var(--muted); }
+.claude-rebind dd { margin: 0; font-weight: 600; }
+.claude-rebind small { display: block; font-weight: 400; }
+.claude-rebind .claude-profile-plan { margin-inline-start: 6px; }

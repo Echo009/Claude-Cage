@@ -24,10 +24,18 @@ var errClaudeNeedsLogin = errors.New("所选 Claude 账号需要重新登录")
 // A profile ID selects a guest CLI configuration directory. Only public status
 // fields enter this registry; the official CLI owns authentication in the VM.
 type claudeAccount struct {
-	BrowserProfile          bool         `json:"browser_profile,omitempty"`
-	DesktopInstanceID       string       `json:"desktop_instance_id,omitempty"`
-	DesktopStatus           string       `json:"desktop_status,omitempty"`
-	CodeUnlinked            bool         `json:"code_unlinked,omitempty"`
+	Rebind *claudeRebindHistory `json:"rebind,omitempty"`
+
+	BrowserInstanceID string `json:"browser_instance_id,omitempty"`
+	BrowserRemoved    bool   `json:"browser_removed,omitempty"`
+	BrowserLabel      string `json:"browser_label,omitempty"`
+	ArchivedCode      bool   `json:"archived_code,omitempty"`
+	BrowserProfile    bool   `json:"browser_profile,omitempty"`
+	DesktopRemoved    bool   `json:"desktop_removed,omitempty"`
+	DesktopInstanceID string `json:"desktop_instance_id,omitempty"`
+	DesktopStatus     string `json:"desktop_status,omitempty"`
+	CodeUnlinked      bool   `json:"code_unlinked,omitempty"`
+	// Legacy route settings are preserved on disk only. All clients inherit the environment network.
 	ProxyNodeID             string       `json:"proxy_node_id,omitempty"`
 	DesktopDedicatedNetwork bool         `json:"desktop_dedicated_network,omitempty"`
 	Number                  uint32       `json:"number"`
@@ -77,6 +85,7 @@ type restoredDefaultDesktop struct {
 }
 
 type claudeAccountList struct {
+	UnboundBrowser        string                  `json:"unbound_browser,omitempty"`
 	RestoredDefault       *restoredDefaultDesktop `json:"restored_default,omitempty"`
 	DefaultDesktopRemoved bool                    `json:"default_desktop_removed,omitempty"`
 	PendingDesktop        string                  `json:"pending_desktop,omitempty"`
@@ -91,8 +100,9 @@ type claudeAccountList struct {
 }
 
 type claudeScheduling struct {
-	Mode         string `json:"mode"`
-	SwitchPolicy string `json:"switch_policy"`
+	Mode            string `json:"mode"`
+	SwitchPolicy    string `json:"switch_policy"`
+	ManualUsageOnly bool   `json:"manual_usage_only,omitempty"`
 }
 
 func (p claudeScheduling) defaults() claudeScheduling {
@@ -117,12 +127,14 @@ type claudeAccountManager struct {
 	defaultGate     chan struct{}
 	loginNotice     string
 	loginAccount    string
+	replacement     *claudeReplacement
 	recoveredDraft  string
 	recoveredOwner  string
 	defaultChecked  time.Time
 	defaultReading  claudeGuestSnapshot
 	defaultError    error
 	probe           func(context.Context, string) (claudeGuestSnapshot, error)
+	rebindLogin     func(context.Context, string, string) (claudeGuestSnapshot, error)
 	recoverLogin    func(context.Context, string, string, string) (claudeGuestSnapshot, error)
 	discardProfile  func(context.Context, string) error
 	mu              sync.Mutex
@@ -187,11 +199,19 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 		if a.Source == "" {
 			a.Source = "managed"
 		}
-		if a.ProxyNodeID != "" && !validClaudeID(a.ProxyNodeID) || !validClaudeID(a.ID) || ids[a.ID] || a.Source != "managed" && a.Source != "default" || a.Source == "default" && (a.Email == "" || a.ProfileID != "") || a.ProfileID != "" && !validClaudeID(a.ProfileID) || len(a.HandoffGroup) > 64 {
+		if !validClaudeID(a.ID) || ids[a.ID] || a.Source != "managed" && a.Source != "default" || a.Source == "default" && (a.Email == "" || a.ProfileID != "") || a.ProfileID != "" && !validClaudeID(a.ProfileID) || len(a.HandoffGroup) > 64 {
 			return list, errors.New("Claude 账号文件含无效或重复的记录，请从备份恢复")
 		}
-		if a.BrowserProfile && (!validClaudeID(a.DesktopInstanceID) || a.Source != "managed" || a.DesktopDedicatedNetwork) {
-			return list, errors.New("账号浏览器配置无效，请从备份恢复")
+		// Existing browsers live in their numbered Desktop's HOME.
+		if a.BrowserProfile && a.BrowserInstanceID == "" {
+			a.BrowserInstanceID = a.DesktopInstanceID
+		}
+		if a.BrowserRemoved && !a.BrowserProfile ||
+			a.BrowserLabel != "" && !validClaudeLabel(a.BrowserLabel) ||
+			a.BrowserProfile != (a.BrowserInstanceID != "") ||
+			a.BrowserProfile && (!validClaudeID(a.BrowserInstanceID) ||
+				validClaudeID(a.DesktopInstanceID) && a.DesktopInstanceID != a.BrowserInstanceID) {
+			return list, errors.New("浏览器配置无效，请从备份恢复")
 		}
 		// Older quota probes could mark a Desktop-only identity as changed.
 		// Keep any historical readings, but discard the unbound probe status.
@@ -258,6 +278,12 @@ func (s *Server) saveClaudeAccounts(list claudeAccountList) error {
 	return nil
 }
 
+// A removed browser keeps its profile reserved for this owner, but it is
+// not an available instance until explicitly opened or authorized again.
+func (a claudeAccount) hasBrowser() bool {
+	return a.BrowserProfile && !a.BrowserRemoved
+}
+
 func (a claudeAccount) browserDraft() bool {
 	return a.BrowserProfile && a.Email == ""
 }
@@ -305,11 +331,8 @@ func (list *claudeAccountList) change(input claudeAccountInput) error {
 		}
 		next.Label = label
 	}
-	if input.DesktopDedicatedNetwork != nil {
-		if input.ProxyNodeID != nil || a.ProxyNodeID != "" || a.BrowserProfile {
-			return errors.New("请从账号出口选择代理节点或跟随环境出口")
-		}
-		next.DesktopDedicatedNetwork = *input.DesktopDedicatedNetwork
+	if input.DesktopDedicatedNetwork != nil || input.ProxyNodeID != nil && *input.ProxyNodeID != "" {
+		return errUnsupportedAccountNetwork
 	}
 	if input.Enabled != nil {
 		next.Enabled = *input.Enabled
@@ -373,6 +396,14 @@ func (list claudeAccountList) observe(id string, observed claudeGuestSnapshot, n
 		if other.ID != id && strings.EqualFold(other.Email, email) && other.Organization == organization {
 			a.Status = "duplicate"
 			return nil
+		}
+	}
+	if a.browserDraft() && a.Label == pendingBrowserLabel {
+		a.Label = email
+		if !a.DesktopRemoved && a.hasBrowser() && a.DesktopInstanceID == "" {
+			if _, err := list.createDesktop(a.ID); err != nil {
+				return err
+			}
 		}
 	}
 	a.Status, a.Email, a.Organization, a.Plan = "ready", email, organization, observed.Plan
@@ -492,6 +523,7 @@ func (s *Server) selectClaudeAccount(requestedID string, login bool, workspace s
 		if err == nil {
 			m.loginNotice = ""
 			m.loginAccount = requestedID
+			m.replacement = nil
 		}
 	}
 	m.mu.Unlock()

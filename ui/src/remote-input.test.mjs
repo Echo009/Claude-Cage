@@ -52,8 +52,18 @@ function fixture(native = false, browserComposition = false, options = {}) {
   win.innerWidth = 1280;
   win.innerHeight = 800;
   const rfb = new EventTarget();
+  // With options.novnc, keys that pass the input layer are held and sent the
+  // way noVNC's keyboard does, on the same list as the input layer's keys.
+  const novncHeld = new Map();
   rfb.setKeyboardTarget = (element) => {
     rfb.target = element;
+    return options.novnc ? (code) => {
+      if (!novncHeld.has(code)) return null;
+      const sym = novncHeld.get(code);
+      novncHeld.delete(code);
+      keys.push([sym, code, false]);
+      return sym;
+    } : undefined;
   };
   rfb.events = rfb;
   rfb.sendKey = (...args) => keys.push(args);
@@ -108,7 +118,8 @@ function fixture(native = false, browserComposition = false, options = {}) {
     nativeAvailable: () => native,
     getKeycode: (e) => e.code,
     getKeysym: (e) =>
-      ({ Shift: e.code === "ShiftRight" ? 0xffe2 : 0xffe1, Control: 0xffe3, Alt: 0xffe9, Meta: 0xffeb, Enter: 0xff0d })[e.key] ??
+      ({ Shift: e.code === "ShiftRight" ? 0xffe2 : 0xffe1, Control: 0xffe3, Alt: 0xffe9, AltGraph: 0xfe03, Meta: 0xffeb, Enter: 0xff0d,
+        ArrowLeft: 0xff51, ArrowRight: 0xff53, Backspace: 0xff08, Delete: 0xffff })[e.key] ??
       (e.key.length === 1 ? e.key.codePointAt(0) : null),
     Keysyms: {
       lookup: (codepoint) =>
@@ -154,8 +165,23 @@ function fixture(native = false, browserComposition = false, options = {}) {
       },
     },
   );
-  const key = (type, key, code, extra = {}) => {
+  if (options.novnc) {
+    doc.addEventListener("keydown", (event) => {
+      if (novncHeld.has(event.code)) return;
+      const sym = context.getKeysym(event);
+      novncHeld.set(event.code, sym);
+      keys.push([sym, event.code, true]);
+    });
+    doc.addEventListener("keyup", (event) => {
+      if (!novncHeld.has(event.code)) return;
+      keys.push([novncHeld.get(event.code), event.code, false]);
+      novncHeld.delete(event.code);
+    });
+  }
+  const key = (type, key, code, { timeStamp, ...extra } = {}) => {
     const event = new Event(type, { cancelable: true });
+    // Event.timeStamp is read-only; AltGr detection compares key times.
+    if (timeStamp !== undefined) Object.defineProperty(event, "timeStamp", { value: timeStamp });
     Object.assign(event, {
       key,
       code,
@@ -527,7 +553,7 @@ function fakeClock() {
   };
 }
 
-test("Windows built-in browser composes Pinyin in the WebView and does not focus the Win32 editor", async () => {
+test("Windows WebView2 composes successive Pinyin phrases in the page without a native editor", async () => {
   const clock = fakeClock();
   const calls = [];
   const f = fixture(true, true, {
@@ -584,35 +610,88 @@ test("a WebView phrase is sent once, addressed to the tab that accepted it", asy
   } finally { f.controller.dispose(); }
 });
 
-test("Windows Claude Desktop keeps WebView focus across successive Pinyin compositions", async () => {
+test("Windows WebView2 keeps the IME anchor stable while composing", async () => {
   const clock = fakeClock();
-  const calls = [];
+  let caret = [240, 120, 0, 24];
+  const f = fixture(false, true, {
+    ...clock,
+    surface: {
+      width: 800, height: 600,
+      getBoundingClientRect: () => ({ left: 10, top: 20, width: 800, height: 600 }),
+    },
+    caretRect: async () => ({ available: true, context: "a".repeat(32), rect: caret }),
+  });
+  const anchor = () => [f.target.style.left, f.target.style.top, f.target.style.height];
+  try {
+    f.win.chrome = { webview: {} };
+    f.rfb.focus();
+    await clock.advance(0);
+    assert.deepEqual(anchor(), ["250px", "140px", "24px"]);
+    assert.equal(f.target.style.width, "480px");
+    assert.equal(f.target.style.whiteSpace, "pre");
+
+    inputEvent(f, "compositionstart");
+    for (const [text, rect] of [["w", [249, 120, 0, 25]], ["wo", [259, 123, 0, 24]]]) {
+      caret = rect;
+      f.target.value = text;
+      inputEvent(f, "compositionupdate", { data: text });
+      inputEvent(f, "input", { data: text, inputType: "insertCompositionText", isComposing: true });
+      await clock.advance(caretPollFast);
+      assert.deepEqual(anchor(), ["250px", "140px", "24px"]);
+      assert.equal(f.target.style.width, "480px");
+    }
+
+    caret = [264, 120, 0, 24];
+    inputEvent(f, "compositionend", { data: "我" });
+    await clock.advance(caretPollFast);
+    assert.deepEqual(anchor(), ["274px", "140px", "24px"]);
+    assert.deepEqual(f.compositions.map(({ mode, text }) => [mode, text]), [
+      ["begin", undefined], ["update", "w"], ["update", "wo"], ["commit", "我"],
+    ]);
+  } finally { f.controller.dispose(); }
+});
+
+test("WebView2 browser input combines a per-character phrase and keeps it on its tab (#1552)", async () => {
+  const clock = fakeClock();
+  const calls = [], inserted = [];
   const f = fixture(true, true, {
     ...clock,
     surface: {
       width: 800, height: 600,
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
     },
-    native: async (name, value) => { calls.push({ name, value }); return true; },
+    native: async (name, value) => { calls.push(name); return true; },
+    insertText: async (text, options = {}) => inserted.push({ text, ...options }),
   });
+  const type = text => {
+    f.target.value = text;
+    inputEvent(f, "input", { data: text, inputType: "insertText" });
+  };
   try {
+    // The Windows shell no longer sets cageNativeIMEAvailable, so focus
+    // stays in the page textarea and its input events are coalesced.
     f.win.chrome = { webview: {} };
     f.rfb.focus();
     await clock.advance(0);
-    for (const [pinyin, word] of [["wo", "我"], ["jintian", "今天"]]) {
-      inputEvent(f, "compositionstart");
-      f.target.value = pinyin;
-      inputEvent(f, "input", { data: pinyin, inputType: "insertCompositionText", isComposing: true });
-      inputEvent(f, "compositionend", { data: word });
-      await new Promise(resolve => setImmediate(resolve));
-      await clock.advance(caretPollFast);
-    }
-    assert.equal(calls.some(({ name }) => name === "remoteInput"), false);
-    assert.deepEqual(f.compositions.filter(e => e.mode === "commit").map(e => e.text), ["我", "今天"]);
+    for (const char of "今天天气很好") type(char);
+    await clock.advance(8);
+    type("中文");
+    f.key("keydown", "Enter", "Enter");
+    type("旧标签");
+    f.setTabId("tab-2");
+    await clock.advance(8);
+    // The guest rejects the last insertion for the inactive tab-1 rather
+    // than writing it into tab-2.
+    assert.deepEqual(inserted, [
+      { text: "今天天气很好", committed: true, target: "tab-1" },
+      { text: "中文", committed: true, target: "tab-1" },
+      { text: "旧标签", committed: true, target: "tab-1" },
+    ]);
+    assert.equal(calls.includes("remoteInput"), false);
   } finally { f.controller.dispose(); }
 });
 
-test("Windows Claude Desktop sends a phrase delivered per ideograph as one insertion", async () => {
+test("Windows WebView2 sends a phrase delivered per ideograph as one insertion", async () => {
   const clock = fakeClock();
   const f = fixture(false, false, { ...clock });
   try {
@@ -851,7 +930,7 @@ test("caret readings back off while the viewer is quiet and resume with input", 
   }
 });
 
-test("Windows WebView2 does not hand the caret to the Win32 editor when guest focus drops", async () => {
+test("Windows WebView2 requests no native editor when guest focus drops", async () => {
   const clock = fakeClock();
   const calls = [];
   let available = true;
@@ -872,7 +951,6 @@ test("Windows WebView2 does not hand the caret to the Win32 editor when guest fo
     for (const fire of [
       () => f.doc.dispatchEvent(new Event("pointerdown")),
       () => f.key("keydown", "Tab", "Tab"),
-      () => f.win.dispatchEvent(new Event("cage-input-interrupted")),
       () => f.win.dispatchEvent(new Event("cage-window-deactivated")),
       () => f.win.dispatchEvent(new Event("blur")),
     ]) fire();
@@ -1177,7 +1255,7 @@ test("outside Mac mode Alt precedes the next key or click", () => {
   }
 });
 
-test("an interrupted native Alt release sends nothing, a real release sends the press", async () => {
+test("a native Alt press and release reaches the guest as a full press", async () => {
   const clock = fakeClock();
   const calls = [];
   const f = fixture(true, false, {
@@ -1201,13 +1279,11 @@ test("an interrupted native Alt release sends nothing, a real release sends the 
     const { owner } = calls[0];
     // The page textarea's events bubble to the document listeners.
     f.target.dispatchEvent = event => f.doc.dispatchEvent(event);
-    const nativeKey = (kind, interrupted) => f.win.dispatchEvent(new CustomEvent("cage-native-input", {
-      detail: { owner, kind, key: "Alt", code: "AltLeft", altKey: kind === "keydown", interrupted },
+    const nativeKey = kind => f.win.dispatchEvent(new CustomEvent("cage-native-input", {
+      detail: { owner, kind, key: "Alt", code: "AltLeft", altKey: kind === "keydown" },
     }));
     nativeKey("keydown");
-    nativeKey("keyup", true);
     assert.deepEqual(f.keys, []);
-    nativeKey("keydown");
     nativeKey("keyup");
     assert.deepEqual(f.keys, [[0xffe9, "AltLeft", true], [0xffe9, "AltLeft", false]]);
   } finally {
@@ -1226,6 +1302,56 @@ test("Mac mode passes Option straight through", () => {
     assert.deepEqual(f.keys, []);
   } finally {
     f.controller.dispose();
+  }
+});
+
+test("Mac word editing works when Option was pressed before focus, including repeat and selection", () => {
+  const f = fixture();
+  const leaked = [];
+  f.doc.addEventListener("keyup", e => leaked.push(e.code));
+  try {
+    for (const [key, sym] of [["ArrowLeft", 0xff51], ["ArrowRight", 0xff53], ["Backspace", 0xff08], ["Delete", 0xffff]]) {
+      const selection = key.startsWith("Arrow");
+      const mods = { altKey: true, shiftKey: selection };
+      const chord = [[0xffe3, "ControlLeft", true], ...(selection ? [[0xffe1, "ShiftLeft", true]] : []),
+        [sym, key, true], [sym, key, false], ...(selection ? [[0xffe1, "ShiftLeft", false]] : []), [0xffe3, "ControlLeft", false]];
+      assert.ok(f.key("keydown", key, key, mods).defaultPrevented);
+      f.key("keydown", key, key, { ...mods, repeat: true });
+      f.key("keyup", key, key, mods);
+      assert.deepEqual(f.keys.splice(0), [...chord, ...chord]);
+    }
+    assert.deepEqual(leaked, []);
+  } finally { f.controller.dispose(); }
+});
+
+test("word editing preserves non-Mac keys, IME, Ctrl+Option and Shift+Option deletion", () => {
+  const f = fixture();
+  try {
+    for (const extra of [{ ctrlKey: true }, { isComposing: true }, { keyCode: 229 }, { shiftKey: true }])
+      f.key("keydown", "Backspace", "Backspace", { altKey: true, ...extra });
+    f.setMode("native");
+    f.key("keydown", "ArrowLeft", "ArrowLeft", { altKey: true });
+    assert.deepEqual(f.keys, []);
+  } finally { f.controller.dispose(); }
+});
+
+test("blur or release during word editing cannot reapply Option to the next session", () => {
+  for (const finish of ["blur", "keyup", "deactivate"]) {
+    const f = fixture();
+    try {
+      f.key("keydown", "Alt", "AltLeft", { metaKey: true, altKey: true });
+      f.key("keydown", "ArrowRight", "ArrowRight", { altKey: true });
+      f.key("keyup", "ArrowRight", "ArrowRight", { altKey: true });
+      assert.deepEqual(f.keys.splice(0), [
+        [0xffe9, "AltLeft", true], [0xffe3, "ControlLeft", true], [0xffe9, "AltLeft", false],
+        [0xff53, "ArrowRight", true], [0xff53, "ArrowRight", false], [0xffe3, "ControlLeft", false],
+      ]);
+      if (finish === "blur") f.win.dispatchEvent(new Event("blur"));
+      else if (finish === "keyup") f.key("keyup", "Alt", "AltLeft");
+      else f.controller.deactivate();
+      f.key("keydown", "v", "KeyV", { altKey: true });
+      assert.deepEqual(f.keys, [], finish);
+    } finally { f.controller.dispose(); }
   }
 });
 
@@ -1482,7 +1608,7 @@ test('remote hover shape updates even without an editable focus and rejects arbi
     } finally { f.controller.dispose(); }
   });
 
-  test("copy succeeds while Windows native input owns focus and document.hasFocus is false", async () => {
+  test("copy succeeds while a macOS or Linux native input owns focus and document.hasFocus is false", async () => {
     const clock = fakeClock();
     const nativeWrites = [];
     let hasFocus = true;
@@ -1506,7 +1632,7 @@ test('remote hover shape updates even without an editable focus and rejects arbi
     try {
       f.rfb.focus();
       await clock.advance(0);
-      // Native Win32 IME box now owns focus, so WebView2 reports document.hasFocus() === false.
+      // The native IME control now owns focus, so the page reports document.hasFocus() === false.
       hasFocus = false;
       const context = f.armCopy();
       assert.ok(context);
@@ -1587,5 +1713,147 @@ test('remote hover shape updates even without an editable focus and rejects arbi
     } finally {
       f.controller.dispose();
     }
+  });
+}
+
+// Windows AltGr in WebView2: a synthetic ControlLeft, then AltRight reported
+// as "Alt" or "AltGraph", then the character with ctrlKey and altKey. The
+// noVNC model holds and sends what passes the input layer, so f.keys is the
+// key stream on the wire; `held` is what the guest held when text arrived.
+const heldKeys = keys => {
+  const count = new Map();
+  for (const [sym, , down] of keys) count.set(sym, (count.get(sym) || 0) + (down ? 1 : -1));
+  return [...count].filter(([, n]) => n > 0).map(([sym]) => sym);
+};
+function windowsKeyboard({ webview = true, mode = "native" } = {}) {
+  const clock = fakeClock();
+  const inserted = [];
+  let wire = [];
+  const f = fixture(false, false, {
+    ...clock, novnc: true,
+    insertText: async (text) => { inserted.push({ text, held: heldKeys(wire) }); },
+  });
+  wire = f.keys;
+  if (webview) f.win.chrome = { webview: {} };
+  f.setMode(mode);
+  f.rfb.focus();
+  const both = { ctrlKey: true, altKey: true };
+  const down = (altKey = "Alt", altCode = "AltRight", after = 0) => {
+    f.key("keydown", "Control", "ControlLeft", { ctrlKey: true, timeStamp: 1000 });
+    f.key("keydown", altKey, altCode, { ...both, timeStamp: 1000 + after });
+  };
+  const type = (key, code) => {
+    const event = f.key("keydown", key, code, both);
+    f.key("keyup", key, code, both);
+    return event;
+  };
+  const up = (altKey = "Alt", altCode = "AltRight") => {
+    f.key("keyup", altKey, altCode, { ctrlKey: true });
+    f.key("keyup", "Control", "ControlLeft");
+  };
+  return { ...f, clock, inserted, down, type, up };
+}
+
+for (const altKey of ["Alt", "AltGraph"]) {
+  test(`Windows AltGr (${altKey}) commits layout symbols once without a held modifier`, async () => {
+    const f = windowsKeyboard();
+    try {
+      // German KeyQ @ and Digit7 {, Spanish Digit2 @ and Digit3 #, and €.
+      for (const [key, code] of [["@", "KeyQ"], ["{", "Digit7"], ["@", "Digit2"], ["#", "Digit3"], ["€", "KeyE"]]) {
+        f.keys.length = 0;
+        f.down(altKey);
+        assert.equal(f.type(key, code).defaultPrevented, true, key);
+        f.up(altKey);
+        assert.deepEqual(f.inserted.splice(0), [{ text: key, held: [] }], key);
+        // Alt never reaches the guest; noVNC's Control is released before the text.
+        assert.ok(!f.keys.some(([sym, , pressed]) => pressed && [0xffe9, 0xffea, 0x40, 0x7b, 0x23].includes(sym)), key);
+        assert.deepEqual(heldKeys(f.keys), [], key + " left a key held");
+      }
+      await f.clock.advance(1000);
+      assert.deepEqual(f.inserted, [], "no late duplicate");
+    } finally { f.controller.dispose(); }
+  });
+}
+
+test("Ctrl+Alt shortcuts that produce no layout text keep their keys", async () => {
+  const f = windowsKeyboard();
+  try {
+    // Fast right Alt (AltGr evidence) with keys that report their own symbol,
+    // a slow right Alt and a left Alt: the same keys as before this change.
+    for (const [altCode, after, key, code] of [
+      ["AltRight", 0, "ArrowLeft", "ArrowLeft"], ["AltRight", 0, "q", "KeyQ"], ["AltRight", 0, "2", "Digit2"],
+      ["AltRight", 0, ".", "Period"], ["AltRight", 200, "@", "KeyQ"], ["AltLeft", 0, "@", "KeyQ"],
+    ]) {
+      const label = `${altCode}+${after}ms+${code}`;
+      f.keys.length = 0;
+      f.down("Alt", altCode, after);
+      assert.equal(f.type(key, code).defaultPrevented, false, label);
+      f.up("Alt", altCode);
+      const pressed = f.keys.filter(([, , down]) => down).map(([sym]) => sym);
+      assert.deepEqual(pressed.slice(0, 2).sort((a, b) => a - b), [0xffe3, 0xffe9], label);
+      assert.equal(pressed.length, 3, label);
+      assert.deepEqual(heldKeys(f.keys), [], label);
+    }
+    // IME keys under AltGr stay with the host input method.
+    f.down();
+    for (const [key, extra] of [["Process", { keyCode: 229 }], ["Dead", {}], ["@", { keyCode: 229 }], ["@", { isComposing: true }]])
+      assert.equal(f.key("keydown", key, "Digit2", { ctrlKey: true, altKey: true, ...extra }).defaultPrevented, false, key);
+    f.up();
+    await f.clock.advance(100);
+    assert.deepEqual(f.inserted, []);
+  } finally { f.controller.dispose(); }
+});
+
+test("a shortcut after AltGr text restores Control and Alt, and blur releases everything", async () => {
+  const f = windowsKeyboard();
+  try {
+    f.down();
+    f.type("@", "KeyQ");
+    f.keys.length = 0;
+    f.type("ArrowLeft", "ArrowLeft");
+    const pressed = f.keys.filter(([, , down]) => down).map(([sym]) => sym);
+    assert.deepEqual(pressed.slice(0, 2).sort((a, b) => a - b), [0xffe3, 0xffe9]);
+    assert.equal(pressed[2], 0xff51);
+    f.up();
+    assert.deepEqual(heldKeys(f.keys), []);
+    for (const finish of ["blur", "cage-window-deactivated"]) {
+      f.keys.length = 0;
+      f.down();
+      f.type("@", "KeyQ");
+      f.win.dispatchEvent(new Event(finish));
+      f.up();
+      assert.deepEqual(heldKeys(f.keys), [], finish);
+      assert.ok(!f.keys.some(([sym]) => sym === 0xffe9), finish + " must not send a lone Alt");
+    }
+    assert.deepEqual(f.inserted.map(({ text }) => text), ["@", "@", "@"]);
+  } finally { f.controller.dispose(); }
+});
+
+test("AltGr text keeps its order between per-character Chinese and a Pinyin phrase", async () => {
+  const f = windowsKeyboard();
+  try {
+    for (const character of "中国") f.key("keydown", character, "");
+    f.down();
+    f.type("@", "KeyQ");
+    f.up();
+    inputEvent(f, "compositionstart");
+    f.target.value = "nihao";
+    inputEvent(f, "input", { data: "nihao", inputType: "insertCompositionText", isComposing: true });
+    inputEvent(f, "compositionend", { data: "你好" });
+    await f.clock.advance(8);
+    assert.deepEqual(f.inserted.map(({ text }) => text), ["中国", "@", "你好"]);
+  } finally { f.controller.dispose(); }
+});
+
+for (const [label, options] of [["the system browser workbench", { webview: false }], ["macOS keyboard mode", { mode: "mac" }]]) {
+  test(`${label} keeps Ctrl+Alt symbols as keys`, () => {
+    const f = windowsKeyboard(options);
+    try {
+      f.down();
+      assert.equal(f.type("@", "KeyQ").defaultPrevented, false);
+      f.up();
+      assert.deepEqual(f.inserted, []);
+      assert.ok(f.keys.some(([sym, , down]) => sym === 0x40 && down));
+    } finally { f.controller.dispose(); }
   });
 }

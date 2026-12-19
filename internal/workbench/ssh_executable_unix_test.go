@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 // fakeSSHHost lays out a stand-in host filesystem under a temporary root and
@@ -215,7 +217,7 @@ func TestSSHExecutableDefaultsKeepSystemClient(t *testing.T) {
 			t.Fatalf("search directory %q is not a fixed absolute path", dir)
 		}
 	}
-	resolved, ok := trustedExecutable("/usr/bin/ssh", 0)
+	resolved, ok := host.TrustedExecutable("/usr/bin/ssh", 0)
 	if !ok {
 		t.Skip("this host has no root-owned /usr/bin/ssh")
 	}
