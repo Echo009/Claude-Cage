@@ -13,6 +13,7 @@ import {
   CircleAlert,
   FileCode2,
   Folder,
+  FolderTree,
   Globe2,
   SquareArrowOutUpRight,
   Monitor,
@@ -76,6 +77,7 @@ function ProjectActionMenu({
   busy,
   onClose,
   onEditor,
+  onFiles,
   onPin,
   onRename,
   onAppearance,
@@ -96,6 +98,9 @@ function ProjectActionMenu({
         <FileCode2 size={15} aria-hidden="true" />
         {tr("打开文件")}
       </button>
+      {onFiles && <button type="button" role="menuitem" disabled={!ready || busy} onClick={onFiles}>
+        <FolderTree size={15} aria-hidden="true" />{tr("文件目录")}
+      </button>}
       <button
         type="button"
         role="menuitem"
@@ -246,6 +251,8 @@ export function WorkspaceSidebar({
   onNewTerminal,
   terminalMenuAt,
   onBrowser,
+  onFiles,
+  filesOpen,
   onTailscale,
   tailscaleOpen,
   plugins,
@@ -428,6 +435,10 @@ export function WorkspaceSidebar({
             )}
           </div>
         )}
+        {onFiles && <button className={`sidebar-link ${filesOpen ? "selected" : ""}`} onClick={() => onFiles()}
+          aria-current={filesOpen ? "page" : undefined}>
+          <FolderTree size={17} />{tr("文件目录")}
+        </button>}
         <button className={`sidebar-link ${claudeAccountsOpen ? "selected" : ""}`} onClick={onClaudeAccounts}
           aria-current={claudeAccountsOpen ? "page" : undefined}>
           <UsersRound size={17} />{tr("Claude 账号管理")}
@@ -727,6 +738,7 @@ export function WorkspaceSidebar({
       busy={busy}
       onClose={() => setProjectMenu(null)}
       onEditor={() => onEditor(projectMenu.path)}
+      onFiles={onFiles ? () => onFiles(projectMenu.path) : undefined}
       onPin={onProjectPin ? () => onProjectPin(projectMenu.path) : undefined}
       onRename={onProjectRename ? () => onProjectRename(projectMenu.path) : undefined}
       onAppearance={onProjectAppearance ? () => setAppearanceFor(projectMenu.path) : undefined}

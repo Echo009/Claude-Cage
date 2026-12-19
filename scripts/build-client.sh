@@ -86,19 +86,19 @@ PLIST
   ditto -c -k --keepParent "$bundle" "$stage/result/Cage-Client-macos-$arch.zip"
 else
   pkg-config --atleast-version=2.40 webkit2gtk-4.1
-  pkg-config --exists gtk+-3.0 json-glib-1.0
+  pkg-config --exists gtk+-3.0 json-glib-1.0 x11
   app="$stage/result/app"
   mkdir -p "$app"
   cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
     "-DCAGE_VERSION=\"$version\"" -DCAGE_CLIENT_ONLY=1 desktop/linux/cage-desktop.c \
-    $(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 json-glib-1.0) -o "$app/cage-desktop"
+    $(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 json-glib-1.0 x11) -o "$app/cage-desktop"
   install -m 755 "$stage/cage" "$app/cage"
   node scripts/bundle-cloud-kit.mjs --container-only "$app"
   touch "$app/client-only"
   node scripts/collect-app-licenses.mjs "$app/licenses"
-  printf '%s\n' 'libwebkit2gtk-4.1-0 (>= 2.40), libgtk-3-0, libjson-glib-1.0-0, libglib2.0-bin, ca-certificates' > "$app/dependencies.txt"
+  printf '%s\n' 'libwebkit2gtk-4.1-0 (>= 2.40), libgtk-3-0, libx11-6, libjson-glib-1.0-0, libglib2.0-bin, ca-certificates' > "$app/dependencies.txt"
   cp /etc/os-release "$app/BUILD-PLATFORM.txt"
-  pkg-config --modversion gtk+-3.0 webkit2gtk-4.1 json-glib-1.0 >> "$app/BUILD-PLATFORM.txt"
+  pkg-config --modversion gtk+-3.0 webkit2gtk-4.1 json-glib-1.0 x11 >> "$app/BUILD-PLATFORM.txt"
   cat > "$app/README.txt" <<'LINUX_README'
 Cage 轻量远程客户端（Linux 开发构建）
 在兼容 BUILD-PLATFORM.txt 所列发行版的图形桌面中，以普通用户运行 cage-desktop。

@@ -61,15 +61,22 @@ export async function imagePayload(file) {
   }
 }
 
-export async function readClipboardContent() {
+export async function readClipboardContent(valid = () => true) {
   if (nativeAvailable()) {
+    const revision = await native("clipboardRevision");
     const value = await native("clipboardReadContent");
     if (
-      !value ||
+      !value || value.local_only ||
       (typeof value.png !== "string" && typeof value.text !== "string" && typeof value.fileSelection !== "string")
     )
       throw new Error("剪贴板读取失败，请重新打开新版 Cage 后重试");
-    return value;
+    const checkClipboard = async () => {
+      if (typeof revision !== "number" || await native("clipboardRevision") !== revision || !valid())
+        throw new Error("剪贴板内容已更改，请重新粘贴");
+    };
+    await checkClipboard();
+    // Recheck again when a queued paste reaches the front of the input queue.
+    return { ...value, checkClipboard };
   }
   if (navigator.clipboard.read) {
     const items = await navigator.clipboard.read();

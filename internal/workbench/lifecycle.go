@@ -144,7 +144,7 @@ func (s *Server) closeService() error {
 		s.notifications.stopWatcher()
 		s.mu.Lock()
 		browser := s.browserControl
-		s.ready = false
+		s.markNotReadyLocked()
 		s.credentials = guestCredentials{}
 		s.mu.Unlock()
 		if browser != nil {

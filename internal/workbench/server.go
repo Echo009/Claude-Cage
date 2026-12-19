@@ -107,6 +107,10 @@ type Server struct {
 	audioClients                                     int
 	audioInputClients                                int
 	projectShares                                    map[string]*projectShare
+	fileGeneration                                   string
+	fileContext                                      context.Context
+	fileCancel                                       context.CancelFunc
+	fileTransfer                                     directoryTransfer
 	hostCLIUses                                      map[*hostCLIUse]bool
 	hostCLIBrowser                                   hostCLIFocus
 	hostTools                                        *hostTools
@@ -313,6 +317,8 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/environment/initialization", s.initialization)
 	mux.HandleFunc("GET /api/remote/manifest", s.remoteManifest)
 	mux.HandleFunc("GET /api/projects/directories", s.projectDirectories)
+	mux.HandleFunc("POST /api/file-directory", s.fileDirectory)
+	mux.HandleFunc("POST /api/file-directory/host", s.fileDirectory)
 	mux.HandleFunc("POST /api/input", s.remoteInput)
 	mux.HandleFunc("GET /api/diagnostics", s.diagnosticStatus)
 	mux.HandleFunc("GET /api/diagnostics/export", s.diagnosticExport)

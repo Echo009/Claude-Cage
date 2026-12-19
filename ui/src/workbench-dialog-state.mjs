@@ -14,6 +14,7 @@ export function resolveDesktopEditTarget({
   showHome = false,
   pluginDesktopOpen = false,
   managementPage = "",
+  fileDirectoryControl = null,
   terminal = false,
   desktopOpen = false,
   pluginDesktopControl = null,
@@ -23,6 +24,7 @@ export function resolveDesktopEditTarget({
 }) {
   if (blocked) return null;
   if (pluginDesktopOpen) return pluginDesktopControl;
+  if (managementPage === "files") return fileDirectoryControl;
   if (managementPage || showHome) return null;
   if (terminal) return terminalControl;
   if (desktopOpen) return accountDesktopControl;

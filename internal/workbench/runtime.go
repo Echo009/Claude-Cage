@@ -115,6 +115,32 @@ func (s *Server) guestControl(ctx context.Context, script, diagnosticSource stri
 func (s *Server) guestControlWithStderr(ctx context.Context, script string) ([]byte, string, error) {
 	return s.link().output(ctx, script, "", true)
 }
+
+// Call with s.mu held. Invalidate all outstanding file selections and
+// cancel the SSH work that belongs to the old environment.
+func (s *Server) markNotReadyLocked() {
+	s.ready = false
+	if s.fileCancel != nil {
+		s.fileCancel()
+		s.fileCancel = nil
+	}
+	s.fileGeneration = ""
+}
+
+// A health or networking recheck can attach to the same running guest.
+// Keep its file selections and in-flight copies until the environment changes.
+func (s *Server) markReadyLocked(credentials guestCredentials, transfer directoryTransfer) {
+	if !s.ready || s.credentials.Token != credentials.Token || s.fileTransfer != transfer {
+		if s.fileCancel != nil {
+			s.fileCancel()
+		}
+		s.fileContext, s.fileCancel = context.WithCancel(s.lifetimeContextLocked())
+		s.fileGeneration, s.fileTransfer = randomToken(), transfer
+	}
+	s.credentials = credentials
+	s.ready = true
+}
+
 func (s *Server) attach() error {
 	if err := s.requireStorageReady(); err != nil {
 		return err
@@ -138,7 +164,7 @@ func (s *Server) attach() error {
 		}
 		if !state.Ready {
 			s.mu.Lock()
-			s.ready = false
+			s.markNotReadyLocked()
 			s.mu.Unlock()
 			if !state.MountsReady {
 				failure := &projectShareError{Recovery: "environment-restart", Message: "容器文件共享需要重新连接，请保存工作后完整停止并重新启动环境；文件和登录状态会保留。"}
@@ -169,7 +195,7 @@ func (s *Server) attach() error {
 			return ctx.Err()
 		}
 		s.mu.Lock()
-		s.ready = false
+		s.markNotReadyLocked()
 		s.mu.Unlock()
 		probe := classifyGuestProbeError(ctx, err)
 		reason := usererror.Reason(err)
@@ -191,7 +217,7 @@ func (s *Server) attach() error {
 	s.guestManifest = manifest
 	message := ""
 	if err != nil {
-		s.ready = false
+		s.markNotReadyLocked()
 		message = err.Error()
 	}
 	s.setGuestUpdateLocked(guestComponentsUnavailable(err), message)
@@ -219,9 +245,9 @@ func (s *Server) attach() error {
 			return err
 		}
 	}
+	transfer := captureDirectoryTransfer(s.environmentDir())
 	s.mu.Lock()
-	s.credentials = credentials
-	s.ready = true
+	s.markReadyLocked(credentials, transfer)
 	s.mu.Unlock()
 	if v := resolvedGuestTheme(s.profile); v != "" {
 		s.applyGuestThemeAsync(v)
@@ -257,7 +283,7 @@ func (s *Server) monitorHealthTick(token string, healthFailures *int) {
 		*healthFailures++
 		if *healthFailures >= monitorHealthFailureThreshold || !s.vmRunning() {
 			s.mu.Lock()
-			s.ready = false
+			s.markNotReadyLocked()
 			s.mu.Unlock()
 			*healthFailures = 0
 		}
@@ -515,7 +541,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 		}
 		if state.Running && !state.MountsReady {
 			s.mu.Lock()
-			s.ready = false
+			s.markNotReadyLocked()
 			s.mu.Unlock()
 			failure := &projectShareError{Recovery: "environment-restart", Message: "容器文件共享需要重新连接，请保存工作后完整停止并重新启动环境；文件和登录状态会保留。"}
 			_ = s.closeProxyGate(failure.Message)
@@ -671,7 +697,7 @@ func (s *Server) stopEnvironment() (returned error) {
 		}
 	}
 	s.mu.Lock()
-	s.ready = false
+	s.markNotReadyLocked()
 	s.credentials = guestCredentials{}
 	s.guestManifest = nil
 	s.setGuestUpdateLocked(false, "")

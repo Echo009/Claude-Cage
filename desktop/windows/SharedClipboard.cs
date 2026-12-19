@@ -58,8 +58,11 @@ internal static class SharedClipboard
         throw new IOException("剪贴板尚未同步，请重新复制后重试");
     }
 
-    private static Selection Capture(IDataObject? data, bool digest)
+    private static Selection? Capture(IDataObject? data, bool digest)
     {
+        // The STA may start after the original revision was checked. Refuse
+        // the marked data object before requesting any of its representations.
+        if (data?.GetDataPresent(LocalPathFormat, autoConvert: false) == true) return null;
         if (FileList(data) is { } files) return new(Files: files);
         if (RichText(data) is { } rich) return new(Text: rich);
         if (data != null && PngBytes(data) is { } bytes)
@@ -73,8 +76,8 @@ internal static class SharedClipboard
         return new(Text: data != null && data.TryGetData<string>(DataFormats.UnicodeText, autoConvert: true, out var text) ? text : "");
     }
 
-    // A real clear is a selection containing empty text. Only a locked
-    // clipboard has no selection and must be retried without sending a clear.
+    // A real clear is a selection containing empty text. A locked
+    // or protected clipboard must be retried without sending a clear.
     internal static async Task<Selection?> ReadContent(Func<IDataObject?> source, CancellationToken token, bool digest = false)
     {
         try { return await ReadOnSta(() => Capture(source(), digest), token); }
@@ -145,6 +148,82 @@ internal static class SharedClipboard
     }
     [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterClipboardFormat(string name);
+    [DllImport("user32.dll")]
+    private static extern bool IsClipboardFormatAvailable(uint format);
+    [DllImport("user32.dll")]
+    private static extern bool OpenClipboard(nint owner);
+    [DllImport("user32.dll")]
+    private static extern bool CloseClipboard();
+    [DllImport("user32.dll")]
+    private static extern bool EmptyClipboard();
+    [DllImport("user32.dll")]
+    private static extern nint SetClipboardData(uint format, nint memory);
+    [DllImport("kernel32.dll")]
+    private static extern nint GlobalAlloc(uint flags, nuint bytes);
+    [DllImport("kernel32.dll")]
+    private static extern nint GlobalLock(nint memory);
+    [DllImport("kernel32.dll")]
+    private static extern bool GlobalUnlock(nint memory);
+    [DllImport("kernel32.dll")]
+    private static extern nint GlobalFree(nint memory);
+
+    internal const string LocalPathFormat = "Cage.LocalFilePath";
+    private static readonly uint localPath = RegisterClipboardFormat(LocalPathFormat);
+    private static readonly uint excludeHistory = RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
+
+    private static void Publish(uint format, byte[] bytes)
+    {
+        const uint movable = 2;
+        var memory = GlobalAlloc(movable, (nuint)bytes.Length);
+        if (memory == 0) throw new OutOfMemoryException();
+        try
+        {
+            var address = GlobalLock(memory);
+            if (address == 0) throw new IOException("剪贴板写入失败");
+            try { Marshal.Copy(bytes, 0, address, bytes.Length); }
+            finally { GlobalUnlock(memory); }
+            if (SetClipboardData(format, memory) == 0) throw new IOException("剪贴板写入失败");
+            memory = 0; // On success the system owns this handle.
+        }
+        finally { if (memory != 0) GlobalFree(memory); }
+    }
+
+    internal static void WriteLocalPath(nint owner, string path)
+    {
+        if (owner == 0 || path.Length == 0 || localPath == 0 || excludeHistory == 0)
+            throw new IOException("剪贴板写入失败");
+        WithRetry(() => { if (!OpenClipboard(owner)) throw new ExternalException("剪贴板写入失败"); });
+        try
+        {
+            // Publish the marker first under the same lock. No other window
+            // should ever see the Unicode text without the private format.
+            if (!EmptyClipboard()) throw new IOException("剪贴板写入失败");
+            Publish(localPath, [1]);
+            Publish(excludeHistory, [1]);
+            if (!IsClipboardFormatAvailable(localPath) || !IsClipboardFormatAvailable(excludeHistory))
+                throw new IOException("剪贴板写入失败");
+            Publish(13 /* CF_UNICODETEXT */, System.Text.Encoding.Unicode.GetBytes(path + "\0"));
+        }
+        finally { CloseClipboard(); }
+    }
+
+    internal static bool LocalOnly(uint revision)
+    {
+        var local = localPath != 0 && IsClipboardFormatAvailable(localPath);
+        if (localPath == 0 || revision == 0 || revision != Revision)
+            throw new IOException("剪贴板内容已更改，请重新粘贴");
+        return local;
+    }
+
+    internal static uint RequireShared(uint? version = null)
+    {
+        var revision = version ?? Revision;
+        if (LocalOnly(revision)) throw new IOException("本机路径仅可在本机粘贴");
+        return revision;
+    }
+
     public static uint Revision
     {
         get
@@ -262,9 +341,16 @@ internal static class SharedClipboard
     public static async Task<object> Read(JsonElement request, CancellationToken token)
     {
         var revision = Revision;
+        if (request.TryGetProperty("revision", out var expected) && expected.GetUInt32() != revision)
+            return new { revision, busy = true };
+        if (LocalOnly(revision))
+        {
+            lastImageDigest = null;
+            return new { revision, local_only = true };
+        }
         var capturedGeneration = generation;
         var selection = await ReadContent(Clipboard.GetDataObject, token, digest: true);
-        if (selection == null || capturedGeneration != generation || revision != Revision)
+        if (selection == null || capturedGeneration != generation || revision != Revision || LocalOnly(revision))
             return new { revision, busy = true };
         if (selection.Files is { } selected)
         {
@@ -278,6 +364,7 @@ internal static class SharedClipboard
                 var connection = ConnectionID(request);
                 var arguments = new List<string> { "clipboard-files", "--json", "--connection", connection, "send" };
                 arguments.AddRange(selected);
+                if (revision != Revision || LocalOnly(revision)) return new { revision, busy = true };
                 var response = await Backend.Json(arguments.ToArray(), cancellation.Token, TimeSpan.FromMinutes(30));
                 if (response.Exit != 0) throw new IOException(response.Data.Text("message"));
                 var files = response.Data.Text("files");
@@ -322,7 +409,8 @@ internal static class SharedClipboard
         }
         try
         {
-            if (currentGeneration != generation || request.TryGetProperty("revision", out var expected) && expected.GetUInt32() != Revision)
+            var revision = Revision;
+            if (currentGeneration != generation || request.TryGetProperty("revision", out var expected) && expected.GetUInt32() != revision || LocalOnly(revision))
             {
                 if (cache.Length != 0) await ReleaseLocal(cache);
                 return new { revision = Revision, superseded = true };

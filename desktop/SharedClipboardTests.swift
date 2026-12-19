@@ -33,6 +33,19 @@ enum SharedClipboardTests {
     }
 
     static func main() throws {
+        do {
+            let board = makeBoard()
+            defer { board.releaseGlobally() }
+            let path = "/example/本机/Notes 1.txt"
+            try check(CageSharedClipboard.writeLocalPath(path, to: board), "write local path")
+            let revision = board.changeCount
+            try check(board.string(forType: .string) == path, "local applications can paste the exact path")
+            try check(CageSharedClipboard.localOnly(board, revision: revision) == true, "protected selection")
+            board.clearContents()
+            board.setString(path, forType: .string)
+            try check(CageSharedClipboard.localOnly(board, revision: revision) == nil, "old snapshot expired")
+            try check(CageSharedClipboard.localOnly(board, revision: board.changeCount) == false, "a new ordinary copy is public")
+        }
         let pngHeader = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         let tiffHeader = Data([0x49, 0x49, 0x2A, 0x00])
         let objDesc = NSPasteboard.PasteboardType("com.microsoft.Object-Descriptor")

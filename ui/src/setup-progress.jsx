@@ -1,6 +1,7 @@
 import React from "react";
 import { SafetyMessage } from "./safety-message";
 import { ArrowDownToLine, Box, Layers3, PackageOpen, SlidersHorizontal } from "lucide-react";
+import { formatFileSize as bytes } from "./file-size.mjs";
 import "./setup-progress.css";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
@@ -11,13 +12,6 @@ const stages = [
   ["tools", "开发工具", PackageOpen],
   ["services", "环境服务", SlidersHorizontal],
 ];
-
-function bytes(value) {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
-  return `${Number(value.toFixed(unit && value < 100 ? 1 : 0))} ${units[unit]}`;
-}
 
 export function SetupProgress({ job, onDetails, onStop, onRetry, onDNS, disconnected }) {
   const tr = useTranslation();

@@ -11,6 +11,7 @@ for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
       Object.defineProperty(navigator, "platform", { value: platform });
     }, platform),
     nativeRequest: request => {
+      if (request.action === "clipboardRevision") return 1;
       if (request.action === "clipboardReadContent") { reads++; return clipboard; }
     },
   });

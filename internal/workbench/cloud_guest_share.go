@@ -23,10 +23,11 @@ var clientMountID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 var errClientMountGone = errors.New("本机项目共享已断开，请在本机重新选择文件夹")
 
 type guestClientMount struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
-	ready  bool // protected by Server.mu
+	generation string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	done       chan struct{}
+	ready      bool // protected by Server.mu
 }
 
 // Caller holds Server.mu. Cancellation closes admission before unmount cleanup.
@@ -136,7 +137,7 @@ func (s *Server) guestClientShare(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	mount := &guestClientMount{ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	mount := &guestClientMount{generation: randomToken(), ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	s.mu.Lock()
 	available := s.ready && !s.closing && len(s.clientMounts) < 16 && s.clientMounts[path] == nil && !s.busy()
 	if available {

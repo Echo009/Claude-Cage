@@ -31,12 +31,12 @@ func LocalSession(ctx context.Context, origin string, manifest PublicManifest, j
 		}
 		return conn, err
 	}}
-	bound := &sessionTransport{base: base, jar: jar, origin: origin, ctx: life}
+	bound := bindSessionTransport(base, jar, origin, life)
 	transport := localViewTransport{bound}
 	s := &Session{Manifest: manifest, Origin: origin, Context: life, Transport: transport}
 	var once sync.Once
 	s.close = func() error {
-		once.Do(func() { cancel(); base.CloseIdleConnections() })
+		once.Do(func() { cancel(); bound.closeIdle() })
 		return nil
 	}
 	bound.invalidate = s.Close

@@ -36,9 +36,13 @@ type rootedHandlers struct {
 	owner         *Owner   // 客端看到的文件属主；nil 表示未呈现为其他身份
 	rootedSys
 
-	mu    sync.Mutex // protects relay
-	relay *relay
-	now   func() time.Time
+	// Mutating SFTP requests are already ordered on the stream. Include
+	// desktop entry renames in that ordering, also for cloud exports.
+	entries sync.Mutex
+	pending map[string]*ProjectCreation // watched exclusive creates, protected by entries
+	mu      sync.Mutex                  // protects relay
+	relay   *relay
+	now     func() time.Time
 }
 
 // maxHandles bounds the files and directories a client keeps open.
@@ -241,12 +245,17 @@ func (f writableFile) WriteAt(b []byte, off int64) (int, error) {
 }
 
 func (h *rootedHandlers) openWritable(r *sftp.Request) (writableFile, error) {
+	h.entries.Lock()
+	defer h.entries.Unlock()
 	if !h.cloud && r.Pflags().Creat {
 		h.creating(r.Filepath)
 	}
 	f, err := h.openFile(r)
 	if err != nil {
 		return writableFile{}, err
+	}
+	if len(h.pending) > 0 && r.Pflags().Creat && r.Pflags().Excl {
+		h.created(r.Filepath, f)
 	}
 	return writableFile{File: f, appends: r.Pflags().Append}, nil
 }
@@ -286,6 +295,8 @@ func openMode(r *sftp.Request) (uint32, bool) {
 
 // Filecmd implements sftp.FileCmder.
 func (h *rootedHandlers) Filecmd(r *sftp.Request) error {
+	h.entries.Lock()
+	defer h.entries.Unlock()
 	switch r.Method {
 	case "Setstat":
 		// FSETSTAT: r.Filepath is where the file was opened, which may now be another file.
@@ -315,7 +326,7 @@ func (h *rootedHandlers) Filecmd(r *sftp.Request) error {
 		return h.removalFailed(r.Filepath, h.remove(r))
 	case "Mkdir":
 		h.creating(r.Filepath)
-		return h.mkdir(r)
+		return h.createDirectory(r)
 	case "Symlink":
 		h.creating(r.Target)
 		return h.symlink(r)
@@ -325,6 +336,8 @@ func (h *rootedHandlers) Filecmd(r *sftp.Request) error {
 
 // PosixRename implements sftp.PosixRenameFileCmder.
 func (h *rootedHandlers) PosixRename(r *sftp.Request) error {
+	h.entries.Lock()
+	defer h.entries.Unlock()
 	return h.renaming(r, false)
 }
 

@@ -709,10 +709,10 @@ export function DesktopPane({
               claudeDesktop,
               systemClipboard: () => current.current.systemClipboard,
               clipboardActive: () => clipboardReady.current,
-              syncClipboard: async () => {
+              syncClipboard: async revision => {
                 const clipboard = clipboardRef.current;
                 if (!clipboard || !clipboardReady.current) throw new Error("剪贴板连接尚未就绪");
-                await clipboard.sync();
+                await clipboard.sync(revision);
                 if (!valid() || clipboard !== clipboardRef.current) throw new Error("粘贴实例已切换");
               },
               caretRect: native_input ? (session) => request({ mode: "status", session }) : undefined,

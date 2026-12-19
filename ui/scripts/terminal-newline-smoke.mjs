@@ -7,8 +7,10 @@ for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
   let releaseClipboard;
   const { browser, page, errors } = await createWorkbench({
     mockWebSockets: false,
-    nativeRequest: request => request.action === "clipboardReadContent"
-      ? new Promise(resolve => { releaseClipboard = resolve; }) : null,
+    nativeRequest: request => {
+      if (request.action === "clipboardRevision") return 1;
+      if (request.action === "clipboardReadContent") return new Promise(resolve => { releaseClipboard = resolve; });
+    },
     beforeNavigate: page => page.addInitScript(platform => {
       Object.defineProperty(navigator, "platform", { value: platform });
     }, platform),

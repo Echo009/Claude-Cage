@@ -273,11 +273,11 @@ func connect(lifetime context.Context, p HostProfile, secrets ConnectSecrets, ph
 		return client.DialContext(ctx, "tcp", target)
 	}}
 	jar, _ := cookiejar.New(nil)
-	bound := &sessionTransport{base: transport, jar: jar, origin: manifest.Origin, ctx: life}
+	bound := bindSessionTransport(transport, jar, manifest.Origin, life)
 	var once sync.Once
 	s := &Session{Manifest: manifest.Public(), Transport: bound, Context: life, Origin: manifest.Origin}
 	s.close = func() error {
-		once.Do(func() { cancelLife(); transport.CloseIdleConnections(); client.Close() })
+		once.Do(func() { cancelLife(); bound.closeIdle(); client.Close() })
 		return nil
 	}
 	bound.invalidate = s.Close
@@ -315,12 +315,26 @@ func connect(lifetime context.Context, p HostProfile, secrets ConnectSecrets, ph
 	return s, nil
 }
 
+// A paste can outlive the normal 30 s header timeout. Keep its bounded
+// wait separate without relaxing timeouts or changing the pinned dialer
+// on any other API, including the WebSocket upgrade paths.
+func bindSessionTransport(base *http.Transport, jar http.CookieJar, origin string, life context.Context) *sessionTransport {
+	files := base.Clone()
+	files.ResponseHeaderTimeout = 135 * time.Second
+	return &sessionTransport{base: base, files: files, jar: jar, origin: origin, ctx: life}
+}
+
+func (t *sessionTransport) closeIdle() {
+	t.base.CloseIdleConnections()
+	t.files.CloseIdleConnections()
+}
+
 type sessionTransport struct {
-	base       *http.Transport
-	jar        http.CookieJar
-	origin     string
-	ctx        context.Context
-	invalidate func() error
+	base, files *http.Transport
+	jar         http.CookieJar
+	origin      string
+	ctx         context.Context
+	invalidate  func() error
 }
 
 func (t *sessionTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -346,7 +360,11 @@ func (t *sessionTransport) RoundTrip(request *http.Request) (*http.Response, err
 	for _, cookie := range t.jar.Cookies(req.URL) {
 		req.AddCookie(cookie)
 	}
-	response, err := t.base.RoundTrip(req)
+	transport := t.base
+	if req.Method == http.MethodPost && req.URL.Path == "/api/file-directory" {
+		transport = t.files
+	}
+	response, err := transport.RoundTrip(req)
 	if err != nil {
 		finish()
 		return nil, failure("remote_request_failed", "远程请求中断，请检查连接；已提交的操作不会自动重发")

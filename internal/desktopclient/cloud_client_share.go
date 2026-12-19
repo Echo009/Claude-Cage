@@ -22,10 +22,13 @@ import (
 
 type clientProjectGrant struct {
 	ClientProjectShare
-	session *remotehost.Session
-	cancel  context.CancelFunc
-	done    chan struct{}
-	ready   bool // protected by remoteGateway.mu
+	generation   string
+	entries      *reversesshfs.ProjectEntries
+	grantContext context.Context
+	session      *remotehost.Session
+	cancel       context.CancelFunc
+	done         chan struct{}
+	ready        bool // protected by remoteGateway.mu
 }
 
 func (g *Gateway) clientShareSession(id string) (*remotehost.Session, error) {
@@ -71,6 +74,8 @@ func (s *Endpoint) clientProjectShareRequest(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	switch {
+	case path == "project-shares/files" && r.Method == http.MethodPost:
+		s.clientProjectFiles(w, r, session)
 	case path == "project-shares" && r.Method == http.MethodGet:
 		shares := []ClientProjectShare{}
 		g.mu.Lock()
@@ -188,7 +193,7 @@ func (s *Endpoint) createClientProjectShare(request context.Context, session *re
 	ctx, cancel := context.WithCancel(session.Context)
 	id := RandomToken()[:32]
 	view := ClientProjectShare{ID: id, Path: root, GuestPath: ClientMountRoot + "/" + id, Readonly: readonly}
-	entry := &clientProjectGrant{ClientProjectShare: view, session: session, cancel: cancel, done: make(chan struct{})}
+	entry := &clientProjectGrant{ClientProjectShare: view, generation: RandomToken(), session: session, cancel: cancel, done: make(chan struct{}), entries: &files.Entries, grantContext: ctx}
 	g := s.Remote
 	g.mu.Lock()
 	if ctx.Err() != nil || request.Err() != nil {

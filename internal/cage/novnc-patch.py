@@ -127,6 +127,7 @@ replace_once('    clipboardPasteFrom(text) {', '''    // Cage: serialize the cli
         return this._cageQueueInput(async () => {
             const {value, error} = await pending;
             if (error) throw error;
+            if (value.checkClipboard) await value.checkClipboard();
             if (!valid()) throw new Error('Input target changed');
             if (value.png || value.files || value.fileSelection) return this._cageRunInput(() => pasteImage(value));
             if (pasteText) return this._cageRunInput(() => pasteText(value.text || ''));

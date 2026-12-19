@@ -541,3 +541,73 @@ test("external clipboard revision bumps with identical content or native unchang
     assert.equal(f.sent.length, 1, "native unchanged marker must not send or fail");
   } finally { f.controller.dispose(); }
 });
+
+test("a host-only item clears stale guest text without transmitting its value or accepting a guest echo", async t => {
+  const f = fixture({ initial: { local_only: true, text: "/host-only/secret" } });
+  t.after(() => f.controller.dispose());
+  await settle();
+  assert.deepEqual(f.sent, [{ text: "" }]);
+  await assert.rejects(f.controller.sync());
+  f.guest({ text: "late guest reply" });
+  f.guest({ files: "old-files" });
+  await settle();
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.released, ["old-files"]);
+  assert.match(f.notices.at(-1), /恢复共享/);
+  f.guest({ hello: { version: 1, os: "linux", session: "next", formats: ["text", "png", "files"], available: true } });
+  await settle();
+  assert.deepEqual(f.sent, [{ text: "" }, { text: "" }]);
+  await assert.rejects(f.controller.sync());
+  f.host({ text: "ordinary" });
+  await f.controller.sync();
+  assert.deepEqual(f.sent.at(-1), { text: "ordinary" });
+  f.guest({ text: "new guest reply" });
+  await settle();
+  assert.deepEqual(f.writes, [{ text: "new guest reply" }]);
+});
+
+test("a paste cannot follow a newer clipboard revision while waiting for acknowledgement", async t => {
+  const f = fixture();
+  t.after(() => f.controller.dispose());
+  await settle();
+  f.delayAcks();
+  f.host({ local_only: true });
+  const pending = f.controller.sync();
+  await settle();
+  f.host({ text: "a different selection" });
+  f.acknowledge();
+  await assert.rejects(pending);
+  assert.deepEqual(f.sent.at(-1), { text: "" });
+});
+
+test("a queued path paste cannot publish a later file selection", async t => {
+  const f = fixture({ deferFiles: true, initial: { local_only: true, text: "/host-only" } });
+  t.after(() => f.controller.dispose());
+  await settle();
+  f.host({ files: "different" });
+  await assert.rejects(f.controller.sync(1), /已更改/);
+  assert.deepEqual(f.reads, ["deferred"]);
+  assert.deepEqual(f.sent, [{ text: "" }]);
+  await f.controller.poll();
+  assert.deepEqual(f.reads, ["deferred", "deferred"]);
+  await f.controller.sync(2);
+  assert.deepEqual(f.sent.at(-1), { files: "different" });
+});
+
+test("each new private copy clears stale guest contents even after an empty payload", async t => {
+  const f = fixture({ initial: { text: "" } });
+  t.after(() => f.controller.dispose());
+  await settle();
+  f.host({ local_only: true, text: "/private" });
+  await f.controller.poll();
+  f.guest({ text: "guest selected while protected" });
+  await settle();
+  f.host({ local_only: true, text: "/private" });
+  await f.controller.poll();
+  await f.controller.poll();
+  assert.deepEqual(f.sent, [{ text: "" }, { text: "" }, { text: "" }]);
+  assert.deepEqual(f.writes, []);
+  f.host({ text: "/private" });
+  await f.controller.sync(4);
+  assert.deepEqual(f.sent.at(-1), { text: "/private" });
+});

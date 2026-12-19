@@ -16,7 +16,6 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/lima-vm/sshocker/pkg/reversesshfs"
 	"github.com/pkg/sftp"
 )
 
@@ -64,7 +63,7 @@ func TestProjectSelectionKeepsOneVMAndExistingSessionsOffline(t *testing.T) {
 	}
 }
 
-func startTestProjectShare(t *testing.T, root string) (*sftp.Client, <-chan struct{}) {
+func startTestProjectShare(t *testing.T, root string) (*sftp.Client, *projectShare) {
 	t.Helper()
 	output, requests, err := projectOutputPipe()
 	if err != nil {
@@ -76,20 +75,19 @@ func startTestProjectShare(t *testing.T, root string) (*sftp.Client, <-chan stru
 		requests.Close()
 		t.Fatal(err)
 	}
-	server := projectTransport{output, input}
+	share := &projectShare{transport: projectTransport{output, input}, done: make(chan struct{}), generation: randomToken(), ctx: t.Context()}
 	t.Cleanup(func() { requests.Close(); replies.Close() })
-	done := make(chan struct{})
 	go func() {
-		defer close(done)
-		defer server.Close()
-		_ = reversesshfs.ServeConfined(server, root, false, nil)
+		defer close(share.done)
+		defer share.stop()
+		_ = share.entries.Serve(share.transport, root, nil)
 	}()
 	client, err := sftp.NewClientPipe(replies, requests)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = client.Close(); <-done })
-	return client, done
+	t.Cleanup(func() { _ = client.Close(); <-share.done })
+	return client, share
 }
 
 func TestLiveProjectTransportConfinesReadsAndAllowsGitWrites(t *testing.T) {
