@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"sync"
 	"time"
 
@@ -131,7 +132,7 @@ func (j *Jobs) Close() {
 	}
 }
 
-func (j *Jobs) start(command, shell, dir, stdin string, extraEnv map[string]string, timeout time.Duration) (commandOutput, error) {
+func (j *Jobs) start(cmd *exec.Cmd, stdin string, timeout time.Duration) (commandOutput, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.ctx.Err() != nil {
@@ -175,7 +176,7 @@ func (j *Jobs) start(command, shell, dir, stdin string, extraEnv map[string]stri
 	go func() {
 		defer close(started.done)
 		defer cancel()
-		started.result, started.err = execute(ctx, command, shell, dir, stdin, extraEnv, timeout, started.output)
+		started.result, started.err = execute(ctx, cmd, stdin, timeout, started.output)
 	}()
 	return commandOutput{Job: id, Running: true}, nil
 }

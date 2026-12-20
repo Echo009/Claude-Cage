@@ -81,7 +81,7 @@ function modalSecurityNote(item, tr) {
   if (item.force_ask) return tr("此敏感操作每次均需确认。");
   if (item.target === "remote_to_local") return tr("远程主机「{0}」请求在当前电脑上运行此插件。", host);
   if (item.target === "remote") return tr("将在远程主机「{0}」上运行。", host);
-  if (item.kind === "command") return tr("以当前用户权限在本机运行，可访问本机文件与程序。");
+  if (item.kind === "command") return tr("在本机离线执行，输出可能包含本机时区。联网步骤请使用环境内的 Bash。");
   return tr("以当前用户权限在本机运行。");
 }
 

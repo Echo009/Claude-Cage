@@ -23,15 +23,15 @@ const permissions = {
 const builtIn = {
   commands: {
     title: "主机模式",
-    description: "允许 Claude 直接访问本机文件和软件，优先在本机运行命令。共享项目可直接编辑，环境内的 Bash 仍可使用。",
+    description: "在共享项目中运行离线命令，联网步骤请使用环境内的 Bash。Windows 暂不支持离线命令，Linux 需要 bubblewrap。",
   },
 };
 const toolNotes = {
-  run_command: "在本机任意目录运行命令、启动软件或与其他本机 Agent 协作（支持标准输入与后台任务）",
+  run_command: "在共享项目中运行离线命令",
   command_job: "读取、等待或停止后台运行的本机命令",
   read_local_file: "无需挂载项目，直接读取本机任意文本文件",
-  write_local_file: "无需挂载项目，在本机创建、覆盖或追加文本文件",
-  edit_local_file: "无需挂载项目，精确替换本机文件中的文本",
+  write_local_file: "写入共享项目中的文本文件",
+  edit_local_file: "编辑共享项目中的文本文件",
   list_local_dir: "列出本机任意目录中的文件与子目录",
   search_local_files: "按文件名或内容在本机任意目录中搜索文件",
 };
@@ -752,14 +752,14 @@ function confirmHostMode(onConfirm) {
   return onConfirm({
     title: host ? translate("允许远程主机「{0}」使用主机模式？", host) : "在本机始终允许主机模式？",
     confirm: "始终允许",
-    body: translate("Claude 将以你的系统账户权限在{0}运行命令、启动软件和读写文件。Cage 会记住你的授权，关闭主机模式即可撤回。Claude Code 仍按自己的权限设置确认调用。", host || translate("这台电脑")),
+    body: translate("Claude 可读取{0}上的本地文件，在共享项目中写文件并运行离线命令。命令和子进程限制直接联网，其他插件和系统服务不在此范围内。输出仍可能包含本机时区。关闭主机模式即可撤销授权。", host || translate("这台电脑")),
   });
 }
 
 // Grants shows whether the plugin's tools are asked about on each call or
 // allowed for good. The same grant covers calls from Claude and from the
 // plugin's own pages. The built-in commands plugin (Host Mode) grants
-// computer-wide commands and local file access, while keeping any legacy
+// offline project commands and local file access, while keeping any legacy
 // per-project grants visible so they can still be revoked.
 function Grants({ model, plugin, onConfirm }) {
   const tr = useTranslation();
