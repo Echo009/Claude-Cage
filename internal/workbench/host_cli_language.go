@@ -1,0 +1,98 @@
+package workbench
+
+import (
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/uilocale"
+)
+
+// The terminal follows the host interface preference, independently of the
+// guest locale. Only Cage messages go through this catalog, never guest bytes.
+type cliMessages map[string]string
+
+//go:embed host_cli_messages.json
+var cliCatalog []byte
+
+var cliLanguages = func() map[string]cliMessages {
+	var languages map[string]cliMessages
+	if err := json.Unmarshal(cliCatalog, &languages); err != nil {
+		panic(err)
+	}
+	return languages
+}()
+
+func hostCLIMessages(profile string) cliMessages {
+	return cliLanguages[uilocale.Load(profile).Active(uilocale.Host())]
+}
+
+func (m cliMessages) text(source string) string {
+	if translated, ok := m[source]; ok {
+		return translated
+	}
+	return source
+}
+
+type cliDisplayError struct {
+	error
+	message string
+}
+
+func (e cliDisplayError) Error() string { return e.message }
+func (e cliDisplayError) Unwrap() error { return e.error }
+
+func (m cliMessages) displayError(err error) error {
+	if err == nil || m == nil {
+		return err
+	}
+	if translated, ok := m[err.Error()]; ok {
+		return cliDisplayError{err, translated}
+	}
+	return err
+}
+
+// Jobs carry a redacted diagnostic in the controller's language. Translate
+// known report fields at the CLI boundary without altering the shared job.
+func (m cliMessages) networkError(message string) string {
+	body, ok := strings.CutPrefix(message, "联网检查未通过：")
+	if !ok || m == nil {
+		return message
+	}
+	body, ok = strings.CutSuffix(body, "。外网保持关闭。")
+	if !ok {
+		return message
+	}
+	check, body, ok := strings.Cut(body, "。")
+	if !ok {
+		return message
+	}
+	index := strings.LastIndex(body, "。")
+	if index < 0 {
+		return message
+	}
+	evidence, remedy := body[:index], body[index+len("。"):]
+	return fmt.Sprintf(m.text("联网检查未通过：%s。%s。%s。外网保持关闭。"), m.text(check), m.evidence(evidence), m.text(remedy))
+}
+
+func (m cliMessages) evidence(source string) string {
+	if rest, ok := strings.CutPrefix(source, "环境未能完成代理出口查询（检测通道 HTTP "); ok {
+		if result, ok := strings.CutSuffix(rest, "），尚不能确认代理连接可用"); ok {
+			status, detail, _ := strings.Cut(result, "，")
+			summary := fmt.Sprintf(m.text("环境未能完成代理出口查询（检测通道 HTTP %s），尚不能确认代理连接可用"), status)
+			if detail != "" {
+				summary += ". " + m.text(detail)
+			}
+			return summary
+		}
+	}
+	prefix := ""
+	if rest, ok := strings.CutPrefix(source, "终端已取得出口 IP。"); ok {
+		prefix, source = m.text("终端已取得出口 IP。"), rest
+	}
+	if status, ok := strings.CutPrefix(source, "DNS 检测通道返回 HTTP "); ok {
+		return prefix + fmt.Sprintf(m.text("DNS 检测通道返回 HTTP %s"), status)
+	}
+	return prefix + m.text(source)
+}

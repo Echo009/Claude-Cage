@@ -660,6 +660,19 @@ func (s *Server) terminalNetworkObservation(ctx context.Context, before cage.Gat
 	}
 }
 
+func (sample terminalNetworkSample) proxyFailureEvidence() string {
+	if sample.err != nil {
+		return usererror.Display("读取代理检测结果", sample.err, "请确认环境仍在运行。").Error()
+	}
+	if sample.Egress.Status == 0 {
+		return "环境没有收到代理出口查询的结果，尚不能确认代理连接可用"
+	}
+	if detail := diagnosticFailureDetail(sample.Egress); detail != "" {
+		return fmt.Sprintf("环境未能完成代理出口查询（检测通道 HTTP %d，%s），尚不能确认代理连接可用", sample.Egress.Status, detail)
+	}
+	return fmt.Sprintf("环境未能完成代理出口查询（检测通道 HTTP %d），尚不能确认代理连接可用", sample.Egress.Status)
+}
+
 func (sample terminalNetworkSample) dnsFailureEvidence() string {
 	if sample.dnsErr != nil {
 		return "环境终端未返回完整的 DNS 检查记录"
@@ -1312,17 +1325,7 @@ func (s *Server) runSafetyCheck() (returned error) {
 	if network.proxyVerified {
 		set("proxy_transport", cage.CheckPassed, "终端请求经过 环境网络层的固定检测通道，并由指定代理完成 HTTPS 出口查询；未放开任意网站", "")
 	} else {
-		evidence := fmt.Sprintf("环境未能完成代理出口查询（检测通道 HTTP %d），尚不能确认代理连接可用", network.Egress.Status)
-		if detail := diagnosticFailureDetail(network.Egress); detail != "" {
-			evidence = fmt.Sprintf("环境未能完成代理出口查询（检测通道 HTTP %d，%s），尚不能确认代理连接可用", network.Egress.Status, detail)
-		}
-		if network.Egress.Status == 0 {
-			evidence = "环境没有收到代理出口查询的结果，尚不能确认代理连接可用"
-		}
-		if network.err != nil {
-			evidence = usererror.Display("读取代理检测结果", network.err, "请确认环境仍在运行。").Error()
-		}
-		set("proxy_transport", cage.CheckUnknown, evidence, "在网络与代理设置中确认节点已应用并能连接；再重新检测")
+		set("proxy_transport", cage.CheckUnknown, network.proxyFailureEvidence(), "在网络与代理设置中确认节点已应用并能连接；再重新检测")
 	}
 	dnsBypass, dnsBypassConfirmed := dnsBypassIssue(boundary)
 	dnsConstrained := boundaryErr == nil && !boundary.PublicDNSAnswered && after.Counters.DNSDenied > state.Counters.DNSDenied && dnsBypass == ""
