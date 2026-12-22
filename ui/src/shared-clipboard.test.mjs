@@ -337,6 +337,24 @@ test("text, images and file selections synchronize both ways and do not echo", a
   } finally { f.controller.dispose(); }
 });
 
+test("explicit sync hands the paste the image of its own synchronized version (#1834)", async () => {
+  const f = fixture();
+  try {
+    await settle();
+    f.host({ png: "first PNG" });
+    const synced = await f.controller.sync();
+    // A second image copied right after the sync does not replace this paste.
+    f.host({ png: "second PNG" });
+    await f.controller.poll();
+    assert.deepEqual(synced, { png: "first PNG" });
+    assert.deepEqual(await f.controller.sync(), { png: "second PNG" });
+    f.host({ text: "host text" });
+    assert.deepEqual(await f.controller.sync(), {});
+    f.guest({ png: "guest PNG" }); await settle();
+    assert.deepEqual(await f.controller.sync(), { png: "guest PNG" });
+  } finally { f.controller.dispose(); }
+});
+
 test("a local copy made before a delayed guest write wins", async () => {
   const f = fixture();
   try {

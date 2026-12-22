@@ -41,6 +41,7 @@ type Server struct {
 	desktopViews            displayViewDemand
 	desktopDisplayUpdate    func(bool) error
 	mobileDesktopGuestFiles func(context.Context, string, string, io.Reader, string) (map[string]any, error)
+	guestImageRun           func(context.Context, string, []byte) ([]byte, error)
 	browserViews            displayViewDemand
 	accountBrowserViews     sync.Map // desktop instance ID -> *accountBrowserView
 	accountBrowserUpdate    func(string, bool) error

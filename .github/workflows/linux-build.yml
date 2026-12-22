@@ -121,7 +121,7 @@ jobs:
           )
           npm test --prefix ui
           npm run --prefix ui lint
-          node --test internal/cage/browser-clipboard.test.mjs internal/cage/browser-visibility.test.mjs internal/cage/native-input.test.mjs internal/cage/display-density.test.mjs internal/cage/browser-wheel.test.mjs internal/cage/browser-extensions.test.mjs
+          node --test internal/cage/browser-clipboard.test.mjs internal/cage/browser-visibility.test.mjs internal/cage/native-input.test.mjs internal/cage/display-density.test.mjs internal/cage/browser-wheel.test.mjs internal/cage/browser-editor-terminal.test.mjs internal/cage/browser-extensions.test.mjs
           cc -std=c11 -Wall -Wextra -Werror -o "$RUNNER_TEMP/media-plugins-test" desktop/linux/media-plugins-test.c
           (cd "$RUNNER_TEMP" && ./media-plugins-test)
           cc -std=c11 -Wall -Wextra -Werror -o "$RUNNER_TEMP/shared-clipboard-test" desktop/linux/shared-clipboard-test.c

@@ -16,6 +16,7 @@ import { navigationEntry } from "./browser-history.mjs";
 import { BrowserVisibility, rememberOpener, targetAfterClose } from "./browser-visibility.mjs";
 import { BrowserWheel, createActivitySignal, createPointerProbe } from "./browser-wheel.mjs";
 import { nativeInput } from "./native-input.mjs";
+import { editorTerminal } from "./browser-editor-terminal.mjs";
 import { createDisplaySettings, displayDensity } from "./display-density.mjs";
 import { DownloadManager } from "./browser-downloads.mjs";
 import { UploadManager, uploadLimit } from "./browser-uploads.mjs";
@@ -753,6 +754,14 @@ const server = http.createServer(async (req, res) => {
         if (input.target === "browser" && input.mode !== "cancel" &&
             (input.id !== activeId || !targets.has(input.id))) throw new Error("Input target changed");
         return nativeInput(input);
+      }
+      if (req.url === "/editor-terminal") {
+        const tab = targets.get(input.id);
+        return editorTerminal(input, {
+          active: activeId, url: tab?.url,
+          field: () => nativeInput({ target: "browser", mode: "status" }),
+          evaluate: async expression => (await cdp("Runtime.evaluate", { expression }, await session(input.id))).result.value,
+        });
       }
       const id = input.id || activeId;
       if (!targets.has(id)) throw new Error("Tab no longer exists");

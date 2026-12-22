@@ -17,7 +17,7 @@ export function installRemoteInput(
   container,
   { mode, claudeDesktop = false, systemClipboard = () => true, clipboardActive = () => window.cageSharedClipboardActive,
     syncClipboard = () => window.cageSyncClipboard(), onStatus, onFallback, isActive,
-    insertText, insertComposition, caretRect, surface, inputLabel = "Cage 网页输入", tabId: getTargetId = () => "", pasteContent, preparePaste, setCopyContext, copyText },
+    insertText, insertComposition, caretRect, surface, inputLabel = "Cage 网页输入", tabId: getTargetId = () => "", pasteContent, preparePaste, pasteTerminalImage, setCopyContext, copyText },
 ) {
   const listeners = [],
     handled = new Set(),
@@ -653,11 +653,21 @@ export function installRemoteInput(
       say("正在粘贴…");
       return transport.runKeyAction(async sendKey => {
         const before = await caretRect?.();
-        await syncClipboard();
+        const synced = await syncClipboard();
         const after = await caretRect?.();
         if (disposed || !isActive() || id !== getTargetId() ||
             (before?.available && (!after?.available || before.context !== after.context))) {
           throw new Error("粘贴位置已切换，请回到原输入位置重试");
+        }
+        // A terminal that cannot read the guest clipboard takes the synced
+        // image as a saved file path (#1834). A confirmed terminal that loses
+        // its view throws here; every other field pastes the synced copy.
+        if (typeof synced?.png === "string" && pasteTerminalImage) {
+          if (await pasteTerminalImage(synced.png)) {
+            say("图片已保存到 Cage，路径已插入终端");
+            return;
+          }
+          if (disposed || !isActive() || id !== getTargetId()) throw new Error("粘贴位置已切换，请回到原输入位置重试");
         }
         for (const key of shortcutKeys("v", shift)) await sendKey(...key);
         say("已粘贴");

@@ -86,16 +86,20 @@ export async function readClipboardContent() {
   return { text: await navigator.clipboard.readText() };
 }
 
-export function prepareClipboardPaste(target, id, { windowTarget, valid = () => true } = {}) {
+export function prepareClipboardPaste(target, id, { windowTarget, valid = () => true, terminal = false } = {}) {
   let disposed = false, sent = false;
   const destination = { target, id, pid: windowTarget?.pid, window: windowTarget?.window, surface: windowTarget?.surface };
   const check = () => {
     if (disposed || !valid()) throw new Error("粘贴接收位置已切换，请重新粘贴");
   };
-  const prepared = api("/input/paste/start", destination).then(result => {
+  // A caller that asks also learns whether the field is the built-in
+  // editor's terminal. Its one-time handle, or "" for any other field, goes
+  // with the paste, so the host never binds a terminal focused later.
+  const prepared = api("/input/paste/start", terminal ? { ...destination, terminal: true } : destination).then(result => {
     if (result?.available !== true || typeof result.transfer !== "string" && typeof result.context !== "string")
       throw new Error("客机尚未确认粘贴接收位置，请同步环境组件后重试");
-    return { transfer: result.transfer, context: result.context };
+    const binding = { transfer: result.transfer, context: result.context };
+    return terminal ? { ...binding, handle: typeof result.terminal === "string" ? result.terminal : "" } : binding;
   });
   // Source reading starts independently. A sender using this binding observes
   // preparation errors, and every content path disposes its preparation.
@@ -115,6 +119,9 @@ export function prepareClipboardPaste(target, id, { windowTarget, valid = () => 
       try { return await api(typeof payload.text === "string" ? "/input/text" : "/input/image", { ...payload, ...destination, ...binding }); }
       finally { dispose(); }
     },
+    // A field that could not be bound is not a terminal. send() still
+    // refuses a view that changed after the terminal was confirmed.
+    terminal: () => prepared.then(binding => Boolean(binding.handle), () => false),
     dispose,
   };
 }

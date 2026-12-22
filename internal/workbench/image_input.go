@@ -28,6 +28,45 @@ type imageInputRequest struct {
 	Context  string  `json:"context,omitempty"`
 	Window   uint32  `json:"window,omitempty"`
 	PID      int32   `json:"pid,omitempty"`
+	// Asks a paste start whether the field is the editor's terminal.
+	Terminal bool `json:"terminal,omitempty"`
+	// The one-time terminal handle that start returned, "" for another field.
+	Handle *string `json:"handle,omitempty"`
+}
+
+// The built-in editor's integrated terminal (#1834) runs as cage, without
+// the browser display or a clipboard. An image pasted there is saved where
+// that terminal can read it, and its quoted path is pasted into the same
+// xterm, as in a workbench terminal. The guest names the focused terminal
+// only for the editor's exact origin and the bound input context.
+func (s *Server) editorTerminal(ctx context.Context, token, id, inputContext string) string {
+	if !validInputToken(inputContext) {
+		return ""
+	}
+	body, _ := json.Marshal(map[string]string{"id": id, "context": inputContext, "mode": "check"})
+	data, err := s.guestAPI(ctx, token, "POST", "/editor-terminal", body)
+	var reply struct {
+		Terminal string `json:"terminal"`
+	}
+	// A guest without this route keeps the paste it had.
+	if err != nil || json.Unmarshal(data, &reply) != nil || !validInputToken(reply.Terminal) {
+		return ""
+	}
+	return reply.Terminal
+}
+
+func (s *Server) pasteEditorTerminalImage(ctx context.Context, token string, input imageInputRequest, terminal string, data []byte) (string, error) {
+	result, err := s.guestImage(ctx, "terminal", data)
+	if err != nil {
+		return "", err
+	}
+	// guestImage accepted only an attachment path without quotes or line breaks.
+	path := result["path"].(string)
+	body, _ := json.Marshal(map[string]string{"id": input.ID, "context": input.Context, "mode": "paste", "terminal": terminal, "text": "'" + path + "' "})
+	if _, err = s.guestAPI(ctx, token, "POST", "/editor-terminal", body); err != nil {
+		return "", errors.New("图片已保存到 Cage，但终端已切换，路径未插入。请回到原终端重新粘贴")
+	}
+	return path, nil
 }
 
 func (s *Server) pasteInputStart(w http.ResponseWriter, r *http.Request) {
@@ -69,7 +108,14 @@ func (s *Server) pasteInputStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "图片接收位置尚未聚焦，请点击输入框后重试", http.StatusConflict)
 		return
 	}
-	jsonReply(w, map[string]any{"available": true, "context": state.Context})
+	reply := map[string]any{"available": true, "context": state.Context}
+	if input.Terminal {
+		s.mu.Lock()
+		token := s.credentials.Token
+		s.mu.Unlock()
+		reply["terminal"] = s.editorTerminal(ctx, token, input.ID, state.Context)
+	}
+	jsonReply(w, reply)
 }
 
 func (s *Server) pasteInputCancel(w http.ResponseWriter, r *http.Request) {
@@ -195,6 +241,27 @@ func (s *Server) imageInput(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		// A paste bound at its start keeps that terminal, or that it had none.
+		// Only a caller that did not ask is checked here, just before saving.
+		var terminal string
+		if input.Handle != nil {
+			terminal = *input.Handle
+			if terminal != "" && (!validInputToken(terminal) || !validInputToken(input.Context)) {
+				http.Error(w, "图片接收位置已变化，请重新粘贴", http.StatusConflict)
+				return
+			}
+		} else {
+			terminal = s.editorTerminal(ctx, token, input.ID, input.Context)
+		}
+		if terminal != "" {
+			path, err := s.pasteEditorTerminalImage(ctx, token, input, terminal, data)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			jsonReply(w, map[string]any{"ok": true, "path": path})
+			return
+		}
 		body, _ := json.Marshal(map[string]string{"id": input.ID, "png": base64.StdEncoding.EncodeToString(data), "transfer": input.Transfer})
 		if _, err = s.guestAPI(ctx, token, "POST", "/paste-image", body); err != nil {
 			http.Error(w, "图片未能粘贴，请点击支持图片的输入框后重试；环境组件过旧时请先更新环境", 502)
@@ -237,6 +304,31 @@ func (s *Server) guestImage(ctx context.Context, target string, data []byte) (ma
 	if err != nil {
 		return nil, err
 	}
+	run := s.runGuestImage
+	if s.guestImageRun != nil {
+		run = s.guestImageRun
+	}
+	output, err := run(ctx, script, data)
+	if err != nil {
+		return nil, err
+	}
+	var result map[string]any
+	if json.Unmarshal(output, &result) != nil {
+		return nil, errors.New("图片传递响应无效")
+	}
+	if target == "terminal" {
+		path, ok := result["path"].(string)
+		// A helper started before the environment was updated still answers with
+		// the former data directory.
+		inAttachments := s.linuxPathHasPrefix(path, "/home/cage/.local/share/workbench/attachments/image-") || s.linuxPathHasPrefix(path, "/home/cage/.local/share/cage/attachments/image-")
+		if !ok || !inAttachments || strings.ContainsAny(path, "'\r\n\x00") {
+			return nil, errors.New("图片保存路径无效")
+		}
+	}
+	return result, nil
+}
+
+func (s *Server) runGuestImage(ctx context.Context, script string, data []byte) ([]byte, error) {
 	cmd := s.sshCommand(ctx, "-T", s.sshTarget(), "--", script)
 	cmd.Stdin = bytes.NewReader(data)
 	pipe, err := cmd.StdoutPipe()
@@ -255,18 +347,5 @@ func (s *Server) guestImage(ctx context.Context, target string, data []byte) (ma
 	if err = cmd.Wait(); err != nil {
 		return nil, errors.New("图片未能传入 Cage，请确认目标已打开并支持图片；环境组件过旧时请先更新环境")
 	}
-	var result map[string]any
-	if json.Unmarshal(output, &result) != nil {
-		return nil, errors.New("图片传递响应无效")
-	}
-	if target == "terminal" {
-		path, ok := result["path"].(string)
-		// A helper started before the environment was updated still answers with
-		// the former data directory.
-		inAttachments := s.linuxPathHasPrefix(path, "/home/cage/.local/share/workbench/attachments/image-") || s.linuxPathHasPrefix(path, "/home/cage/.local/share/cage/attachments/image-")
-		if !ok || !inAttachments || strings.ContainsAny(path, "'\r\n\x00") {
-			return nil, errors.New("图片保存路径无效")
-		}
-	}
-	return result, nil
+	return output, nil
 }

@@ -19,7 +19,8 @@ export const clipboardReconnectDelay = failures => Math.min(1500 * 2 ** Math.max
 export function shareClipboard({ connect, native, onStatus, setActive, interval = 300, schedule = setTimeout, isVisible = () => true }) {
   let socket, timer, retry, disposed = false, revision, generation = 0, guestReady = false, guestSession, failures = 0;
   let visible = Boolean(isVisible());
-  let polling, writes = Promise.resolve(), lastPayload = "", serial = 0, errorShown = false, acknowledgedRevision;
+  // lastPNG is the image string of lastPayload, kept by reference.
+  let polling, writes = Promise.resolve(), lastPayload = "", lastPNG, serial = 0, errorShown = false, acknowledgedRevision;
   // A host copy that was read but never reached the guest. The native side
   // may already count it as seen, so the next read asks for it in full.
   let undelivered = false;
@@ -42,7 +43,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
   const invalidateSession = () => {
     generation++; sessionGeneration++;
     sessionController.abort(); sessionController = new AbortController();
-    guestReady = false; revision = undefined; acknowledgedRevision = undefined; deferredFiles = undefined; lastPayload = "";
+    guestReady = false; revision = undefined; acknowledgedRevision = undefined; deferredFiles = undefined; lastPayload = ""; lastPNG = undefined;
     polling = undefined; writes = Promise.resolve();
     for (const pending of acknowledgements.values()) pending.reject();
     acknowledgements.clear();
@@ -112,6 +113,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
       if (deferred) deferredFiles = value.revision;
       else acknowledgedRevision = value.revision;
       lastPayload = encoded;
+      lastPNG = content.png;
       undelivered = false;
       setActive(true);
       errorShown = false;
@@ -120,7 +122,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
       if (disposed || socket !== currentSocket || session !== sessionGeneration) return;
       warn();
       setActive(false);
-      revision = undefined; lastPayload = ""; undelivered = true;
+      revision = undefined; lastPayload = ""; lastPNG = undefined; undelivered = true;
       currentSocket.close();
       throw new Error("Clipboard synchronization failed");
     } finally { releaseFiles(); }
@@ -169,6 +171,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
       revision = result.revision;
       acknowledgedRevision = result.revision;
       lastPayload = JSON.stringify(content);
+      lastPNG = content.png;
       onStatus(content.files ? "文件已复制到本机，可在本机粘贴" : "已复制到本机");
     }).catch(() => {
       if (session === sessionGeneration) warn();
@@ -183,7 +186,7 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
   };
   const open = () => {
     if (disposed) return;
-    revision = undefined; deferredFiles = undefined; lastPayload = ""; guestReady = false;
+    revision = undefined; deferredFiles = undefined; lastPayload = ""; lastPNG = undefined; guestReady = false;
     socket = connect();
     const connection = socket;
     socket.onopen = () => {
@@ -229,7 +232,10 @@ export function shareClipboard({ connect, native, onStatus, setActive, interval 
       const current = await waitForSession(native("clipboardRevision"), signal);
       requireSession(signal);
       if (typeof current !== "number") throw new Error("无法确认当前剪贴板版本，请重新粘贴。");
-      if (current === acknowledgedRevision && sequence === generation && pendingWrites === writes) return;
+      // Both clipboards now hold lastPayload. A paste target that cannot
+      // read the guest clipboard receives this synced image, never a later copy.
+      if (current === acknowledgedRevision && sequence === generation && pendingWrites === writes)
+        return typeof lastPNG === "string" ? { png: lastPNG } : {};
     }
     throw new Error("剪贴板尚未同步，请重新复制后重试");
   }, dispose() {

@@ -133,6 +133,7 @@ function fixture(native = false, browserComposition = false, options = {}) {
       clipboardActive: options.clipboardActive,
       syncClipboard: options.syncClipboard,
       preparePaste: options.preparePaste,
+      pasteTerminalImage: options.pasteTerminalImage,
       copyText: options.copyText,
       onStatus: (t) => statuses.push(t),
       onFallback: options.onFallback || (() => {}),
@@ -328,6 +329,39 @@ test("web workbench reads the clipboard for non-Latin paste without a native bri
     assert.equal(f.reads(), 1);
     assert.deepEqual(f.pastes, ["中文🙂"]);
   } finally { f.controller.dispose(); }
+});
+
+test("a synced image goes to the editor terminal as a path; other pastes keep the guest shortcut (#1834)", async () => {
+  const pasteV = keys => keys.some(([sym, code, down]) => sym === 0x76 && code === "KeyV" && down);
+  const cases = [
+    { synced: { png: "first PNG" }, terminal: async () => true, shortcut: false, status: "路径已插入终端" },
+    { synced: { png: "first PNG" }, terminal: async () => false, shortcut: true },
+    { synced: {}, shortcut: true, probe: false },
+    { synced: undefined, shortcut: true, probe: false },
+    // An ordinary field whose view changed during the probe gets no shortcut.
+    { synced: { png: "first PNG" }, terminal: async f => { f.setTabId("tab-2"); return false; }, shortcut: false, status: "粘贴位置已切换" },
+    // A confirmed terminal that lost its view stops instead of pasting elsewhere.
+    { synced: { png: "first PNG" }, terminal: async () => { throw new Error("粘贴接收位置已切换，请重新粘贴"); }, shortcut: false, status: "粘贴接收位置已切换" },
+  ];
+  for (const c of cases) {
+    const images = [];
+    let f;
+    f = fixture(true, false, {
+      clipboardActive: () => true,
+      syncClipboard: async () => c.synced,
+      pasteTerminalImage: async png => { images.push(png); return c.terminal(f); },
+    });
+    try {
+      f.setMode("native");
+      f.key("keydown", "v", "KeyV", { ctrlKey: true });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(pasteV(f.keys), c.shortcut, JSON.stringify(c.synced));
+      // The terminal receives the synced image, never a fresh clipboard read.
+      assert.deepEqual(images, c.probe === false ? [] : ["first PNG"]);
+      assert.equal(f.reads(), 0);
+      if (c.status) assert.ok(f.statuses.some(text => text.includes(c.status)), f.statuses.join());
+    } finally { f.controller.dispose(); }
+  }
 });
 
 test("a paste waits for clipboard sync and refuses another field at the same coordinates", async () => {
