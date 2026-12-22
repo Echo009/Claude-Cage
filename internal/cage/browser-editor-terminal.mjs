@@ -21,7 +21,7 @@ const focusedTerminal = `(() => {
 export function terminalCheck(handle) {
   return `(() => {
   const field = ${focusedTerminal};
-  globalThis.cageEditorTerminal = field ? { handle: ${JSON.stringify(handle)}, field } : undefined;
+  globalThis.pendingEditorTerminalPaste = field ? { handle: ${JSON.stringify(handle)}, field } : undefined;
   return Boolean(field);
 })()`;
 }
@@ -29,8 +29,8 @@ export function terminalCheck(handle) {
 // xterm reads text/plain from a paste event and honours bracketed paste.
 export function terminalPaste(handle, text) {
   return `(() => {
-  const field = ${focusedTerminal}, held = globalThis.cageEditorTerminal;
-  globalThis.cageEditorTerminal = undefined;
+  const field = ${focusedTerminal}, held = globalThis.pendingEditorTerminalPaste;
+  globalThis.pendingEditorTerminalPaste = undefined;
   if (!field || held?.handle !== ${JSON.stringify(handle)} || held.field !== field) return false;
   const data = new DataTransfer();
   data.setData("text/plain", ${JSON.stringify(text)});
