@@ -10,7 +10,7 @@ internal sealed class NativeInput : TextBox
 {
     private readonly Action<Dictionary<string, object?>> publish;
     private string owner = "";
-    private bool composing, resetting;
+    private bool composing, resetting, imeResidue;
     private Keys lastKey;
     private bool emittedCharForLastKey;
     private bool repeating;
@@ -152,7 +152,17 @@ internal sealed class NativeInput : TextBox
     protected override void OnTextChanged(EventArgs e)
     {
         base.OnTextChanged(e);
-        if (!composing && !resetting && Text.Length > 0) Clear();
+        if (Text.Length == 0) { imeResidue = false; return; }
+        // Text the control kept during a composition was delivered by the
+        // composition events; it is only cleared afterwards.
+        if (composing) { imeResidue = true; return; }
+        if (resetting) return;
+        // A text service, such as the Win+; emoji panel, can write committed
+        // text into the control without WM_CHAR or a composition result.
+        var text = Text;
+        var residue = imeResidue;
+        Clear();
+        if (!residue) Emit("input", text);
     }
     private static bool IsCommand(Keys key) => key is Keys.Enter or Keys.Tab or Keys.Back or Keys.Delete or Keys.Escape or
         Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.PageUp or Keys.PageDown or
@@ -264,6 +274,9 @@ internal sealed class NativeInput : TextBox
         // The control participates in native text services but paints no text.
         if (message.Msg == 0xf) { ValidateRect(Handle, IntPtr.Zero); message.Result = IntPtr.Zero; return; }
         base.WndProc(ref message);
+        // A composition ended without a result, such as one cancelled with
+        // Escape, can leave its text here. Text written next is new input.
+        if (message.Msg == End && !composing && Text.Length > 0) Clear();
         if (owner.Length > 0 && message.Msg is Start or Composition or 0x7 or 0x5 or 0x3)
             PositionCandidates();
         if (IsHandleCreated) HideCaret(Handle);

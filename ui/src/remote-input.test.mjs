@@ -141,11 +141,11 @@ function fixture(native = false, browserComposition = false, options = {}) {
       insertText: options.insertText || (async (text) => {
         texts.push(text);
       }),
-      insertComposition: browserComposition ? async (id, value) => {
+      insertComposition: options.insertComposition || (browserComposition ? async (id, value) => {
         if (id !== currentTabId) throw new Error("Input target changed");
         compositions.push({ id, ...value });
         return options.compositionResult?.();
-      } : null,
+      } : null),
       tabId: () => currentTabId,
       caretRect: options.caretRect || (browserComposition ? async () => ({
         available: true, context: "a".repeat(32), rect: [240, 120, 0, 24],
@@ -649,6 +649,179 @@ test("Win32 browser input combines a phrase without moving it to a new tab (#155
     await clock.advance(8);
     assert.deepEqual(f.texts, ["今天天气很好", "中文"]);
     assert.ok(f.statuses.some(text => text.includes("输入位置已切换")));
+  } finally { f.controller.dispose(); }
+});
+
+// The guest bridge (native-ime.py) behind the serialized RFB input queue
+// (novnc-patch.py): a rejected request also rejects input queued behind it.
+function guestComposition() {
+  const guest = { context: "a".repeat(32), available: true, fail: "", session: "", sequence: -1, requests: [], committed: [] };
+  let chain = null;
+  guest.insertComposition = (_id, value) => {
+    const result = (chain || Promise.resolve()).then(async () => {
+      guest.requests.push(value.mode);
+      if (value.mode === "cancel") return { available: false };
+      // A transport failure leaves the guest field as it was.
+      if (guest.fail) { const message = guest.fail; guest.fail = ""; throw new Error(message); }
+      // views.jsx rejects an answer without an editable field.
+      if (!guest.available) throw new Error("输入位置已失去焦点，请重新输入");
+      if (value.mode === "begin") {
+        if (value.context !== guest.context) throw new Error("Input target changed");
+        Object.assign(guest, { session: value.session, sequence: value.sequence });
+        return { available: true, context: guest.context };
+      }
+      if (value.session !== guest.session || value.sequence <= guest.sequence) throw new Error("Input session expired");
+      guest.sequence = value.sequence;
+      if (value.mode === "commit") { guest.session = ""; guest.committed.push(value.text); }
+      return { available: true, context: guest.context };
+    });
+    chain = result;
+    const clear = () => { if (chain === result) chain = null; };
+    result.then(clear, clear);
+    return result;
+  };
+  guest.caretRect = async () => guest.available
+    ? { available: true, context: guest.context, rect: [240, 120, 0, 24] } : { available: false };
+  return guest;
+}
+
+function nativeGuestFixture() {
+  const clock = fakeClock(), guest = guestComposition();
+  let owner;
+  const f = fixture(true, true, {
+    ...clock,
+    insertComposition: guest.insertComposition,
+    caretRect: guest.caretRect,
+    surface: { width: 800, height: 600, getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }) },
+    native: async (name, value) => {
+      if (name === "remoteInput" && value.operation === "activate") owner = value.owner;
+      return true;
+    },
+  });
+  const native = (kind, text) => f.win.dispatchEvent(new CustomEvent("cage-native-input", { detail: { kind, owner, text } }));
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  return { f, clock, guest, native, settle, owner: () => owner };
+}
+
+test("an emoji panel commit reaches the field once after its cached context was replaced (#1922)", async () => {
+  const { f, clock, guest, native, settle, owner } = nativeGuestFixture();
+  try {
+    f.win.chrome = { webview: {} };
+    f.win.cageNativeIMEAvailable = true;
+    f.rfb.focus();
+    await clock.advance(0);
+    assert.ok(owner(), "the browser must use the native input control");
+    // The guest replaced the field context after the last caret reading.
+    guest.context = "b".repeat(32);
+    // Win+; commits the selection as a composition whose result follows at once.
+    native("compositionstart");
+    native("compositionend", "😂");
+    await settle();
+    await clock.advance(8);
+    // The commit queued behind the rejected begin never ran; the text is
+    // committed once in a session the guest validates for the new context.
+    assert.deepEqual(guest.requests, ["begin", "begin", "commit"]);
+    assert.deepEqual(guest.committed, ["😂"]);
+    assert.deepEqual(f.texts, [], "the text must not bypass the guest's field validation");
+    assert.deepEqual(f.statuses, []);
+
+    // The Chinese IME then composes in the same field as before.
+    native("compositionstart");
+    native("compositionupdate", "n");
+    native("compositionupdate", "ni");
+    native("compositionend", "你");
+    await settle();
+    await clock.advance(8);
+    assert.deepEqual(guest.requests.slice(3), ["begin", "update", "update", "commit"]);
+    assert.deepEqual(guest.committed, ["😂", "你"]);
+    assert.deepEqual(f.texts, []);
+    assert.deepEqual(f.statuses, []);
+  } finally { f.controller.dispose(); }
+});
+
+test("a rejected composition begin sends no further updates and keeps its text in its tab (#1922)", async () => {
+  const { f, clock, guest, native, settle } = nativeGuestFixture();
+  try {
+    f.win.chrome = { webview: {} };
+    f.win.cageNativeIMEAvailable = true;
+    f.rfb.focus();
+    await clock.advance(0);
+    guest.context = "b".repeat(32);
+    native("compositionstart");
+    await settle();
+    for (const text of ["z", "zh", "zho", "zhon"]) native("compositionupdate", text);
+    native("compositionend", "中");
+    await settle();
+    await clock.advance(8);
+    assert.deepEqual(guest.requests, ["begin", "begin", "commit"], "an expired session must not be updated or committed");
+    assert.deepEqual(guest.committed, ["中"]);
+    assert.deepEqual(f.texts, []);
+    assert.deepEqual(f.statuses, []);
+
+    // A tab switched before the guest answers does not receive the text.
+    guest.context = "c".repeat(32);
+    native("compositionstart");
+    native("compositionend", "🙂");
+    f.setTabId("tab-2");
+    await settle();
+    await clock.advance(8);
+    assert.deepEqual(guest.committed, ["中"]);
+    assert.deepEqual(f.texts, []);
+    assert.ok(f.statuses.includes("Input target changed"));
+  } finally { f.controller.dispose(); }
+});
+
+for (const interruption of ["click", "owner revoked", "key"]) {
+  test(`a rejected emoji commit is dropped after a ${interruption} in the same tab (#1922)`, async () => {
+    const { f, clock, guest, native, settle } = nativeGuestFixture();
+    try {
+      f.win.chrome = { webview: {} };
+      f.win.cageNativeIMEAvailable = true;
+      f.rfb.focus();
+      await clock.advance(0);
+      guest.context = "b".repeat(32);
+      native("compositionstart");
+      native("compositionend", "🙂");
+      // Before the guest rejects the begin, input moves on.
+      if (interruption === "click") { f.armCopy(); guest.context = "c".repeat(32); }
+      if (interruption === "owner revoked") native("deactivated");
+      if (interruption === "key") f.key("keydown", "Enter", "Enter");
+      await settle();
+      await clock.advance(12);
+      assert.deepEqual(f.texts, []);
+      assert.deepEqual(guest.committed, []);
+      assert.deepEqual(guest.requests, ["begin"]);
+      assert.ok(f.statuses.includes("Input target changed"), "the user must learn the text was not entered");
+    } finally { f.controller.dispose(); }
+  });
+}
+
+test("a begin rejected without a replaced editable context is never sent again (#1922)", async () => {
+  const { f, clock, guest, native, settle } = nativeGuestFixture();
+  try {
+    f.win.chrome = { webview: {} };
+    f.win.cageNativeIMEAvailable = true;
+    f.rfb.focus();
+    await clock.advance(0);
+    // A transport failure: the guest still reports the context it was given.
+    guest.fail = "Input fence timed out";
+    native("compositionstart");
+    native("compositionend", "🙂");
+    await settle();
+    await clock.advance(12);
+    assert.deepEqual(guest.requests, ["begin"]);
+    assert.deepEqual(f.statuses, ["Input fence timed out"]);
+
+    // A field that can no longer take text, such as a password field.
+    guest.available = false;
+    native("compositionstart");
+    native("compositionend", "你");
+    await settle();
+    await clock.advance(12);
+    assert.deepEqual(guest.requests, ["begin", "begin"]);
+    assert.deepEqual(guest.committed, []);
+    assert.deepEqual(f.texts, []);
+    assert.equal(f.statuses.at(-1), "输入位置已失去焦点，请重新输入");
   } finally { f.controller.dispose(); }
 });
 

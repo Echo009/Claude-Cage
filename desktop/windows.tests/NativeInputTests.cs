@@ -169,6 +169,35 @@ internal static class NativeInputTests
         if (!GetKeyboardState(restored)) throw new Win32Exception(Marshal.GetLastWin32Error());
         Check(original.SequenceEqual(restored), "test thread keyboard state was not restored");
 
+        // The Win+; emoji panel can write its selection straight into the
+        // control (#1922). It reaches the same owner once, whole, and the
+        // control is left empty for the next IME composition.
+        foreach (var emoji in new[] { "\U0001F602", "\U0001F468‍\U0001F469‍\U0001F467", "\U0001F44D\U0001F3FD" })
+        {
+            events.Clear();
+            input.Text = emoji;
+            Check(events.Count == 1 && Equals(events[0]["kind"], "input") && Equals(events[0]["text"], emoji) &&
+                Equals(events[0]["owner"], owner), "text written into the native control was dropped or changed");
+            Check(input.Text.Length == 0, "native control kept delivered text");
+        }
+        // Text the control kept during a composition is not committed, and a
+        // composition ended without a result does not swallow the next emoji.
+        var wndProc = typeof(NativeInput).GetMethod("WndProc", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        void Ime(int message) => wndProc.Invoke(input, [Message.Create(input.Handle, message, IntPtr.Zero, IntPtr.Zero)]);
+        events.Clear();
+        Ime(0x10d);
+        input.Text = "ni";
+        Ime(0x10e);
+        Check(events.Count == 2 && Equals(events[0]["kind"], "compositionstart") &&
+            Equals(events[1]["kind"], "compositionend") && Equals(events[1]["text"], ""),
+            "text left by a composition was sent as committed text");
+        Check(input.Text.Length == 0, "native control kept composition residue");
+        events.Clear();
+        input.Text = "\U0001F642";
+        Check(events.Count == 1 && Equals(events[0]["kind"], "input") && Equals(events[0]["text"], "\U0001F642"),
+            "an emoji written after a cancelled composition was dropped");
+        Check(input.Text.Length == 0, "native control kept delivered text");
+
         // The fixture window is never in the foreground, so losing focus here
         // is a switch to another window, as with Alt+Tab.
         var lostFocus = typeof(Control).GetMethod("OnLostFocus", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -208,7 +237,7 @@ internal static class NativeInputTests
             owner, operation = "caret", x = 0, y = 0, height = 24,
         }), web, 1, out returnedFocus), "a released owner must not update native input");
         Check(!returnedFocus, "a stale owner must not confirm focus return");
-        Console.WriteLine($"Windows native input: {assertions} assertions passed; CapsLock on/off, Shift combinations, printable/command down/up, window switch, thread state restored.");
+        Console.WriteLine($"Windows native input: {assertions} assertions passed; CapsLock on/off, Shift combinations, printable/command down/up, direct text writes, window switch, thread state restored.");
     }
 
     [DllImport("user32.dll", SetLastError = true)]

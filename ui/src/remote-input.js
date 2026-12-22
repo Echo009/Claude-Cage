@@ -101,6 +101,7 @@ export function installRemoteInput(
     });
   };
   const deactivateNative = (returnFocus = false) => {
+    interruptions++;
     const owner = nativeOwner;
     const handoff = owner && returnFocus && window.chrome?.webview
       ? { tabId: nativeTarget }
@@ -248,6 +249,7 @@ export function installRemoteInput(
     container,
     "pointerdown",
     (event) => {
+      interruptions++;
       acted();
       flushText();
       caretKnown = false;
@@ -287,6 +289,7 @@ export function installRemoteInput(
   };
   const commit = (text) => {
     if (disposed || !isActive() || !text) return;
+    interruptions++;
     if (pendingText && pendingTarget !== getTargetId()) flushText();
     if (!webviewComposition() && !(nativeOwned && window.chrome?.webview)) {
       flushText();
@@ -342,6 +345,39 @@ export function installRemoteInput(
     forgetSymbol(entry);
     return entry.state === "committed" || !symbolTargetValid(entry);
   };
+  // The guest keeps a composition only after accepting its begin. A cached
+  // reading can name a field context the guest has since replaced (#1922).
+  // Clicks, focus changes and later input end the claim of such a
+  // composition's text to the field.
+  let compositionEntry = null, interruptions = 0;
+  const deliverRejected = (entry) => {
+    if (!entry.failed || entry.text === undefined || entry.context === undefined || entry.done) return;
+    entry.done = true;
+    if (!entry.text || disposed) return;
+    if (!entry.context || entry.interruptions !== interruptions || !focused() ||
+        entry.target !== getTargetId() || entry.owner !== nativeOwner) { say(entry.error); return; }
+    // The guest validates the field again; no other path inserts the text.
+    const session = crypto.randomUUID().replaceAll("-", "");
+    insertComposition(entry.target, { session, sequence: 0, mode: "begin", context: entry.context }).catch(() => {});
+    insertComposition(entry.target, { session, sequence: 1, mode: "commit", text: entry.text, selectionStart: 0, selectionEnd: 0 })
+      .catch(error => say(error.message || entry.error));
+  };
+  const rejectBegin = (entry, context, error) => {
+    entry.failed = true;
+    entry.error = error?.message || "输入位置已切换，请重新输入";
+    if (entry.session === compositionSession) {
+      // Later updates and the commit would only expire in the guest.
+      compositionSession = "";
+      previewContext = "";
+      showPreedit();
+    }
+    void syncCaret();
+    // Only a reading showing that the guest replaced the rejected context
+    // names a field. Other failures leave the text undelivered.
+    Promise.resolve(caretRect?.("")).then(value => {
+      entry.context = value?.available && !value.password && value.context && value.context !== context ? value.context : "";
+    }, () => { entry.context = ""; }).then(() => deliverRejected(entry));
+  };
   const queueComposition = (value) => {
     const targetId = compositionTarget;
     if (!insertComposition || !compositionSession || !targetId || disposed ||
@@ -349,7 +385,12 @@ export function installRemoteInput(
     // Reserve the shared RFB input queue in this event handler. Deferring this
     // call to another promise would let the next Enter overtake the commit.
     const session = compositionSession;
-    insertComposition(targetId, { session, sequence: compositionSequence++, ...value }).then(result => {
+    const request = insertComposition(targetId, { session, sequence: compositionSequence++, ...value });
+    if (value.mode === "begin") {
+      compositionEntry = { session, target: targetId, owner: nativeOwner, accepted: request.then(() => true, () => false) };
+    }
+    const entry = compositionEntry?.session === session ? compositionEntry : null;
+    request.then(result => {
       // Wait for the guest to validate the focused field before showing any
       // local text. A cached caret can still describe the previous field.
       if (value.mode === "begin" && composing && session === compositionSession &&
@@ -358,8 +399,12 @@ export function installRemoteInput(
         showPreedit();
       }
     }).catch((error) => {
-        if (!disposed && value.mode !== "cancel")
+      if (value.mode === "begin") { if (!disposed && entry) rejectBegin(entry, value.context, error); return; }
+      // Requests of a rejected begin fail with it; its entry reports the text.
+      void (entry?.accepted ?? Promise.resolve(true)).then((ok) => {
+        if (ok && !disposed && value.mode !== "cancel")
           say(error.message || "输入法组合文字未能同步");
+      });
     });
   };
   const resetComposition = () => {
@@ -370,9 +415,11 @@ export function installRemoteInput(
     showPreedit();
     compositionTarget = "";
     compositionSession = "";
+    compositionEntry = null;
     target.value = "";
   };
   const startComposition = () => {
+    interruptions++;
     acted();
     flushText();
     // A click can move guest focus to a field whose input context replaces
@@ -386,6 +433,7 @@ export function installRemoteInput(
     cancelSymbols();
     composing = true;
     compositionTarget = getTargetId();
+    compositionEntry = null;
     if (insertComposition && !afterClick && caretState?.context && caretState.target === compositionTarget &&
         Date.now() - caretState.time < caretFreshFor) {
       compositionSession = crypto.randomUUID().replaceAll("-", "");
@@ -406,8 +454,15 @@ export function installRemoteInput(
     if (composing && late && symbolAnswer.test(text)) {
       if (compositionSession) queueComposition({ mode: "cancel" });
     } else if (composing) {
+      const entry = compositionEntry;
       if (compositionSession) queueComposition({ mode: "commit", text, selectionStart: 0, selectionEnd: 0 });
-      else if (compositionTarget === getTargetId()) commit(text);
+      // A composition whose begin was rejected never commits locally.
+      else if (!entry && compositionTarget === getTargetId()) commit(text);
+      if (entry) {
+        entry.text = text;
+        entry.interruptions = interruptions;
+        deliverRejected(entry);
+      }
     }
     resetComposition();
     void syncCaret();
@@ -446,6 +501,7 @@ export function installRemoteInput(
     flushText();
     cancelSymbols();
     if (nativeOwned) return;
+    interruptions++;
     if (composing && compositionSession) queueComposition({ mode: "cancel", text: "", selectionStart: 0, selectionEnd: 0 });
     resetComposition();
   });
@@ -461,6 +517,7 @@ export function installRemoteInput(
     const value = event.detail;
     if (disposed || !value || value.owner !== nativeOwner) return;
     if (value.kind === "deactivated") {
+      interruptions++;
       nativeOwned = false;
       nativeOwner = "";
       if (composing && compositionSession) queueComposition({ mode: "cancel" });
@@ -523,6 +580,7 @@ export function installRemoteInput(
     return keys;
   };
   const chord = (key, shift = false) => {
+    interruptions++;
     flushText();
     shortcutKeys(key, shift).forEach(value => transport.sendKey(...value));
   };
@@ -605,6 +663,7 @@ export function installRemoteInput(
   };
   const paste = (text) => {
     if (disposed) return false;
+    interruptions++;
     flushText();
     pending++;
     say("正在粘贴…");
@@ -623,6 +682,7 @@ export function installRemoteInput(
   };
   const receive = (content, preparation = preparePaste?.()) => {
     if (disposed || !isActive()) { preparation?.dispose(); return; }
+    interruptions++;
     flushText();
     pending++;
     say("正在传递剪贴板内容…");
@@ -647,6 +707,7 @@ export function installRemoteInput(
   };
   const readAndPaste = (shift = false) => {
     if (disposed || !isActive()) return;
+    interruptions++;
     flushText();
     if (sharedClipboard()) {
       const id = getTargetId();
@@ -734,6 +795,8 @@ export function installRemoteInput(
     "keydown",
     (event) => {
       focusHandoff = null;
+      // Keys after a composition follow its text; see deliverRejected.
+      if (!composing && !event.isComposing && event.keyCode !== 229 && event.key !== "Process") interruptions++;
       if (pendingText && (composing || event.isComposing || event.metaKey || event.ctrlKey ||
           [...(event.key || "")].length !== 1 || event.key.codePointAt(0) <= 127)) flushText();
       if (!focused()) return;
