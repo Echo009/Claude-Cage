@@ -1,8 +1,11 @@
 package reversesshfs
 
 import (
+	"strings"
+
 	"github.com/pkg/sftp"
 	"golang.org/x/sys/unix"
+	"golang.org/x/text/unicode/norm"
 )
 
 func statVFS(st *unix.Statfs_t) *sftp.StatVFS {
@@ -57,4 +60,51 @@ func cloudOpenat(fd int, name string, flags int, mode uint32) (int, error) {
 		return -1, err
 	}
 	return next, nil
+}
+
+func (s rootedSys) rootAvailable() bool {
+	var st unix.Statfs_t
+	return unix.Fstatfs(s.rootFD, &st) == nil && st.Flags&unix.MNT_LOCAL != 0
+}
+
+func statEntry(fd int, base string, st *unix.Stat_t) error {
+	return unix.Fstatat(fd, base, st, unix.AT_SYMLINK_NOFOLLOW)
+}
+
+// Do not stat an automount to discover what it points to. On Darwin, crossing
+// a mount is normally detected only after openat, so also exclude nested
+// remote mounts before inspecting any names below the export.
+func localProjectPath(directory string) bool {
+	n, err := unix.Getfsstat(nil, unix.MNT_NOWAIT)
+	if err != nil || n <= 0 {
+		return false
+	}
+	mounts := make([]unix.Statfs_t, n+8)
+	n, err = unix.Getfsstat(mounts, unix.MNT_NOWAIT)
+	if err != nil || n <= 0 || n >= len(mounts) {
+		return false
+	}
+	for _, m := range mounts[:n] {
+		if m.Flags&unix.MNT_LOCAL != 0 && m.Flags&unix.MNT_AUTOMOUNTED == 0 && unix.ByteSliceToString(m.Fstypename[:]) != "autofs" {
+			continue
+		}
+		if overlapsRemote(directory, unix.ByteSliceToString(m.Mntonname[:])) {
+			return false
+		}
+	}
+	return true
+}
+
+func overlapsRemote(directory, mount string) bool {
+	normalize := func(s string) string {
+		p := strings.ToLower(norm.NFD.String(s))
+		// Firmlinks expose the data volume under both spellings.
+		p = strings.TrimRight(p, "/") + "/"
+		if rest, ok := strings.CutPrefix(p, "/system/volumes/data/"); ok {
+			return "/" + rest
+		}
+		return p
+	}
+	d, m := normalize(directory), normalize(mount)
+	return strings.HasPrefix(d, m) || strings.HasPrefix(m, d)
 }

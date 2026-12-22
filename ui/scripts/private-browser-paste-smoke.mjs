@@ -15,12 +15,13 @@ const { browser, page, state, errors } = await createWorkbench({
   },
   async beforeNavigate(page, state) {
     state.status.ready = state.status.vm_running = true;
-    state.status.guest_system = state.account.guest_system = "macos";
     state.tabs = [
       { id: "input-one", kind: "web", title: "输入测试一", url: "https://one.example.test" },
       { id: "input-two", kind: "web", title: "输入测试二", url: "https://two.example.test" },
     ];
     state.active = "input-one";
+    // The sidebar opens an account desktop. Target the workbench web tab directly.
+    state.status.host_cli_browser = { id: "paste-test", tab: state.active };
     await page.route("**/api/browser/tabs", route => route.fulfill({ json: {
       tabs: state.tabs, active: state.active, capabilities: { nativeClipboard: true, systemClipboard: false },
     } }));
@@ -50,7 +51,6 @@ async function until(predicate) {
   assert(predicate(), "expected private clipboard operation did not arrive");
 }
 try {
-  await page.getByRole("button", { name: "打开浏览器", exact: true }).click();
   await page.getByText("正在连接画面", { exact: true }).waitFor({ state: "hidden" });
   await page.waitForFunction(() => window.cageSharedClipboardActive === true);
   const canvas = page.locator(".browser-lane .remote-canvas canvas");
@@ -58,8 +58,9 @@ try {
   display.stats.keys.length = 0;
   await page.keyboard.press("Meta+f");
   await until(() => display.stats.keys.some(key => key.symbol === 102 && !key.down));
-  assert(display.stats.keys.some(key => key.symbol === 0xffeb && key.down));
-  assert(!display.stats.keys.some(key => key.symbol === 0xffe3));
+  assert(display.stats.keys.some(key => key.symbol === 0xffe3 && key.down));
+  assert(!display.stats.keys.some(key => key.symbol === 0xffeb));
+  display.stats.keys.length = 0;
   await page.keyboard.press("Control+a");
   await until(() => display.stats.keys.some(key => key.symbol === 0xffe3 && !key.down));
   await page.evaluate(() => {
@@ -117,14 +118,17 @@ try {
     data.items.add(new File([Uint8Array.from(atob(encoded), value => value.charCodeAt(0))], "screenshot.png", { type: "image/png" }));
     element.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
   }, png);
+  await until(() => reads.length === 5);
+  reads[4]({ text: "verified host selection" });
   await until(() => delivered.length === 4);
-  assert.deepEqual(await page.evaluate(() => window.pasteIntent), ["prepare", "decode"]);
-  assert.equal(delivered[3].kind, "image");
+  assert.deepEqual(await page.evaluate(() => window.pasteIntent), ["prepare", "read"]);
+  assert.equal(delivered[3].kind, "text");
+  assert.equal(delivered[3].body.text, "verified host selection");
   await until(() => cancelled.length === prepared.length);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ result: "PASS", browser: browser.version(), textBytes: Buffer.byteLength(longText), checks: [
-    "Mac browser Command and physical Control keep separate RFB modifiers",
-    "private clipboard stays reachable while OS sharing is active", "preparation precedes clipboard read and bitmap decode",
+    "Mac Command and physical Control use guest Control",
+    "private clipboard stays reachable while OS sharing is active", "prepared native paste ignores unverified WebView data",
     "long Unicode text uses bound text transfer before Enter", "tab change rejects a pending PNG", "successive pastes stay ordered", "unused and completed preparations are cancelled",
   ], deliveries: delivered.map(item => ({ kind: item.kind, id: item.body.id, context: item.body.context })) }));
 } finally { await browser.close(); await display.close(); }

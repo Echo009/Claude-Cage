@@ -1779,3 +1779,45 @@ test('remote hover shape updates even without an editable focus and rejects arbi
     }
   });
 }
+
+test("native paste ignores WebView clipboardData and default text insertion", async () => {
+  const f = fixture(true);
+  try {
+    f.rfb.focus();
+    const event = Object.assign(new Event("paste", { cancelable: true }), {
+      clipboardData: { types: ["text/plain"], getData: () => "/host-only/secret" },
+    });
+    f.doc.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true);
+    f.target.value = "/host-only/secret";
+    assert.equal(inputEvent(f, "beforeinput", { inputType: "insertFromPaste" }).defaultPrevented, true);
+    inputEvent(f, "input", { inputType: "insertFromPaste" });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.reads(), 1);
+    assert.deepEqual(f.pastes, ["中文🙂"]);
+    assert.deepEqual(f.texts, []);
+    assert.equal(f.target.value, "");
+  } finally { f.controller.dispose(); }
+});
+
+test("a private selection or clipboard change during sync never issues a guest paste chord", async () => {
+  for (const reason of ["protected", "revision", "focus"]) {
+    let revision = 7;
+    const f = fixture(true, false, {
+      native: async name => name === "clipboardRevision" ? revision : undefined,
+      clipboardActive: () => true,
+      syncClipboard: async expected => {
+        assert.equal(expected, 7);
+        if (reason === "protected") throw new Error("protected");
+        if (reason === "revision") revision++;
+        if (reason === "focus") f.doc.activeElement = f.local;
+      },
+    });
+    try {
+      await f.controller.readAndPaste();
+      assert.deepEqual(f.pastes, []);
+      assert.deepEqual(f.keys, []);
+      assert.equal(f.reads(), 0);
+    } finally { f.controller.dispose(); }
+  }
+});

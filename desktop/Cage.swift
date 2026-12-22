@@ -262,7 +262,14 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             return
         }
         webView.evaluateJavaScript("window.cageEditAction?.('\(command)') ?? false") {result,error in
-            if (result as? Bool) != true {NSApp.sendAction(Selector(fallback),to:nil,from:self)}
+            if (result as? Bool) == true { return }
+            // A focused sandboxed plug-in frame does not bubble its paste to
+            // the workbench. Never ask WebKit to paste a protected selection.
+            if command == "paste" {
+                let board = NSPasteboard.general
+                guard CageSharedClipboard.localOnly(board, revision: board.changeCount) == false else { return }
+            }
+            NSApp.sendAction(Selector(fallback),to:nil,from:self)
         }
     }
     @objc private func about() {
@@ -645,7 +652,12 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             UserDefaults.standard.set(value, forKey: "cage.windowAppearance")
             applyAppearance(value)
             replyHandler(true,nil)
-        case "clipboardRead": replyHandler(NSPasteboard.general.string(forType:.string) ?? "",nil)
+        case "clipboardRead":
+            let board = NSPasteboard.general, revision = board.changeCount
+            guard CageSharedClipboard.localOnly(board, revision: revision) == false else { replyHandler(nil,"本机路径仅可在本机粘贴"); return }
+            let text = board.string(forType:.string) ?? ""
+            guard board.changeCount == revision else { replyHandler(nil,"剪贴板内容已更改，请重新粘贴"); return }
+            replyHandler(text,nil)
         case "clipboardRevision": watchClipboardCaches(); replyHandler(NSPasteboard.general.changeCount,nil)
         case "clipboardSyncCancel":
             clipboardGeneration += 1
@@ -658,7 +670,11 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             watchClipboardCaches()
             let board = NSPasteboard.general
             let revision = board.changeCount
+            if let expected = body["revision"] as? Int, expected != revision { replyHandler(["busy":true],nil); return }
+            guard let local = CageSharedClipboard.localOnly(board, revision: revision) else { replyHandler(["busy":true],nil); return }
+            if local { replyHandler(["revision":revision,"local_only":true],nil); return }
             if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly:true]) as? [URL], !urls.isEmpty {
+                guard board.changeCount == revision else { replyHandler(["busy":true],nil); return }
                 if body["defer_files"] as? Bool == true { replyHandler(["revision":revision,"files_pending":true,"count":urls.count],nil); return }
                 let reader = UUID(), generation = clipboardGeneration
                 clipboardReaders[reader] = urls.map(\.path)
@@ -672,19 +688,25 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
                     replyHandler(payload,nil)
                 }
             } else if let text = clipboardText(board) {
+                guard board.changeCount == revision else { replyHandler(["busy":true],nil); return }
                 replyHandler(["revision":revision,"text":text],nil)
             } else if let image = NSImage(pasteboard:board), let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data:tiff) {
                 guard bitmap.pixelsWide > 0, bitmap.pixelsHigh > 0, bitmap.pixelsWide <= 40_000_000 / bitmap.pixelsHigh,
                       let png = bitmap.representation(using:.png,properties:[:]), png.count <= 20 * 1024 * 1024 else { replyHandler(nil,"图片不能超过 20 MB 或 4000 万像素"); return }
+                guard board.changeCount == revision else { replyHandler(["busy":true],nil); return }
                 replyHandler(["revision":revision,"png":png.base64EncodedString()],nil)
-            } else { replyHandler(["revision":revision,"text":board.string(forType:.string) ?? ""],nil) }
+            } else {
+                let text = board.string(forType:.string) ?? ""
+                guard board.changeCount == revision else { replyHandler(["busy":true],nil); return }
+                replyHandler(["revision":revision,"text":text],nil)
+            }
         case "clipboardSyncWrite":
             watchClipboardCaches()
             let board = NSPasteboard.general
             let generation = clipboardGeneration
             let expected = body["revision"] as? Int
             let write: ([URL]?, String) -> Void = { urls, cache in
-                guard generation == self.clipboardGeneration, expected == nil || board.changeCount == expected else {
+                guard generation == self.clipboardGeneration, CageSharedClipboard.localOnly(board, revision: expected ?? board.changeCount) == false else {
                     self.clipboardPending.remove(cache)
                     self.releaseClipboardCache(cache) { replyHandler(["superseded":true,"revision":board.changeCount],nil) }
                     return
@@ -719,10 +741,14 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             } else { write(nil, "") }
         case "clipboardReadContent":
             let board = NSPasteboard.general
+            let revision = board.changeCount
+            guard CageSharedClipboard.localOnly(board, revision: revision) == false else { replyHandler(nil,"本机路径仅可在本机粘贴"); return }
             if let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+                guard board.changeCount == revision else { replyHandler(nil,"剪贴板内容已更改，请重新粘贴"); return }
                 do { replyHandler(try rememberFiles(urls), nil) }
                 catch { replyHandler(nil, error.localizedDescription) }
             } else if let text = clipboardText(board) {
+                guard board.changeCount == revision else { replyHandler(nil,"剪贴板内容已更改，请重新粘贴"); return }
                 replyHandler(["text":text],nil)
             } else if let image = NSImage(pasteboard: board), let tiff = image.tiffRepresentation,
                let bitmap = NSBitmapImageRep(data: tiff) {
@@ -731,8 +757,13 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
                       let png = bitmap.representation(using: .png, properties: [:]), png.count <= 20 * 1024 * 1024 else {
                     replyHandler(nil,"图片不能超过 20 MB 或 4000 万像素"); return
                 }
+                guard board.changeCount == revision else { replyHandler(nil,"剪贴板内容已更改，请重新粘贴"); return }
                 replyHandler(["png":png.base64EncodedString()],nil)
-            } else { replyHandler(["text":board.string(forType:.string) ?? ""],nil) }
+            } else {
+                let text = board.string(forType:.string) ?? ""
+                guard board.changeCount == revision else { replyHandler(nil,"剪贴板内容已更改，请重新粘贴"); return }
+                replyHandler(["text":text],nil)
+            }
         case "chooseUploadFiles":
             guard !nativeFilePanelOpen else { replyHandler(nil,"请先完成当前文件窗口"); return }
             let panel = NSOpenPanel()
@@ -754,6 +785,11 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
                 replyHandler(nil,"文件选择已过期，请重新复制或选择文件"); return
             }
             fileCommand(["upload-files", "--json", "--connection", body["connection_id"] as? String ?? "local", target, id] + files.paths, reply: replyHandler)
+        case "clipboardWriteLocalPath":
+            guard let text = body["text"] as? String, CageSharedClipboard.writeLocalPath(text, to: .general) else {
+                replyHandler(nil,"剪贴板写入失败"); return
+            }
+            replyHandler(true,nil)
         case "clipboardWrite":
             guard let text = body["text"] as? String else { replyHandler(nil,"缺少文本"); return }
             NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType:.string); replyHandler(true,nil)

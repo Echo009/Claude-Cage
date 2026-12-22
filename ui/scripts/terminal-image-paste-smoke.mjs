@@ -23,6 +23,7 @@ for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
       } }));
     },
     nativeRequest: request => {
+      if (request.action === "clipboardRevision") return 1;
       if (request.action === "clipboardReadContent") { reads++; return clipboard; }
     },
   });

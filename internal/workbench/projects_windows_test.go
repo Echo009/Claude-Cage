@@ -18,10 +18,13 @@ func TestWindowsSharedProjectRootCanBeRemovedOrMoved(t *testing.T) {
 			if err := os.Mkdir(project, 0700); err != nil {
 				t.Fatal(err)
 			}
-			outer, _ := startTestProjectShare(t, parent)
-			inner, done := startTestProjectShare(t, project)
+			outer, parentShare := startTestProjectShare(t, parent)
+			inner, share := startTestProjectShare(t, project)
 			if _, err := inner.Stat(project); err != nil {
 				t.Fatal(err)
+			}
+			if !share.entries.Matches(project) {
+				t.Fatal("file directory cannot resolve the active share")
 			}
 			for _, dir := range []string{parent, project} {
 				name, err := windows.UTF16PtrFromString(dir)
@@ -77,8 +80,11 @@ func TestWindowsSharedProjectRootCanBeRemovedOrMoved(t *testing.T) {
 					t.Fatal("old share still writes to a moved or replaced directory")
 				}
 			}
+			if share.entries.Matches(project) || !parentShare.entries.Matches(parent) {
+				t.Fatal("file directory did not invalidate just the displaced share")
+			}
 			select {
-			case <-done:
+			case <-share.done:
 			case <-time.After(5 * time.Second):
 				t.Fatal("the idle share did not release the displaced directory")
 			}

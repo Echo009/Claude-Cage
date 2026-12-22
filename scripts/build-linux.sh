@@ -8,7 +8,7 @@ case "${1:-}" in ''|--prebuilt-backend) ;; *) echo 'Usage: scripts/build-linux.s
 version=$(tr -d '\r\n' < VERSION)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || { echo 'Invalid VERSION.' >&2; exit 1; }
 pkg-config --atleast-version=2.40 webkit2gtk-4.1
-pkg-config --exists gtk+-3.0 json-glib-1.0
+pkg-config --exists gtk+-3.0 json-glib-1.0 x11
 bash scripts/fetch-linux-proxy-core.sh --arch "$arch"
 if [[ "${1:-}" != --prebuilt-backend ]]; then
   make cage GOOS=linux GOARCH="$arch" CGO_ENABLED=0 VERSION="$version"
@@ -26,7 +26,7 @@ app="$stage/app"
 mkdir -p "$app/licenses/mihomo"
 cc -std=c11 -O2 -Wall -Wextra -Werror -Wno-deprecated-declarations \
   "-DCAGE_VERSION=\"$version\"" desktop/linux/cage-desktop.c \
-  $(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 json-glib-1.0) \
+  $(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1 json-glib-1.0 x11) \
   -o "$app/cage-desktop"
 install -m 755 _output/bin/cage "$app/cage"
 # The default amd64 deployment kit embeds its own Lima guest agent.

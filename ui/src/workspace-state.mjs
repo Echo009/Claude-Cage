@@ -36,7 +36,7 @@ export function dropAfter(row, clientY) {
   return clientY > top + height / 2;
 }
 
-const clientMount = /^\/run\/cage-client-projects\/[0-9a-f]{32}$/;
+const clientMount = /^\/run\/(?:cage-)?client-projects\/[0-9a-f]{32}$/;
 const folderName = (path) => path?.split(/[\\/]/).filter(Boolean).at(-1);
 
 export function isClientProjectPath(path) {

@@ -10,6 +10,11 @@ const writes = [];
 const { browser, page, state, errors } = await createWorkbench({
   mockWebSockets: false, url: display.url,
   nativeRequest: request => {
+    if (request.action === "clipboardWriteLocalPath") {
+      clipboard = { local_only: true, text: request.text };
+      revision++;
+      return true;
+    }
     if (request.action === "clipboardWrite") { clipboard = { text: request.text }; revision++; return true; }
     if (request.action === "clipboardRevision") return revision;
     if (request.action === "clipboardSyncRead") return { ...clipboard, revision };
@@ -76,6 +81,25 @@ try {
   clipboard = { text:"copy during disconnection" }; revision++;
   await waitFor(() => display.stats.clipboardConnections > connections && display.stats.clipboardUpdates.at(-1).text === "copy during disconnection");
   await page.waitForFunction(() => window.cageSharedClipboardActive === true);
+  // Exercise the actual file buttons, clipboard poller and reconnect handshake.
+  // Deliberately include text alongside local_only so the UI must ignore it.
+  const host = "/host-only/Atlas/notes.txt", guest = "/mnt/Atlas/notes.txt";
+  const item = (path, kind) => ({ path, id: btoa(path), name: path.split("/").pop(), kind, version: "stamp" });
+  await page.route("**/api/file-directory", route => route.fulfill({ json: {
+    roots: [item("/", "system")], directory: item("/mnt/Atlas", "directory"),
+    entries: [{ ...item(guest, "file"), host_path: host, size: 24 }],
+  } }));
+  await page.route("**/api/file-directory/host", route => route.fulfill({ json: { path: host } }));
+  await page.getByRole("button", { name: "文件目录", exact: true }).click();
+  await page.getByRole("button", { name: "复制本机路径 " + host }).click();
+  await waitFor(() => clipboard.text === host && display.stats.clipboardUpdates.at(-1).text === "");
+  const count = display.stats.clipboardUpdates.length;
+  display.disconnectClipboard();
+  await waitFor(() => display.stats.clipboardUpdates.length > count);
+  assert.equal(display.stats.clipboardUpdates.at(-1).text, "");
+  await page.getByRole("button", { name: "复制客机路径 " + guest }).click();
+  await waitFor(() => display.stats.clipboardUpdates.at(-1).text === guest);
+  assert.ok(!JSON.stringify(display.stats.clipboardUpdates).includes(host));
   assert.deepEqual(errors,[]);
-  console.log("PASS: Desktop text/image/files copy, terminal OSC 52 to shared guest clipboard, no echo, native paste, background sharing and reconnect.");
+  console.log("PASS: Desktop text/image/files copy, terminal OSC 52 to shared guest clipboard, no echo, native paste, background sharing, reconnect and local-only paths.");
 } finally { await browser.close(); await display.close(); }

@@ -100,6 +100,15 @@ await SingleInstanceTests.Run();
     if (locked != null) throw new Exception("Busy clipboard was treated as a clear");
     var empty = await SharedClipboard.ReadContent(() => new DataObject(), CancellationToken.None);
     if (empty?.Text != "") throw new Exception("Empty clipboard was treated as busy");
+    var privatePath = await SharedClipboard.ReadContent(() =>
+    {
+        var data = new DataObject();
+        data.SetText(@"C:\project\sample.txt");
+        data.SetData(DataFormats.FileDrop, false, new[] { @"C:\project\sample.txt" });
+        data.SetData(SharedClipboard.LocalPathFormat, false, new MemoryStream([1]));
+        return data;
+    }, CancellationToken.None);
+    if (privatePath != null) throw new Exception("Local-only object exposed text or a file selection");
     foreach (var value in new[] { "A\tB\r\n1\t2", "" })
     {
         using var preview = new System.Drawing.Bitmap(2, 2);

@@ -15,7 +15,7 @@ import {
   nextSidebarWidth,
 } from "./sidebar-width.mjs";
 import logo from "./logo.png";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Clock3,
   FolderOpen,
@@ -123,6 +123,8 @@ import { stopAndExit } from "./quit";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 
+const FileDirectory = lazy(() => import("./file-directory"));
+
 function readStoredProjectAppearances(key) {
   try { return readProjectAppearances(key); }
   catch { return {}; }
@@ -155,6 +157,8 @@ function App() {
   }, []);
   const claudeProfiles = useClaudeAccounts();
   const [managementPage, setManagementPage] = useState("");
+  const [fileWorkspace, setFileWorkspace] = useState("");
+  const fileDirectoryControl = useRef(null);
   const [pluginPage, setPluginPage] = useState(null);
   const [pluginSidebar, setPluginSidebar] = useState(false);
   // pluginView is the plugin page open in the workspace: "<plugin>/<view id>".
@@ -392,6 +396,8 @@ function App() {
   const running = Boolean(status?.vm_running);
   const measureNetwork = running && !busy && !connectionError && windowVisible;
   const currentClient = getClientContext();
+  const filesAvailable = nativeAvailable() &&
+    (!isRemoteClient() || currentClient.connection?.manifest?.capabilities?.file_directory === true);
   const remotePluginsSupported = isRemoteClient() && Boolean(currentClient.connection?.manifest?.capabilities?.remote_plugins);
   const pluginsAvailable = Boolean(status?.local_vm_storage) || remotePluginsSupported;
   // The plugin list stays current, slowly, so plugin pages can sit in the main sidebar.
@@ -628,6 +634,11 @@ function App() {
   const clipboardConnection = getClientContext().connection_id;
   const clipboardYielded = workbenchYieldsClipboard({ accountDesktopShown: viewingAccountDesktop, managementPage, page: openPage, pluginDesktopRunning });
   const clipboardRef = useRef(null);
+  useEffect(() => {
+    const warn = event => notify(event.detail, "error");
+    window.addEventListener("cage-paste-error", warn);
+    return () => window.removeEventListener("cage-paste-error", warn);
+  }, []);
   const accountDesktopControl = useRef(null);
   useEffect(() => {
     if (!status?.ready || clipboardYielded || !nativeAvailable()) return;
@@ -638,7 +649,7 @@ function App() {
       isVisible: () => windowVisibleRef.current,
     });
     clipboardRef.current = clipboard;
-    window.cageSyncClipboard = () => clipboard.sync();
+    window.cageSyncClipboard = revision => clipboard.sync(revision);
     return () => { clipboardRef.current = null; clipboard.dispose(); delete window.cageSyncClipboard; };
   }, [status?.ready, clipboardYielded, clipboardConnection]);
   useEffect(() => {
@@ -1800,6 +1811,7 @@ function App() {
         showHome,
         pluginDesktopOpen,
         managementPage,
+        fileDirectoryControl: fileDirectoryControl.current,
         terminal,
         desktopOpen,
         pluginDesktopControl: pluginDesktopControl.current,
@@ -2298,6 +2310,12 @@ function App() {
         {!sidebarCollapsed && (
           <>
           <WorkspaceSidebar
+            filesOpen={managementPage === "files"}
+            onFiles={filesAvailable ? (path) => {
+              setFileWorkspace(path || contentWorkspace || "");
+              setManagementPage("files");
+              if (window.matchMedia("(max-width: 520px)").matches) setSidebarCollapsed(true);
+            } : undefined}
             onClaudeAccounts={() => setManagementPage("claude-accounts")}
             claudeAccountsOpen={managementPage === "claude-accounts"}
             tailscaleOpen={managementPage === "tailscale"}
@@ -2428,11 +2446,17 @@ function App() {
               {!pluginDesktopOpen && (
                 <header className="chrome management-header">
                   {sidebarButton()}
-                  <h1 id={managementPage + "-title"} tabIndex={-1}>{managementPage === "tailscale" ? "Tailscale" : managementPage === "plugins" && pluginPage ? pluginPageTitle(hostPlugins, pluginPage) : managementPage === "plugin-view" ? openPage?.title || tr("插件页面") : tr("Claude 账号管理")}</h1>
+                  <h1 id={managementPage + "-title"} tabIndex={-1}>{managementPage === "files" ? tr("文件目录") : managementPage === "tailscale" ? "Tailscale" : managementPage === "plugins" && pluginPage ? pluginPageTitle(hostPlugins, pluginPage) : managementPage === "plugin-view" ? openPage?.title || tr("插件页面") : tr("Claude 账号管理")}</h1>
                 </header>
               )}
               <div className="management-content">
-                {pluginDesktopOpen ? <PluginDesktopApp key={`${currentClient.connection_id || "local"}:${pluginView}`}
+                {managementPage === "files" ? (
+                  <Suspense fallback={<p role="status">{tr("正在准备…")}</p>}>
+                    {filesAvailable ? <FileDirectory key={`${clientConnectionId}:${fileWorkspace}`} ref={fileDirectoryControl}
+                      workspace={fileWorkspace} projects={groups} ready={status?.ready} cached={projectFilesCached}
+                      onStatus={notify} /> : <p>{tr("此环境不支持")}</p>}
+                  </Suspense>
+                ) : pluginDesktopOpen ? <PluginDesktopApp key={`${currentClient.connection_id || "local"}:${pluginView}`}
                   titleId={managementPage + "-title"}
                   autoStart={!pluginDesktopStopped[openPage.key]}
                   refreshSignal={pluginDesktopSignal}

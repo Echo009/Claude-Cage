@@ -15,7 +15,7 @@ import { signInHistoryHint } from "./backend-message.mjs";
 import { claudeLoginLink, isClaudeLoginLink } from "./terminal-login-link.mjs";
 import { FitAddon } from "@xterm/addon-fit";
 import RFB from "../.generated/novnc/core/rfb.js";
-import { api, writeClipboard, nativeAvailable } from "./api";
+import { api, writeClipboard, nativeAvailable, native } from "./api";
 import { runtimeSocketURL } from "./client-context.mjs";
 import { readClipboardContent, transferFiles, hasFiles, imagePayload, prepareClipboardPaste, sendImage } from "./image-transfer";
 import { terminalClipboardText } from "./terminal-clipboard.mjs";
@@ -519,7 +519,12 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       const text = terminalClipboardText(data);
       if (text === undefined) return true;
       try {
-        await writeClipboard(text);
+        if (nativeAvailable()) {
+          const revision = await native("clipboardRevision");
+          if (disposed || !visibleRef.current || !focusedRef.current) return true;
+          const result = await native("clipboardSyncWrite", { revision, text });
+          if (result?.superseded) return true;
+        } else await writeClipboard(text);
         if (!disposed) onStatus("已复制终端选中文本");
       } catch { if (!disposed) onStatus("无法写入本机剪贴板"); }
       return true;
@@ -557,6 +562,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       void enqueue(async () => {
         const { value, error } = await ready;
         if (error) throw error;
+        if (value.checkClipboard) await value.checkClipboard();
         if (!pasteAllowed()) throw new Error("终端已切换或断开，请重新粘贴");
         let text = value.text || "";
         if (value.files || value.fileSelection) {
@@ -576,8 +582,11 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
     };
     const host = box.current;
     const onPaste = (event) => {
-      if (!visibleRef.current || !focusedRef.current) return;
+      // xterm otherwise consumes the raw WebView clipboard on a late paste
+      // to a split pane that lost focus.
       event.preventDefault(); event.stopImmediatePropagation();
+      if (!visibleRef.current || !focusedRef.current || !host.contains(document.activeElement)) return;
+      if (nativeAvailable()) { receive(readClipboardContent()); return; }
       const files = transferFiles(event.clipboardData);
       if (files.length === 1 && files[0].type.startsWith("image/")) receive(imagePayload(files[0]));
       else if (files.length) receive({ files });
@@ -593,6 +602,12 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       receive({ files: transferFiles(event.dataTransfer), kind: "drop" });
       terminal.focus();
     };
+    const blockDefaultPaste = event => {
+      if (nativeAvailable() && event.inputType === "insertFromPaste") {
+        event.preventDefault(); event.stopImmediatePropagation();
+      }
+    };
+    host.addEventListener("beforeinput", blockDefaultPaste, true);
     host.addEventListener("paste", onPaste, true);
     host.addEventListener("dragover", onDragOver);
     host.addEventListener("drop", onDrop);
@@ -711,6 +726,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       revealStartup.current = null;
       startupRender.dispose();
       clipboardHandler.dispose();
+      host.removeEventListener("beforeinput", blockDefaultPaste, true);
       host.removeEventListener("paste", onPaste, true);
       host.removeEventListener("copy", onCopy, true);
       host.removeEventListener("dragover", onDragOver);

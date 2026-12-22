@@ -13,7 +13,7 @@ func (s *Server) requireCurrentLinuxTransferMount() error {
 	}
 	failure := &projectShareError{Recovery: "environment-restart", Message: "下载目录与运行中的文件共享不一致。请先保存工作，停止环境后重新启动；项目文件、会话和登录状态会保留。"}
 	s.mu.Lock()
-	s.ready = false
+	s.markNotReadyLocked()
 	s.mu.Unlock()
 	_ = s.closeProxyGate(failure.Message)
 	return failure

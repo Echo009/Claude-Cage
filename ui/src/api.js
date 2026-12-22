@@ -163,6 +163,12 @@ export const writeClipboard = (text) =>
   nativeAvailable()
     ? native("clipboardWrite", { text })
     : navigator.clipboard.writeText(text);
+// An older shell may only know clipboardWrite. Falling back to it would
+// silently make a host path eligible for guest synchronization.
+export async function writeLocalPath(text) {
+  if (!nativeAvailable() || !text || await native("clipboardWriteLocalPath", { text }) !== true)
+    throw new Error(translate("无法安全复制本机路径，请更新 Cage 客户端"));
+}
 export function normalizeURL(text) {
   const value = text.trim();
   if (!value || value === "about:blank") return "about:blank";

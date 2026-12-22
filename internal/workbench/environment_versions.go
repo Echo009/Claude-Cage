@@ -207,7 +207,7 @@ func (s *Server) synchronizeEnvironment() error {
 		return err
 	}
 	s.mu.Lock()
-	s.ready = false
+	s.markNotReadyLocked()
 	s.setGuestUpdateLocked(true, message+"；失败时可以重试。")
 	s.mu.Unlock()
 	s.setMessage("正在重启浏览器与编辑器组件，工作台终端保持运行…")

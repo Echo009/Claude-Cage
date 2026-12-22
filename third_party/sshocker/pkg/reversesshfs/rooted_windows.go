@@ -112,7 +112,7 @@ func (h *rootedHandlers) allowHostMoves(transport io.Closer) error {
 			case <-stop:
 				return
 			case <-ticker.C:
-				if h.deletePending() || !h.rootAtOriginalPath() {
+				if !h.rootAvailable() {
 					_ = transport.Close()
 					return
 				}
@@ -120,6 +120,12 @@ func (h *rootedHandlers) allowHostMoves(transport io.Closer) error {
 		}
 	}()
 	return nil
+}
+
+// A desktop operation can arrive before the next idle check. Apply the
+// same rule without waiting for the SFTP transport to close.
+func (s rootedSys) rootAvailable() bool {
+	return !s.deletePending() && s.rootAtOriginalPath()
 }
 
 func (s rootedSys) rootAtOriginalPath() bool {
@@ -533,19 +539,23 @@ func (h *rootedHandlers) link(r *sftp.Request) error {
 func (h *rootedHandlers) rename(r *sftp.Request, noReplace bool) error {
 	return h.twoPaths(r.Filepath, r.Target, windows.DELETE|windows.FILE_READ_ATTRIBUTES, 0, noReplace,
 		func(src, newParent windows.Handle, newBase string) error {
-			var flags uint32 = windows.FILE_RENAME_POSIX_SEMANTICS | windows.FILE_RENAME_IGNORE_READONLY_ATTRIBUTE
-			if !noReplace {
-				flags |= windows.FILE_RENAME_REPLACE_IF_EXISTS
-			}
-			err := setName(src, fileRenameInformationEx, flags, newParent, newBase)
-			switch err {
-			case windows.STATUS_INVALID_INFO_CLASS, windows.STATUS_INVALID_PARAMETER, windows.STATUS_NOT_SUPPORTED:
-				// Older Windows, or a file system without POSIX semantics.
-				// The first byte of the flags is ReplaceIfExists.
-				err = setName(src, windows.FileRenameInformation, flags&windows.FILE_RENAME_REPLACE_IF_EXISTS, newParent, newBase)
-			}
-			return err
+			return renameHandle(src, newParent, newBase, noReplace)
 		})
+}
+
+func renameHandle(src, newParent windows.Handle, newBase string, noReplace bool) error {
+	var flags uint32 = windows.FILE_RENAME_POSIX_SEMANTICS | windows.FILE_RENAME_IGNORE_READONLY_ATTRIBUTE
+	if !noReplace {
+		flags |= windows.FILE_RENAME_REPLACE_IF_EXISTS
+	}
+	err := setName(src, fileRenameInformationEx, flags, newParent, newBase)
+	switch err {
+	case windows.STATUS_INVALID_INFO_CLASS, windows.STATUS_INVALID_PARAMETER, windows.STATUS_NOT_SUPPORTED:
+		// Older Windows, or a file system without POSIX semantics.
+		// The first byte of the flags is ReplaceIfExists.
+		err = setName(src, windows.FileRenameInformation, flags&windows.FILE_RENAME_REPLACE_IF_EXISTS, newParent, newBase)
+	}
+	return err
 }
 
 // twoPaths opens oldPath without following a symlink, and calls f with the parent directory handle and

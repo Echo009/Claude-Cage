@@ -3,7 +3,9 @@ import { createRoot } from "react-dom/client";
 import { installDiagnostics } from "./diagnostics.mjs";
 import { DiagnosticBoundary } from "./diagnostics.jsx";
 import { ClientRoot } from "./remote-hosts";
-import { native } from "./api";
+import { native, nativeAvailable } from "./api";
+import { getClientContext } from "./client-context.mjs";
+import { guardDesktopPaste } from "./desktop-paste.mjs";
 import "./style.css";
 import { IconHints } from "./icon-hints.jsx";
 import { useTranslation } from "./interface-language.mjs";
@@ -16,6 +18,11 @@ function WorkbenchLoading() {
 }
 
 installDiagnostics();
+guardDesktopPaste(window, {
+  native, nativeAvailable,
+  connection: () => getClientContext().connection_id,
+  onError: detail => window.dispatchEvent(new CustomEvent("cage-paste-error", { detail })),
+});
 // Keep the native menu usable while the workbench is loading or disconnected.
 window.cageNativeAction = (command) => {
   if (window.cageWorkbenchAction) return window.cageWorkbenchAction(command);

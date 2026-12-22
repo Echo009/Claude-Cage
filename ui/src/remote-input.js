@@ -16,7 +16,7 @@ export function installRemoteInput(
   transport,
   container,
   { mode, claudeDesktop = false, systemClipboard = () => true, clipboardActive = () => window.cageSharedClipboardActive,
-    syncClipboard = () => window.cageSyncClipboard(), onStatus, onFallback, isActive,
+    syncClipboard = revision => window.cageSyncClipboard(revision), onStatus, onFallback, isActive,
     insertText, insertComposition, caretRect, surface, inputLabel = "Cage 网页输入", tabId: getTargetId = () => "", pasteContent, preparePaste, setCopyContext, copyText },
 ) {
   const listeners = [],
@@ -413,7 +413,11 @@ export function installRemoteInput(
     void syncCaret();
   };
   on(target, "compositionend", (event) => endComposition(event.data || ""));
+  on(target, "beforeinput", event => {
+    if (nativeAvailable() && event.inputType === "insertFromPaste") event.preventDefault();
+  });
   on(target, "input", (event) => {
+    if (nativeAvailable() && event.inputType === "insertFromPaste") { target.value = ""; return; }
     if (document.activeElement !== target) {
       cancelSymbols();
       if (!composing) target.value = "";
@@ -648,14 +652,19 @@ export function installRemoteInput(
   const readAndPaste = (shift = false) => {
     if (disposed || !isActive()) return;
     flushText();
+    const id = getTargetId();
+    const valid = () => !disposed && focused() && id === getTargetId() && document.visibilityState !== "hidden";
     if (sharedClipboard()) {
-      const id = getTargetId();
+      const version = nativeAvailable() ? native("clipboardRevision").catch(() => null) : undefined;
       say("正在粘贴…");
       return transport.runKeyAction(async sendKey => {
+        const revision = await version;
+        if (!valid() || (version && typeof revision !== "number")) throw new Error("粘贴位置已切换，请回到原输入位置重试");
         const before = await caretRect?.();
-        await syncClipboard();
+        if (!valid()) throw new Error("粘贴位置已切换，请回到原输入位置重试");
+        await syncClipboard(revision);
         const after = await caretRect?.();
-        if (disposed || !isActive() || id !== getTargetId() ||
+        if ((version && await native("clipboardRevision") !== revision) || !valid() ||
             (before?.available && (!after?.available || before.context !== after.context))) {
           throw new Error("粘贴位置已切换，请回到原输入位置重试");
         }
@@ -664,7 +673,7 @@ export function installRemoteInput(
       }).catch(error => say(error.message || "剪贴板尚未同步，请重新复制后重试"));
     }
     const preparation = preparePaste?.();
-    return receive(readClipboardContent(), preparation);
+    return receive(readClipboardContent(valid), preparation);
   };
   on(transport.events, "clipboard", async (event) => {
     lastText = event.detail.text;
@@ -946,6 +955,7 @@ export function installRemoteInput(
       if (!isActive() || (!focused() && event.target !== target)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (nativeAvailable()) { void readAndPaste(); return; }
       const files = transferFiles(event.clipboardData);
       if (files.length === 1 && files[0].type.startsWith("image/")) {
         const preparation = preparePaste?.();

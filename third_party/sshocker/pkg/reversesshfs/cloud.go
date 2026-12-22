@@ -17,6 +17,7 @@ import (
 // stream. Only a virtual "/" is visible to the peer. The caller authorizes and
 // validates the physical project directory before creating this grant.
 type CloudShare struct {
+	Entries  ProjectEntries
 	mu       sync.Mutex
 	handlers *cloudHandlers
 	stream   io.ReadWriteCloser
@@ -34,7 +35,9 @@ func OpenCloudShare(directory string, readOnly bool) (*CloudShare, error) {
 		return nil, err
 	}
 	h := &cloudHandlers{&rootedHandlers{rootPath: "/", guardRoot: directory, rootedSys: sys, readonly: readOnly, cloud: true}}
-	return &CloudShare{handlers: h}, nil
+	c := &CloudShare{handlers: h}
+	c.Entries.set(h.rootedHandlers)
+	return c, nil
 }
 
 // Serve consumes stream, including when the grant has already been revoked.
@@ -54,6 +57,7 @@ func (c *CloudShare) Serve(stream io.ReadWriteCloser) error {
 	err := srv.Serve()
 	stream.Close()
 	c.mu.Lock()
+	c.Entries.set(nil)
 	h.rootedSys.close()
 	c.closed = true
 	close(c.done)
@@ -71,10 +75,12 @@ func (c *CloudShare) Close() error {
 			return nil
 		}
 		c.closed = true
+		c.Entries.set(nil)
 		return c.handlers.rootedSys.close()
 	}
 	stream, done, closed := c.stream, c.done, c.closed
 	c.closed = true
+	c.Entries.set(nil)
 	c.mu.Unlock()
 	if !closed {
 		stream.Close()
@@ -191,6 +197,8 @@ func (h *cloudHandlers) RealPath(p string) (string, error) {
 }
 
 func (h *cloudHandlers) Filecmd(r *sftp.Request) error {
+	h.entries.Lock()
+	defer h.entries.Unlock()
 	switch r.Method {
 	case "Setstat":
 		if h.readonly || r.AttrFlags().UidGid {
@@ -214,7 +222,7 @@ func (h *cloudHandlers) Filecmd(r *sftp.Request) error {
 	case "Remove", "Rmdir":
 		return h.remove(r)
 	case "Mkdir":
-		return h.mkdir(r)
+		return h.createDirectory(r)
 	default:
 		// Refuse both hard-link and symbolic-link creation.
 		return errDenied
@@ -227,7 +235,11 @@ func (h *cloudHandlers) StatVFS(*sftp.Request) (*sftp.StatVFS, error) {
 	return nil, sftp.ErrSSHFxOpUnsupported
 }
 
-func (h *cloudHandlers) PosixRename(r *sftp.Request) error { return h.rename(r, false) }
+func (h *cloudHandlers) PosixRename(r *sftp.Request) error {
+	h.entries.Lock()
+	defer h.entries.Unlock()
+	return h.rename(r, false)
+}
 
 // MatchesRoot compares the directory as picked before validation with the one
 // actually held by this grant. Replacing the picker path invalidates the grant.

@@ -2,6 +2,24 @@ import Cocoa
 import UniformTypeIdentifiers
 
 enum CageSharedClipboard {
+    private static let localPath = NSPasteboard.PasteboardType("org.cage.local-file-path")
+
+    // currentHostOnly prevents Universal Clipboard propagation. The item type
+    // is separately checked by every Cage window, including after a restart.
+    static func writeLocalPath(_ text: String, to board: NSPasteboard) -> Bool {
+        let item = NSPasteboardItem()
+        guard !text.isEmpty, item.setData(Data([1]), forType: localPath),
+              item.setString(text, forType: .string) else { return false }
+        board.prepareForNewContents(with: .currentHostOnly)
+        return board.writeObjects([item])
+    }
+
+    // An unreadable or changing selection is not a public selection.
+    static func localOnly(_ board: NSPasteboard, revision: Int) -> Bool? {
+        guard let types = board.types, revision == board.changeCount else { return nil }
+        return types.contains(localPath)
+    }
+
     // Spreadsheet and Office cell formats that publish a rendered image preview
     // (TIFF/PNG/PDF) alongside the cell text. Reading the image preview would
     // materialize lazy NSPasteboardItemDataProviders and replace the host copy

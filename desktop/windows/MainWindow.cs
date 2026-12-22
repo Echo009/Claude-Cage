@@ -693,7 +693,13 @@ internal sealed class MainWindow : Form
                     using (var picker = new FolderBrowserDialog { Description = InterfaceLanguage.Text(request.Text("purpose") == "environmentStorage" ? "请选择用于保存镜像和虚拟磁盘的空文件夹。" : "仅此文件夹会与 Cage 共享。请选择具体项目。"), UseDescriptionForTitle = true, ShowNewFolderButton = true })
                         result = ShowPickerDialog(picker) == DialogResult.OK ? picker.SelectedPath : "";
                     break;
-                case "clipboardRead": result = await SharedClipboard.ReadOnSta(Clipboard.GetText, lifetime.Token); break;
+                case "clipboardRead":
+                {
+                    var revision = SharedClipboard.RequireShared();
+                    result = await SharedClipboard.ReadOnSta(Clipboard.GetText, lifetime.Token);
+                    SharedClipboard.RequireShared(revision);
+                    break;
+                }
                 case "clipboardRevision": result = SharedClipboard.Revision; break;
                 case "clipboardSyncCancel": SharedClipboard.Cancel(); result = true; break;
                 case "clipboardSyncRead": result = await SharedClipboard.Read(request, lifetime.Token); break;
@@ -734,12 +740,16 @@ internal sealed class MainWindow : Form
                     result = response.Data; break;
                 }
                 case "clipboardReadContent":
+                {
+                    var revision = SharedClipboard.RequireShared();
                     var selection = await SharedClipboard.ReadContent(Clipboard.GetDataObject, lifetime.Token)
                         ?? throw new IOException("剪贴板尚未同步，请重新复制后重试");
+                    SharedClipboard.RequireShared(revision);
                     if (selection.Files is { } selectedFiles) result = RememberFiles(selectedFiles);
                     else if (selection.Png is { } png) result = new { png };
                     else result = new { text = selection.Text };
                     break;
+                }
                 case "appReference":
                     var appReference = request.Text("kind") switch {
                         "source" => "https://github.com/Lee-xeo/Claude-Cage/commits/main",
@@ -768,6 +778,9 @@ internal sealed class MainWindow : Form
                     result = response.Data;
                     break;
                 }
+                case "clipboardWriteLocalPath":
+                    SharedClipboard.WriteLocalPath(Handle, request.Text("text"));
+                    result = true; break;
                 case "clipboardWrite":
                     SharedClipboard.WithRetry(() => { if (request.Text("text") is { Length: > 0 } text) Clipboard.SetText(text); else Clipboard.Clear(); });
                     result = true; break;

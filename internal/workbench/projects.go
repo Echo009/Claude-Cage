@@ -134,16 +134,23 @@ type projectTransport struct {
 func (p projectTransport) Close() error { _ = p.ReadCloser.Close(); return p.WriteCloser.Close() }
 
 type projectShare struct {
-	cmd       *exec.Cmd
-	transport projectTransport
-	done      chan struct{}
-	once      sync.Once
-	detach    func()
-	stderr    *fileControlStderr
+	entries    reversesshfs.ProjectEntries
+	generation string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	cmd        *exec.Cmd
+	transport  projectTransport
+	done       chan struct{}
+	once       sync.Once
+	detach     func()
+	stderr     *fileControlStderr
 }
 
 func (p *projectShare) stop() {
 	p.once.Do(func() {
+		if p.cancel != nil {
+			p.cancel()
+		}
 		if p.cmd != nil && p.cmd.Process != nil {
 			_ = p.cmd.Process.Kill()
 		}
@@ -178,18 +185,15 @@ func startProjectTransport(cmd *exec.Cmd, path string, owner *reversesshfs.Owner
 		_ = output.Close()
 		return nil, err
 	}
-	share := &projectShare{cmd: cmd, transport: projectTransport{output, input}, done: make(chan struct{})}
+	share := &projectShare{cmd: cmd, transport: projectTransport{output, input}, done: make(chan struct{}), generation: randomToken()}
 	if err = cmd.Start(); err != nil {
 		_ = share.transport.Close()
 		return nil, err
 	}
+	share.ctx, share.cancel = context.WithCancel(context.Background())
 	go func() {
 		defer close(share.done)
-		if owner != nil {
-			_ = reversesshfs.ServeConfinedAs(share.transport, path, *owner, false, nil)
-		} else {
-			_ = reversesshfs.ServeConfined(share.transport, path, false, nil)
-		}
+		_ = share.entries.Serve(share.transport, path, owner)
 		share.stop()
 		_ = cmd.Wait()
 	}()

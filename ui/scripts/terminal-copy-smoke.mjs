@@ -5,8 +5,10 @@ for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
   const writes = [], inputs = [];
   const { browser, page, errors } = await createWorkbench({
     mockWebSockets: false,
-    nativeRequest({ action, text }) {
-      if (action === "clipboardWrite") writes.push(text);
+    nativeRequest({ action, revision, text }) {
+      if (action === "clipboardRevision") return writes.length;
+      if (action === "clipboardSyncWrite") assert.equal(revision, writes.length);
+      if (action === "clipboardWrite" || action === "clipboardSyncWrite") writes.push(text);
     },
   });
   try {

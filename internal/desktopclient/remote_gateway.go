@@ -286,6 +286,12 @@ func (s *Endpoint) RouteRemote(w http.ResponseWriter, r *http.Request) bool {
 	}
 	// The local transport authenticates to its controller on behalf of the
 	// gateway. Check the requesting window before forwarding that credential.
+	if r.URL.Path == "/api/file-directory" || r.URL.Path == "/api/file-directory/host" {
+		if !s.approvalFromWindow(r) || RequestInitiator(r) != JobInitiatorDesktop || remote && r.URL.Path == "/api/file-directory/host" {
+			http.Error(w, "请从本机 Cage 窗口进行文件操作", http.StatusForbidden)
+			return true
+		}
+	}
 	if !remote && strings.HasPrefix(r.URL.Path, "/api/host-tools/approvals/") && r.URL.Path != "/api/host-tools/approvals/channel" && !s.approvalFromWindow(r) {
 		http.Error(w, "请在本机 Cage 窗口处理授权请求", http.StatusForbidden)
 		return true

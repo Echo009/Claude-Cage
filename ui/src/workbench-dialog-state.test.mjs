@@ -152,3 +152,11 @@ test("a desktop plugin can be the first view opened from Home", () => {
   assert.equal(resolveDesktopEditTarget(plugin), null, "never route to a background browser");
   assert.equal(resolveDesktopEditTarget({ ...plugin, pluginDesktopControl }), pluginDesktopControl);
 });
+
+test("file commands never fall through to a hidden terminal or remote view", () => {
+  const fileDirectoryControl = {};
+  const active = { managementPage: "files", terminal: true, terminalControl: {}, remoteControl: {} };
+  assert.equal(resolveDesktopEditTarget({ ...active, fileDirectoryControl }), fileDirectoryControl);
+  assert.equal(resolveDesktopEditTarget(active), null);
+  assert.equal(resolveDesktopEditTarget({ ...active, blocked: true, fileDirectoryControl }), null);
+});

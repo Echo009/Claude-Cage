@@ -1,6 +1,9 @@
 /* Native Linux host for the shared Cage workbench. */
 #define _POSIX_C_SOURCE 200809L
 #include <gtk/gtk.h>
+#ifdef GDK_WINDOWING_X11
+#include <gdk/gdkx.h>
+#endif
 #include <webkit2/webkit2.h>
 #include <json-glib/json-glib.h>
 #include <glib/gstdio.h>
@@ -408,7 +411,7 @@ static char *choose_file(GtkFileChooserAction kind, const char *title, const cha
     app.picker_open = FALSE;
     return path;
 }
-typedef struct { WebKitScriptMessageReply *reply; JSCContext *context; gboolean sync, defer_files, clipboard_spreadsheet; guint64 revision, generation; char *connection; GPtrArray *clipboard_paths; } PendingReply;
+typedef struct { WebKitScriptMessageReply *reply; JSCContext *context; gboolean sync, defer_files, clipboard_spreadsheet, text_only; char *clipboard_text; JsonObject *clipboard_write; guint64 revision, generation; char *connection; GPtrArray *clipboard_paths; } PendingReply;
 static PendingReply *pending_reply(WebKitScriptMessageReply *reply, JSCContext *context) {
     PendingReply *pending = g_new0(PendingReply, 1);
     pending->reply = webkit_script_message_reply_ref(reply);
@@ -422,6 +425,8 @@ static void pending_free(PendingReply *pending) {
     }
     webkit_script_message_reply_unref(pending->reply);
     g_object_unref(pending->context);
+    g_free(pending->clipboard_text);
+    if (pending->clipboard_write) json_object_unref(pending->clipboard_write);
     g_free(pending->connection);
     g_free(pending);
 }
@@ -679,24 +684,93 @@ static void browser_file_finished(JsonObject *object, const GError *error, gpoin
     }
     pending_free(pending);
 }
-static void clipboard_received(GtkClipboard *clipboard, const gchar *text, gpointer data) {
-    (void)clipboard;
-    PendingReply *pending = data;
-    if (text && strlen(text) > MAX_MESSAGE) reply_error(pending->reply, "剪贴板内容超过 2 MB。");
-    else reply_string(pending->reply, pending->context, text ? text : "");
-    pending_free(pending);
+#define LOCAL_PATH_MIME "application/x-cage-local-file-path"
+static gboolean clipboard_has_local_path(GdkAtom *targets, gint count) {
+    GdkAtom marker = gdk_atom_intern_static_string(LOCAL_PATH_MIME);
+    for (gint i = 0; targets && i < count; i++) if (targets[i] == marker) return TRUE;
+    return FALSE;
 }
-static void clipboard_content_text(GtkClipboard *clipboard, const gchar *text, gpointer data) {
+static void local_path_provide(GtkClipboard *clipboard, GtkSelectionData *selection, guint info, gpointer data) {
+    (void)clipboard;
+    if (info == 0) gtk_selection_data_set_text(selection, data, -1);
+    else gtk_selection_data_set(selection, gtk_selection_data_get_target(selection), 8, (const guchar *)"1", 1);
+}
+static void local_path_clear(GtkClipboard *clipboard, gpointer data) {
+    (void)clipboard;
+    g_free(data);
+}
+static gboolean write_local_path(const char *text) {
+    if (!*text) return FALSE;
+    GtkTargetEntry targets[] = {{"UTF8_STRING",0,0},{"text/plain;charset=utf-8",0,0},{"text/plain",0,0},{LOCAL_PATH_MIME,0,1}};
+    char *value = g_strdup(text);
+    // A single selection owner supplies both formats. Do not store a plain
+    // text fallback with a clipboard manager or publish to PRIMARY.
+    if (!gtk_clipboard_set_with_data(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), targets,
+                                     G_N_ELEMENTS(targets), local_path_provide, local_path_clear, value)) {
+        g_free(value);
+        return FALSE;
+    }
+    clipboard_revision++;
+    return TRUE;
+}
+/* X11 returns the same TARGETS failure for an empty clipboard and a
+   nonresponsive owner. Only an ownerless X selection proves a real clear.
+   Other backends must report a readable snapshot or wait for a later poll. */
+static gboolean clipboard_empty(void) {
+#ifdef GDK_WINDOWING_X11
+    GdkDisplay *display = gdk_display_get_default();
+    // GDK's window lookup also returns NULL for another process' owner.
+    return GDK_IS_X11_DISPLAY(display) &&
+        XGetSelectionOwner(gdk_x11_display_get_xdisplay(display),
+            gdk_x11_atom_to_xatom_for_display(display, GDK_SELECTION_CLIPBOARD)) == None;
+#else
+    return FALSE;
+#endif
+}
+static gboolean clipboard_readable(PendingReply *pending, GdkAtom *targets, gint count) {
+    gboolean changed = pending->revision != clipboard_current_revision();
+    if (pending->sync && (changed || !targets || count < 0)) {
+        if (!changed && clipboard_empty()) {
+            char *json = g_strdup_printf("{\"revision\":%lu,\"text\":\"\"}", (unsigned long)pending->revision);
+            reply_json(pending->reply, pending->context, json);
+            g_free(json);
+        } else reply_json(pending->reply, pending->context, "{\"busy\":true}");
+    } else if (changed || !targets || count < 0) {
+        reply_error(pending->reply, "剪贴板内容已更改，请重新粘贴");
+    } else if (!clipboard_has_local_path(targets, count)) {
+        return TRUE;
+    } else if (pending->sync) {
+        char *json = g_strdup_printf("{\"revision\":%lu,\"local_only\":true}", (unsigned long)pending->revision);
+        reply_json(pending->reply, pending->context, json);
+        g_free(json);
+    } else {
+        reply_error(pending->reply, "本机路径仅可在本机粘贴");
+    }
+    pending_free(pending);
+    return FALSE;
+}
+static void clipboard_checked_text(GtkClipboard *clipboard, GdkAtom *targets, gint count, gpointer data) {
     (void)clipboard;
     PendingReply *pending = data;
-    if (text && strlen(text) > MAX_MESSAGE) reply_error(pending->reply, "剪贴板内容超过 2 MB。");
+    if (!clipboard_readable(pending, targets, count)) return;
+    if (pending->text_only) reply_string(pending->reply, pending->context, pending->clipboard_text);
     else {
-        char *quoted = quote(text ? text : "");
+        char *quoted = quote(pending->clipboard_text);
         char *json = pending->sync ? g_strdup_printf("{\"text\":%s,\"revision\":%lu}", quoted, (unsigned long)pending->revision) : g_strdup_printf("{\"text\":%s}", quoted);
         reply_json(pending->reply, pending->context, json);
         g_free(json); g_free(quoted);
     }
     pending_free(pending);
+}
+static void clipboard_content_text(GtkClipboard *clipboard, const gchar *text, gpointer data) {
+    PendingReply *pending = data;
+    if (text && strlen(text) > MAX_MESSAGE) {
+        reply_error(pending->reply, "剪贴板内容超过 2 MB。");
+        pending_free(pending);
+        return;
+    }
+    pending->clipboard_text = g_strdup(text ? text : "");
+    gtk_clipboard_request_targets(clipboard, clipboard_checked_text, pending);
 }
 static void clipboard_content_image(GtkClipboard *clipboard, GdkPixbuf *image, gpointer data) {
     PendingReply *pending = data;
@@ -729,6 +803,8 @@ static void clipboard_rich_text(GtkClipboard *clipboard, const gchar *text, gpoi
    the text with an image on both sides. */
 static void clipboard_content_targets(GtkClipboard *clipboard, GdkAtom *targets, gint count, gpointer data) {
     PendingReply *pending = data;
+    if (!clipboard_readable(pending, targets, count)) return;
+    if (pending->text_only) { gtk_clipboard_request_text(clipboard, clipboard_content_text, pending); return; }
     gboolean spreadsheet = FALSE, rich = FALSE;
     for (gint index = 0; targets && index < count; index++) {
         char *name = gdk_atom_name(targets[index]);
@@ -789,6 +865,12 @@ static char *remember_files(GPtrArray *paths, GError **error) {
     return g_strdup_printf("{\"fileSelection\":\"%s\",\"count\":%u}", id, paths->len);
 }
 static void reply_selected_uris(char **uris, PendingReply *pending) {
+    if (pending->revision != clipboard_current_revision() || (pending->sync && pending->generation != clipboard_generation)) {
+        if (pending->sync) reply_json(pending->reply, pending->context, "{\"busy\":true}");
+        else reply_error(pending->reply, "剪贴板内容已更改，请重新粘贴");
+        pending_free(pending);
+        return;
+    }
     GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
     GError *error = NULL;
     for (guint i = 0; uris[i]; i++) {
@@ -801,8 +883,6 @@ static void reply_selected_uris(char **uris, PendingReply *pending) {
         }
         g_free(hostname); g_ptr_array_add(paths, path);
     }
-    if (!error && pending->sync && !pending->defer_files && pending->generation != clipboard_generation)
-        g_set_error_literal(&error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "剪贴板文件传递已取消。");
     if (!error && pending->sync) {
         if (pending->defer_files) {
             char *json = g_strdup_printf("{\"revision\":%lu,\"files_pending\":true,\"count\":%u}", (unsigned long)pending->revision, paths->len);
@@ -844,6 +924,10 @@ static void clipboard_file_uris(GtkClipboard *clipboard, gchar **uris, gpointer 
     if (uris && uris[0]) reply_selected_uris(uris, data);
     else gtk_clipboard_request_contents(clipboard, gdk_atom_intern_static_string("x-special/gnome-copied-files"), clipboard_gnome_files, data);
 }
+static void clipboard_begin_read(GtkClipboard *clipboard, GdkAtom *targets, gint count, gpointer data) {
+    if (!clipboard_readable(data, targets, count)) return;
+    gtk_clipboard_request_uris(clipboard, clipboard_file_uris, data);
+}
 static void clipboard_sync_reply(PendingReply *pending, gboolean superseded) {
     gdk_display_sync(gdk_display_get_default());
     while (g_main_context_iteration(NULL, FALSE)) { }
@@ -876,15 +960,7 @@ static void clipboard_sync_write_finish(GtkClipboard *clipboard, const gchar *ex
 static void clipboard_sync_write_text(GtkClipboard *clipboard, const gchar *existing, gpointer data) {
     clipboard_sync_write_finish(clipboard, existing, data);
 }
-static void clipboard_sync_write_targets(GtkClipboard *clipboard, GdkAtom *targets, gint count, gpointer data) {
-    ClipboardTextWrite *op = data;
-    if (op->pending->generation != clipboard_generation || op->pending->revision != clipboard_current_revision()) {
-        PendingReply *pending = op->pending;
-        g_free(op->text);
-        g_free(op);
-        clipboard_sync_reply(pending, TRUE);
-        return;
-    }
+static void clipboard_sync_write_targets(GtkClipboard *clipboard, GdkAtom *targets, gint count, ClipboardTextWrite *op) {
     for (gint index = 0; targets && index < count; index++) {
         char *name = gdk_atom_name(targets[index]);
         if (clipboard_is_spreadsheet_target(name)) op->has_spreadsheet = TRUE;
@@ -1034,6 +1110,34 @@ static void clipboard_files_received(JsonObject *object, const GError *error, gp
         if (*cache) clipboard_cache_command("publish", cache, clipboard_cache_ignored, NULL);
         clipboard_sync_reply(pending,FALSE);
     }
+}
+static void clipboard_checked_write(GtkClipboard *clipboard, GdkAtom *targets, gint count, gpointer data) {
+    PendingReply *pending = data;
+    JsonObject *request = pending->clipboard_write;
+    WebKitScriptMessageReply *reply = pending->reply;
+    const char *connection = pending->connection;
+    if (((!targets || count < 0) && !clipboard_empty()) || clipboard_has_local_path(targets, count) ||
+        pending->generation != clipboard_generation || pending->revision != clipboard_current_revision())
+        clipboard_sync_reply(pending, TRUE);
+    else if (*text_member(request,"files")) {
+        const char *id = text_member(request,"files");
+        if (!g_uuid_string_is_valid(id)) { reply_error(reply,"剪贴板文件标识无效。"); pending_free(pending); }
+        else { const char *args[] = {app.backend,"clipboard-files","--json","--connection",connection,"receive",id,NULL}; backend_arguments(args,1800,clipboard_files_received,pending); }
+    } else if (*text_member(request,"png")) {
+        gsize length = 0; guchar *bytes = g_base64_decode(text_member(request,"png"),&length);
+        GdkPixbufLoader *loader = gdk_pixbuf_loader_new_with_type("png",NULL);
+        gboolean valid = loader && length <= 20 * 1024 * 1024 && gdk_pixbuf_loader_write(loader,bytes,length,NULL) && gdk_pixbuf_loader_close(loader,NULL);
+        GdkPixbuf *image = valid ? gdk_pixbuf_loader_get_pixbuf(loader) : NULL;
+        if (!image || (gint64)gdk_pixbuf_get_width(image) * gdk_pixbuf_get_height(image) > 40000000) { reply_error(reply,"剪贴板图片格式或大小无效。"); pending_free(pending); }
+        else { gtk_clipboard_set_image(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),image); clipboard_revision++; clipboard_sync_reply(pending,FALSE); }
+        if (loader) g_object_unref(loader);
+        g_free(bytes);
+    } else if (json_object_has_member(request,"text") && strlen(text_member(request,"text")) <= MAX_MESSAGE) {
+        ClipboardTextWrite *op = g_new0(ClipboardTextWrite, 1);
+        op->pending = pending;
+        op->text = g_strdup(text_member(request, "text"));
+        clipboard_sync_write_targets(clipboard, targets, count, op);
+    } else { reply_error(reply,"剪贴板内容格式或大小无效。"); pending_free(pending); }
 }
 static void session_refreshed(JsonObject *object, const GError *error, gpointer data) {
     PendingReply *pending = data;
@@ -1295,7 +1399,10 @@ static gboolean bridge_received(WebKitUserContentManager *manager, JSCValue *val
             g_free(path);
         }
     } else if (!strcmp(name, "clipboardRead")) {
-        gtk_clipboard_request_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), clipboard_received, pending_reply(reply, context));
+        PendingReply *pending = pending_reply(reply, context);
+        pending->revision = clipboard_current_revision();
+        pending->text_only = TRUE;
+        gtk_clipboard_request_targets(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), clipboard_content_targets, pending);
     } else if (!strcmp(name, "clipboardRevision")) {
         char revision[32]; g_snprintf(revision,sizeof(revision),"%lu",(unsigned long)clipboard_current_revision()); reply_json(reply,context,revision);
     } else if (!strcmp(name, "clipboardSyncCancel")) {
@@ -1317,36 +1424,25 @@ static gboolean bridge_received(WebKitUserContentManager *manager, JSCValue *val
     } else if (!strcmp(name, "clipboardSyncRead")) {
         const char *connection = text_member(request, "connection_id");
         if (!*connection) connection = "local";
-        PendingReply *pending = pending_reply(reply,context); pending->sync = TRUE; pending->generation = clipboard_generation; pending->revision = clipboard_current_revision(); pending->connection = g_strdup(connection);
+        guint64 revision = clipboard_current_revision();
+        if (json_object_has_member(request, "revision") && (guint64)json_object_get_int_member(request, "revision") != revision) {
+            reply_json(reply, context, "{\"busy\":true}");
+            goto done;
+        }
+        PendingReply *pending = pending_reply(reply,context); pending->sync = TRUE; pending->generation = clipboard_generation; pending->revision = revision; pending->connection = g_strdup(connection);
         JsonNode *defer = json_object_get_member(request,"defer_files");
         pending->defer_files = defer && JSON_NODE_HOLDS_VALUE(defer) && json_node_get_value_type(defer) == G_TYPE_BOOLEAN && json_node_get_boolean(defer);
-        gtk_clipboard_request_uris(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),clipboard_file_uris,pending);
+        gtk_clipboard_request_targets(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), clipboard_begin_read, pending);
     } else if (!strcmp(name, "clipboardSyncWrite")) {
         const char *connection = text_member(request, "connection_id");
         if (!*connection) connection = "local";
-        PendingReply *pending = pending_reply(reply,context); pending->generation = clipboard_generation; pending->revision = json_object_has_member(request,"revision") ? (guint64)json_object_get_int_member(request,"revision") : clipboard_current_revision();
-        if (pending->revision != clipboard_current_revision()) clipboard_sync_reply(pending,TRUE);
-        else if (*text_member(request,"files")) {
-            const char *id = text_member(request,"files");
-            if (!g_uuid_string_is_valid(id)) { reply_error(reply,"剪贴板文件标识无效。"); pending_free(pending); }
-            else { const char *args[] = {app.backend,"clipboard-files","--json","--connection",connection,"receive",id,NULL}; backend_arguments(args,1800,clipboard_files_received,pending); }
-        } else if (*text_member(request,"png")) {
-            gsize length = 0; guchar *bytes = g_base64_decode(text_member(request,"png"),&length);
-            GdkPixbufLoader *loader = gdk_pixbuf_loader_new_with_type("png",NULL);
-            gboolean valid = loader && length <= 20 * 1024 * 1024 && gdk_pixbuf_loader_write(loader,bytes,length,NULL) && gdk_pixbuf_loader_close(loader,NULL);
-            GdkPixbuf *image = valid ? gdk_pixbuf_loader_get_pixbuf(loader) : NULL;
-            if (!image || (gint64)gdk_pixbuf_get_width(image) * gdk_pixbuf_get_height(image) > 40000000) { reply_error(reply,"剪贴板图片格式或大小无效。"); pending_free(pending); }
-            else { gtk_clipboard_set_image(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),image); clipboard_revision++; clipboard_sync_reply(pending,FALSE); }
-            if (loader) g_object_unref(loader);
-            g_free(bytes);
-        } else if (json_object_has_member(request,"text") && strlen(text_member(request,"text")) <= MAX_MESSAGE) {
-            ClipboardTextWrite *op = g_new0(ClipboardTextWrite, 1);
-            op->pending = pending;
-            op->text = g_strdup(text_member(request, "text"));
-            gtk_clipboard_request_targets(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), clipboard_sync_write_targets, op);
-        } else { reply_error(reply,"剪贴板内容格式或大小无效。"); pending_free(pending); }
+        PendingReply *pending = pending_reply(reply,context); pending->connection = g_strdup(connection); pending->generation = clipboard_generation; pending->revision = json_object_has_member(request,"revision") ? (guint64)json_object_get_int_member(request,"revision") : clipboard_current_revision();
+        pending->clipboard_write = json_object_ref(request);
+        gtk_clipboard_request_targets(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), clipboard_checked_write, pending);
     } else if (!strcmp(name, "clipboardReadContent")) {
-        gtk_clipboard_request_uris(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), clipboard_file_uris, pending_reply(reply, context));
+        PendingReply *pending = pending_reply(reply, context);
+        pending->revision = clipboard_current_revision();
+        gtk_clipboard_request_targets(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD), clipboard_begin_read, pending);
     } else if (!strcmp(name, "chooseUploadFiles")) {
         if (app.picker_open) reply_error(reply, "请先完成当前文件窗口。");
         else {
@@ -1384,6 +1480,9 @@ static gboolean bridge_received(WebKitUserContentManager *manager, JSCValue *val
             backend_arguments(args, 1800, browser_file_finished, pending_reply(reply, context));
             g_free(args); g_ptr_array_unref(paths);
         }
+    } else if (!strcmp(name, "clipboardWriteLocalPath")) {
+        if (write_local_path(text_member(request, "text"))) reply_json(reply, context, "true");
+        else reply_error(reply, "剪贴板写入失败");
     } else if (!strcmp(name, "clipboardWrite")) {
         const char *text = text_member(request, "text");
         GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
