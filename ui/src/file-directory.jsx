@@ -9,13 +9,12 @@ import { menuAnchor } from "./anchored-menu.mjs";
 import { assertConnection, getClientContext, isRemoteClient } from "./client-context.mjs";
 import { FileTable, useFileColumns } from "./file-columns.jsx";
 import { directoryRequests } from "./file-directory-requests.mjs";
-import { breadcrumbs, canCopyItem, directoryRoot, fileShortcut, isFolder, selectFiles, shellPath } from "./file-directory-state.mjs";
+import { breadcrumbs, canCopyItem, directoryRoot, fileShortcut, isFolder, projectRootLabel, selectFiles, shellPath } from "./file-directory-state.mjs";
 import { formatFileSize } from "./file-size.mjs";
 import { InlineSelect } from "./inline-select";
 import { useInterfaceLanguage, useTranslation } from "./interface-language.mjs";
 import { isMac, shortcut } from "./platform.mjs";
 import { SidebarActionMenu } from "./sidebar-action-menu";
-import { projectName } from "./workspace-state.mjs";
 import "./file-directory.css";
 
 function fileIcon(item) {
@@ -234,7 +233,7 @@ function DirectoryBrowser({ ref, projects, workspace, cached, onStatus }) {
     if (item.kind === "home") return tr("用户目录");
     if (item.kind === "system") return tr("系统根目录");
     if (item.kind === "downloads") return tr("下载暂存");
-    return projectName(item.path, projects);
+    return projectRootLabel(item.path, projects);
   };
 
   const perform = async action => {

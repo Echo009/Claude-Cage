@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { columnIDs, columnSettings, defaultWidths, dragColumns, maxWidth, minWidth, moveColumn } from "./file-columns.mjs";
 import { directoryRequests } from "./file-directory-requests.mjs";
-import { breadcrumbs, canCopyItem, directoryRoot, fileShortcut, remoteFilePaths, selectFiles, shellPath } from "./file-directory-state.mjs";
+import { breadcrumbs, canCopyItem, directoryRoot, fileShortcut, guestProjectPath, projectRootLabel, remoteFilePaths, selectFiles, shellPath } from "./file-directory-state.mjs";
 
 test("reorder crosses adjacent midpoints, preserves sort and never stores row data", () => {
   const from = columnIDs.indexOf("path");
@@ -67,6 +67,44 @@ test("root matching uses complete path components and preserves raw breadcrumb i
   assert.deepEqual(breadcrumbs(directory, project), [
     { name: "�", id: btoa("/tmp/docs/\xff") }, { name: "child", id: directory.id },
   ]);
+});
+
+test("project roots keep their project name, per folder and with Windows guest spelling", () => {
+  const groups = [
+    { workspace: "/work/app", name: "Atlas", folders: ["/work/app", "/work/docs"] },
+    { workspace: "D:\\Atlas", name: "Windows", folders: ["D:\\Atlas"] },
+    { workspace: "E:/Shared/Notes", name: "E:/Shared/Notes", folders: ["E:/Shared/Notes", "C:\\Users\\me\\Notes"] },
+    { workspace: "/single", name: "Single", folders: ["/single"] },
+  ];
+  assert.equal(guestProjectPath("D:\\Atlas\\src\\"), "/d/Atlas/src");
+  assert.equal(guestProjectPath("E:/Shared"), "/e/Shared");
+  assert.equal(guestProjectPath("/d/Atlas"), "/d/Atlas");
+  assert.equal(projectRootLabel("/work/app", groups), "Atlas · app");
+  assert.equal(projectRootLabel("/work/docs", groups), "Atlas · docs");
+  assert.equal(projectRootLabel("/d/Atlas", groups), "Windows");
+  assert.equal(projectRootLabel("/e/Shared/Notes", groups), "E:/Shared/Notes · Notes (1)");
+  assert.equal(projectRootLabel("/c/Users/me/Notes", groups), "E:/Shared/Notes · Notes (2)");
+  assert.equal(projectRootLabel("/single", groups), "Single");
+  assert.equal(projectRootLabel("/unlisted/folder", groups), "folder");
+  const distinct = { workspace: "/srv/Atlas", name: "Atlas", folders: ["/srv/Atlas", "/srv/b"] };
+  assert.equal(projectRootLabel("/srv/Atlas", [distinct]), "Atlas");
+  assert.equal(projectRootLabel("/srv/b", [distinct]), "Atlas · b");
+});
+
+test("same-named project roots get a stable number within the project", () => {
+  const labels = (group, roots) => roots.map(root => projectRootLabel(root, [group]));
+  const sameFolder = { workspace: "D:/Clients/Atlas", name: "Project", folders: ["D:/Clients/Atlas", "E:/Backups/Atlas", "F:/Docs"] };
+  assert.deepEqual(labels(sameFolder, ["/d/Clients/Atlas", "/e/Backups/Atlas", "/f/Docs"]),
+    ["Project · Atlas (1)", "Project · Atlas (2)", "Project · Docs"]);
+  const sameAsProject = { workspace: "/work/Atlas", name: "Atlas", folders: ["/work/Atlas", "/backup/Atlas", "/work/docs"] };
+  assert.deepEqual(labels(sameAsProject, sameAsProject.folders), ["Atlas (1)", "Atlas (2)", "Atlas · docs"]);
+  // A folder literally named like a numbered label still cannot collide.
+  const literal = { workspace: "/x/A", name: "P", folders: ["/x/A", "/y/A", "/z/A (2)"] };
+  const shown = labels(literal, literal.folders);
+  assert.deepEqual(shown, ["P · A [1]", "P · A [2]", "P · A (2) [3]"]);
+  for (const label of [...shown, ...labels(sameFolder, ["/d/Clients/Atlas", "/e/Backups/Atlas"])]) {
+    assert.doesNotMatch(label, /[A-Za-z]:|[\\/]/, "labels must not contain a host path");
+  }
 });
 
 const mount = "/run/client-projects/" + "a".repeat(32);

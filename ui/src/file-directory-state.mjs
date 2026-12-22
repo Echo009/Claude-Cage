@@ -1,5 +1,5 @@
 import { shortcutKey } from "./platform.mjs";
-import { isClientProjectPath } from "./workspace-state.mjs";
+import { isClientProjectPath, projectName } from "./workspace-state.mjs";
 
 export const isFolder = item => item?.kind === "directory" && !item.unavailable;
 
@@ -80,6 +80,35 @@ export function selectFiles(entries, current, id, { shiftKey, metaKey, ctrlKey }
   if (ids.has(id)) ids.delete(id);
   else if (id) ids.add(id);
   return { anchor: id, focus: id, ids };
+}
+
+// Project groups list host folders; a listing names their guest mounts.
+// A Windows folder D:\Atlas is mounted as /d/Atlas (paths.Guest).
+export function guestProjectPath(folder) {
+  const drive = /^([A-Za-z]):(?=[\\/]|$)/.exec(folder || "");
+  if (!drive) return folder;
+  return ("/" + drive[1].toLowerCase() + folder.slice(2).replaceAll("\\", "/")).replace(/\/+/g, "/").replace(/(.)\/$/, "$1");
+}
+
+// Every folder of a multi-folder project is its own root. Keep the project
+// name, but say which folder, so the roots remain distinguishable. Folders
+// with the same name are numbered in project order; no host path is shown.
+export function projectRootLabel(root, groups = []) {
+  const same = folder => folder === root || guestProjectPath(folder) === root;
+  const group = groups.find(item => item.folders?.some(same));
+  if (!(group?.folders.length > 1)) return projectName(group?.folders.find(same) ?? root, groups);
+  const short = group.folders.map(folder => {
+    const name = projectName(folder, groups);
+    const base = folder.split(/[\\/]/).filter(Boolean).at(-1);
+    return base && base !== name ? `${name} · ${base}` : name;
+  });
+  const repeated = (labels, label) => labels.indexOf(label) !== labels.lastIndexOf(label);
+  let labels = short.map((label, index) => repeated(short, label)
+    ? `${label} (${short.slice(0, index + 1).filter(other => other === label).length})` : label);
+  // A folder can itself be named like a numbered label. The position within
+  // the project is then appended to every label, which is always unique.
+  if (labels.some(label => repeated(labels, label))) labels = short.map((label, index) => `${label} [${index + 1}]`);
+  return labels[group.folders.findIndex(same)];
 }
 
 export function directoryRoot({ directory, roots }) {

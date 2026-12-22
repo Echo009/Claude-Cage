@@ -95,8 +95,13 @@ try {
 
   await page.keyboard.press("Meta+v");
   await until(() => reads.length === 2);
-  await page.getByRole("tab", { name: "输入测试二", exact: true }).click();
-  await until(() => state.active === "input-two");
+  // This window shows no browser tab strip. Switch tabs the way the host CLI
+  // brings a page forward: the environment activates it and the status poll
+  // carries a new focus request, which the workbench applies to its view.
+  assert.equal(await page.title(), "输入测试一 · Cage");
+  state.active = "input-two";
+  state.status.host_cli_browser = { id: "paste-test-switch", tab: "input-two" };
+  await page.waitForFunction(() => document.title === "输入测试二 · Cage");
   reads[1]({ png });
   await until(() => cancelled.some(item => item.context === prepared[1].context));
   assert.equal(delivered.length, 1, "an old tab must reject the delayed PNG");
