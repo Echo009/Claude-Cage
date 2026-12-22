@@ -372,7 +372,8 @@ test("real phone Firefox routes, resizes, types, and keeps paired profiles separ
     assert.equal(parsed[6], "ja-JP");
     assert.equal(parsed[8], 2);
     assert.match(parsed[5], /Firefox\//);
-    assert.equal(parsed[9],true,"BiDi keeps Firefox’s native automation state");
+    assert.equal(parsed[9], false, "the built-in browser hides Firefox's remote agent marker");
+    assert.match(parsed[10], /\[native code\]/);
     assert.match(acceptLanguage, /^ja-JP/i);
     if (process.env.TZ) assert.equal(JSON.parse(page.title)[7], Intl.DateTimeFormat().resolvedOptions().timeZone);
     assert.ok(Buffer.from(page.image, "base64").subarray(0, 2).equals(Buffer.from([255, 216])));

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { defaultBrowserExecutable } from "./browser-launch.mjs";
-import { prepareFirefox, Firefox } from "./firefox.mjs";
+import { prepareFirefox, Firefox, hideAutomationMarker } from "./firefox.mjs";
 
 test("Firefox startup preserves saved profiles and applies the selected language", async (t) => {
   assert.equal(defaultBrowserExecutable, "/usr/bin/firefox-esr");
@@ -23,6 +23,36 @@ test("Firefox startup preserves saved profiles and applies the selected language
       'user_pref("browser.zoom.siteSpecific", false);',
     );
   }
+});
+
+test("browser control connection does not expose Firefox's automation marker", () => {
+  const nativeGetter = Object.getOwnPropertyDescriptor(Object.prototype, "__proto__").get;
+  const context = { Navigator: function Navigator() {}, nativeGetter };
+  runInNewContext(`
+    Object.defineProperty(Navigator.prototype, "webdriver", { configurable: true, enumerable: true, get: nativeGetter });
+    (${hideAutomationMarker})();
+    const descriptor = Object.getOwnPropertyDescriptor(Navigator.prototype, "webdriver");
+    if (new Navigator().webdriver !== false) throw new Error("webdriver must be false");
+    if (!("webdriver" in new Navigator())) throw new Error("webdriver must remain present");
+    if (Object.getOwnPropertyDescriptor(new Navigator(), "webdriver") !== undefined) throw new Error("webdriver must stay on the prototype");
+    if (!descriptor.get.toString().includes("[native code]")) throw new Error("webdriver getter must retain its native appearance");
+  `, context);
+});
+
+test("Firefox startup hides the marker before pages load and in restored tabs", async () => {
+  const browser = new Firefox();
+  const calls = [];
+  browser.request = async (method, params = {}) => {
+    calls.push([method, params]);
+    if (method === "browsingContext.getTree")
+      return { contexts: [{ context: "tab", children: [{ context: "frame" }] }] };
+    return {};
+  };
+  await browser.hideAutomation();
+  assert.deepEqual(calls[0], ["script.addPreloadScript", { functionDeclaration: hideAutomationMarker }]);
+  const patched = calls.filter(([method]) => method === "script.evaluate")
+    .map(([, params]) => params.target.context);
+  assert.deepEqual(patched.sort(), ["frame", "tab"]);
 });
 
 test("failed Firefox startup releases control ports without trying other engines", async () => {
