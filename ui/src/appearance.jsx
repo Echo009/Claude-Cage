@@ -13,6 +13,14 @@ import {
   normalizeAppearance,
   themeVariables,
 } from "./appearance-state.mjs";
+import { appIconPath, nativeAppIcon, normalizeAppIcon } from "./app-icon.mjs";
+
+// The shell starts with its bundled icon; a saved one is applied once the
+// local session is ready. A failure keeps the bundled icon.
+const applySavedAppIcon = () =>
+  api(appIconPath)
+    .then((value) => native("appIcon", nativeAppIcon(normalizeAppIcon(value))))
+    .catch(() => {});
 
 const AppearanceContext = createContext(null);
 export const useAppearance = () => useContext(AppearanceContext);
@@ -49,8 +57,9 @@ export function AppearanceProvider({ children }) {
   current.current = appearance;
   useEffect(() => {
     let live = true;
-    const load = () =>
-      api("/appearance")
+    const load = () => {
+      if (nativeAvailable()) void applySavedAppIcon();
+      return api("/appearance")
         .then((value) => {
           if (live) {
             setAppearance(normalizeAppearance(value));
@@ -63,6 +72,7 @@ export function AppearanceProvider({ children }) {
         .finally(() => {
           if (live) setLoading(false);
         });
+    };
     if (location.hash)
       window.addEventListener("cage-session-ready", load, { once: true });
     else load();

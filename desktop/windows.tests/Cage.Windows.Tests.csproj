@@ -32,6 +32,7 @@
     <Compile Include="../windows/WindowChrome.cs" Link="WindowChrome.cs" />
     <Compile Include="../windows/SingleInstance.cs" Link="SingleInstance.cs" />
     <Compile Include="../windows/WebMessageReply.cs" Link="WebMessageReply.cs" />
+    <Compile Include="../windows/AppIcon.cs" Link="AppIcon.cs" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
   </ItemGroup>
   <Target Name="RemoveUnusedWebView2WpfReference" BeforeTargets="ResolveAssemblyReferences">
@@ -42,5 +43,6 @@
     <Compile Remove="TrayMenuTests.cs" />
     <Compile Remove="SingleInstanceTests.cs" />
     <Compile Remove="WebMessageReplyTests.cs" />
+    <Compile Remove="AppIconTests.cs" />
   </ItemGroup>
 </Project>

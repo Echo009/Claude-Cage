@@ -413,6 +413,30 @@ button.primary:hover:not(:disabled) {
 .appearance-import button {
   font-size: 0.857rem;
 }
+.app-icon-current {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.app-icon-current span {
+  font-size: 0.9286rem;
+  font-weight: 560;
+  color: var(--strong);
+}
+.app-icon-current img {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+}
+.app-icon-actions {
+  display: flex;
+  gap: 8px;
+}
+.app-icon-actions button {
+  font-size: 0.857rem;
+  white-space: nowrap;
+}
 .appearance-save-state {
   display: inline-flex;
   align-items: center;

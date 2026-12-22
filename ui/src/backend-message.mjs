@@ -458,6 +458,14 @@ export const backendMessageKeys = [
   "未找到官方 Claude Code CLI，可能是后台自动更新中断。请在“版本与组件”中点击“更新环境工具”重新安装；会话历史已保留",
   "至少保留一个 Desktop 实例，不能删除最后一个",
   "默认 Desktop 已删除，请从实例列表打开其他 Desktop",
+  // Application icon (internal/desktopclient/app_icon.go and the three shells)
+  "请选择 PNG、ICO 或 ICNS 格式的图标文件",
+  "图标文件不能超过 8 MB",
+  "图标文件已损坏或无法读取",
+  "图标尺寸须在 16–2048 像素之间",
+  "图标文件中没有可用的图像，请改用 PNG",
+  "应用图标未能保存，请重试",
+  "应用图标未能应用，请重新打开 Cage",
 ];
 
 function unquoteGo(raw) {

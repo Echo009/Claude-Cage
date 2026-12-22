@@ -87,6 +87,7 @@ if (args is ["--app-updater-only"]) return;
 WebMessageReplyTests.Run();
 NativeInputTests.Run();
 TrayMenuTests.Run();
+AppIconTests.Run();
 await SingleInstanceTests.Run();
 // Exercise the production reader without touching the machine's clipboard.
 {

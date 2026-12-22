@@ -28,6 +28,7 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
     private var webViewReloadNeeded = false
     private var pendingQuitCompletion: ((Bool) -> Void)?
     private var nativeFilePanelOpen = false
+    private var statusItem: NSStatusItem?
     private var fileSelections: [String: (paths: [String], expires: Date)] = [:]
     private var clipboardGeneration = 0
     private var clipboardCopies: [String: [String]] = [:]
@@ -645,6 +646,20 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             UserDefaults.standard.set(value, forKey: "cage.windowAppearance")
             applyAppearance(value)
             replyHandler(true,nil)
+        case "appIcon":
+            // The PNG was normalized by the desktop profile; an empty one restores the bundle icon.
+            guard let encoded = body["png"] as? String, encoded.utf8.count <= 4 * 1024 * 1024 else { replyHandler(nil,"应用图标未能应用，请重新打开 Cage"); return }
+            if encoded.isEmpty {
+                NSApp.applicationIconImage = nil
+            } else {
+                guard let data = Data(base64Encoded: encoded), let bitmap = NSBitmapImageRep(data: data),
+                      bitmap.pixelsWide >= 16, bitmap.pixelsWide <= 1024, bitmap.pixelsHigh == bitmap.pixelsWide else { replyHandler(nil,"应用图标未能应用，请重新打开 Cage"); return }
+                let image = NSImage(size: NSSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh))
+                image.addRepresentation(bitmap)
+                NSApp.applicationIconImage = image
+            }
+            setMenuBarIcon(body["menuBarIcon"] as? Bool == true)
+            replyHandler(true,nil)
         case "clipboardRead": replyHandler(NSPasteboard.general.string(forType:.string) ?? "",nil)
         case "clipboardRevision": watchClipboardCaches(); replyHandler(NSPasteboard.general.changeCount,nil)
         case "clipboardSyncCancel":
@@ -851,12 +866,7 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
         case "showNotification":
             deliverNotification(body: body, reply: replyHandler)
         case "focusWindow":
-            if window != nil {
-                if window.isMiniaturized { window.deminiaturize(nil) }
-                window.makeKeyAndOrderFront(nil)
-            }
-            NSApp.activate(ignoringOtherApps: true)
-            publishWindowVisibility()
+            showMainWindow()
             replyHandler(true, nil)
         case "openNotificationSettings":
             if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
@@ -1011,6 +1021,31 @@ final class CageApp: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNaviga
             }
         }
         completionHandler()
+    }
+    @objc private func showMainWindow() {
+        if window != nil {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        publishWindowVisibility()
+    }
+    // Off by default. While on, the item stays after the main window closes,
+    // shows that Cage is still running, and reopens the window on click.
+    private func setMenuBarIcon(_ visible: Bool) {
+        guard visible else {
+            if let item = statusItem { NSStatusBar.system.removeStatusItem(item) }
+            statusItem = nil
+            return
+        }
+        let item = statusItem ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem = item
+        let image = (NSApp.applicationIconImage?.copy() as? NSImage) ?? NSImage()
+        image.size = NSSize(width: 18, height: 18)
+        item.button?.image = image
+        item.button?.toolTip = "Cage"
+        item.button?.target = self
+        item.button?.action = #selector(showMainWindow)
     }
     private func publishWindowFocus(_ forceFocused: Bool? = nil) {
         guard window != nil, webView != nil else { return }

@@ -2,6 +2,7 @@
   "comment": "Native bridge actions the workbench may call through native(action). Every action is dispatched by all three shells (desktop/Cage.swift, desktop/windows/MainWindow.cs, desktop/linux/cage-desktop.c). A platform that lacks one is listed under unsupported as {\"action\": {\"platform\": \"reason\"}}, platform being macos, windows or linux. Checked by scripts/check-native-actions.mjs.",
   "actions": [
     "accountDevice",
+    "appIcon",
     "appReference",
     "appUpdate",
     "appearance",

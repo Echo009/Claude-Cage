@@ -3816,5 +3816,21 @@
   "网络已就绪，可以继续导入账号数据。": "La red está lista. Puedes continuar con la importación de los datos de la cuenta.",
   "请先配置并应用网络，通过检查后再继续。": "Configura y aplica la red; continúa cuando se complete la comprobación.",
   "返回导入预览": "Volver a la vista previa de importación",
-  "下一步：导入账号数据": "Siguiente: importar los datos de la cuenta"
+  "下一步：导入账号数据": "Siguiente: importar los datos de la cuenta",
+  "应用图标": "Icono de la aplicación",
+  "当前应用图标": "Icono actual de la aplicación",
+  "正在使用自定义图标": "Usando un icono personalizado",
+  "正在使用默认图标": "Usando el icono predeterminado",
+  "支持 PNG、ICO 或 ICNS 图片，仅保存在这台电脑上。": "Admite imágenes PNG, ICO o ICNS; solo se guarda en este equipo.",
+  "更换图标": "Cambiar icono",
+  "选择应用图标": "Elegir icono de la aplicación",
+  "在菜单栏显示 Cage 图标": "Mostrar el icono de Cage en la barra de menús",
+  "关闭主窗口后，Cage 仍在后台运行时，可从菜单栏图标重新打开。": "Tras cerrar la ventana principal, mientras Cage sigue en segundo plano, puedes volver a abrirla desde el icono de la barra de menús.",
+  "请选择 PNG、ICO 或 ICNS 格式的图标文件": "Elige un archivo de icono en formato PNG, ICO o ICNS",
+  "图标文件不能超过 8 MB": "El archivo de icono no puede superar 8 MB",
+  "图标文件已损坏或无法读取": "El archivo de icono está dañado o no se puede leer",
+  "图标尺寸须在 16–2048 像素之间": "El tamaño del icono debe estar entre 16 y 2048 píxeles",
+  "图标文件中没有可用的图像，请改用 PNG": "El archivo de icono no contiene ninguna imagen utilizable; usa un PNG",
+  "应用图标未能保存，请重试": "No se pudo guardar el icono de la aplicación; inténtalo de nuevo",
+  "应用图标未能应用，请重新打开 Cage": "No se pudo aplicar el icono de la aplicación; vuelve a abrir Cage"
 }

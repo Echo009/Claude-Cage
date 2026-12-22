@@ -37,6 +37,16 @@ import {
   uiFontSuggestionsForPlatform,
 } from "./appearance-state.mjs";
 import { useTranslation } from "./interface-language.mjs";
+import {
+  appIconAccept,
+  appIconFileError,
+  appIconPath,
+  appIconRequest,
+  bytesToBase64,
+  nativeAppIcon,
+  normalizeAppIcon,
+} from "./app-icon.mjs";
+import logo from "./logo.png";
 
 const codeFontSuggestions = ["SF Mono", "Menlo", "Monaco", "JetBrains Mono"];
 const windowsCodeFontSuggestions = ["Cascadia Mono", "Cascadia Code", "Consolas", "JetBrains Mono"];
@@ -646,6 +656,115 @@ function ThemeLibrary({ appearance, update, saving, onError }) {
     </section>
   );
 }
+// Only the native shells can change their own icon, so a plain browser never
+// shows this section. A canceled or rejected choice keeps the saved icon.
+function AppIconSettings() {
+  const tr = useTranslation();
+  const [icon, setIcon] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const input = useRef(null);
+  useEffect(() => {
+    let live = true;
+    api(appIconPath)
+      .then((value) => live && setIcon(normalizeAppIcon(value)))
+      .catch((e) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
+  }, []);
+  const run = async (request) => {
+    setBusy(true);
+    setError("");
+    try {
+      const next = normalizeAppIcon(await api(appIconPath, await request()));
+      setIcon(next);
+      await native("appIcon", nativeAppIcon(next));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const choose = (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const problem = appIconFileError(file, icon.maxBytes);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    void run(async () =>
+      appIconRequest.replace(bytesToBase64(new Uint8Array(await file.arrayBuffer()))),
+    );
+  };
+  return (
+    <>
+      <h4>{tr("应用图标")}</h4>
+      <div className="settings-card">
+        <div className="appearance-row">
+          <div className="app-icon-current">
+            <img
+              src={icon?.custom ? "data:image/png;base64," + icon.png : logo}
+              alt={tr("当前应用图标")}
+            />
+            <div>
+              <span>{icon?.custom ? tr("正在使用自定义图标") : tr("正在使用默认图标")}</span>
+              <p>{tr("支持 PNG、ICO 或 ICNS 图片，仅保存在这台电脑上。")}</p>
+            </div>
+          </div>
+          <div className="appearance-control app-icon-actions">
+            <button disabled={!icon || busy} onClick={() => input.current.click()}>
+              {busy ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
+              {tr("更换图标")}
+            </button>
+            <button
+              disabled={!icon?.custom || busy}
+              onClick={() => void run(async () => appIconRequest.reset())}
+            >
+              <RotateCcw size={14} />
+              {tr("恢复默认")}
+            </button>
+          </div>
+        </div>
+        {isMac && (
+          <SettingRow
+            label={tr("在菜单栏显示 Cage 图标")}
+            description={tr("关闭主窗口后，Cage 仍在后台运行时，可从菜单栏图标重新打开。")}
+          >
+            <label className="appearance-switch">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label={tr("在菜单栏显示 Cage 图标")}
+                disabled={!icon || busy}
+                checked={icon?.menuBarIcon === true}
+                onChange={(e) => {
+                  const enabled = e.target.checked;
+                  void run(async () => appIconRequest.menuBar(enabled));
+                }}
+              />
+            </label>
+          </SettingRow>
+        )}
+      </div>
+      <input
+        ref={input}
+        type="file"
+        accept={appIconAccept}
+        hidden
+        aria-label={tr("选择应用图标")}
+        onChange={choose}
+      />
+      {error && (
+        <div className="error-message" role="alert">
+          {tr(error)}
+        </div>
+      )}
+    </>
+  );
+}
 export function AppearanceSettings() {
   const tr = useTranslation();
   const { appearance, theme, variant, loading, saving, error, update, retry } =
@@ -866,6 +985,7 @@ export function AppearanceSettings() {
             </div>
           </div>
         </div>
+        {nativeAvailable() && <AppIconSettings />}
       </fieldset>
       {(error || syncError) && (
         <div className="error-message" role="alert">

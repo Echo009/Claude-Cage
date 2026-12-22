@@ -29,6 +29,8 @@ internal sealed class MainWindow : Form
     private readonly Button existing = new() { Text = InterfaceLanguage.Text("打开现有环境保存文件"), AutoSize = true, Visible = false };
     private readonly Button complete = new() { Text = InterfaceLanguage.Text("保存后停止环境并完成更新"), AutoSize = true, Visible = false };
     private readonly NotifyIcon tray;
+    private readonly Icon defaultIcon;
+    private (Icon Window, Icon Tray)? customIcon;
     private readonly ToolStripMenuItem completeUpdateTrayItem;
     private readonly AppUpdater updater;
     private int expectedPort;
@@ -61,7 +63,7 @@ internal sealed class MainWindow : Form
         BackColor = chrome.Background;
         web.DefaultBackgroundColor = chrome.Background;
         message.ForeColor = chrome.Foreground;
-        Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? SystemIcons.Application;
+        Icon = defaultIcon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? SystemIcons.Application;
         status.Controls.AddRange([message, retry, existing, complete]);
         Controls.Add(web); Controls.Add(status);
         Controls.Add(nativeInput);
@@ -114,7 +116,10 @@ internal sealed class MainWindow : Form
             SaveWindowPlacement();
             if (!allowQuit && web.Visible && !webFailed && e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)) { e.Cancel = true; Hide(); }
         };
-        FormClosed += (_, _) => { lifetime.Cancel(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose(); };
+        FormClosed += (_, _) => {
+            lifetime.Cancel(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose();
+            if (customIcon is { } icons) { icons.Window.Dispose(); icons.Tray.Dispose(); }
+        };
         ToolStripItem AddTrayItem(string source, TrayIconKind icon, EventHandler action, bool destructive = false)
         {
             var item = trayMenu.Items.Add(InterfaceLanguage.Text(source), null, action);
@@ -813,6 +818,19 @@ internal sealed class MainWindow : Form
                     ApplyWindowChrome();
                     web.CoreWebView2.Profile.PreferredColorScheme = mode == "dark" ? CoreWebView2PreferredColorScheme.Dark : mode == "light" ? CoreWebView2PreferredColorScheme.Light : CoreWebView2PreferredColorScheme.Auto;
                     result = true; break;
+                case "appIcon":
+                {
+                    // The PNG was normalized by the desktop profile; an empty one restores the program icon.
+                    // menuBarIcon is macOS-only: the Windows tray icon is always shown.
+                    var iconPng = request.Text("png");
+                    (Icon Window, Icon Tray)? nextIcon = iconPng.Length == 0 ? null
+                        : AppIcon.FromPng(iconPng, SystemInformation.IconSize.Width, SystemInformation.SmallIconSize.Width);
+                    Icon = nextIcon?.Window ?? defaultIcon;
+                    tray.Icon = nextIcon?.Tray ?? defaultIcon;
+                    if (customIcon is { } replacedIcon) { replacedIcon.Window.Dispose(); replacedIcon.Tray.Dispose(); }
+                    customIcon = nextIcon;
+                    result = true; break;
+                }
                 case "accountDevice":
                     if (request.Text("operation") != "status") throw new InvalidDataException("此平台暂不支持快捷登录");
                     result = new { supported = false }; break;

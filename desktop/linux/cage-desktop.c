@@ -20,6 +20,7 @@
 #define CAGE_CLIENT_ONLY 0
 #endif
 #define MAX_THEME (256 * 1024)
+#define MAX_APP_ICON (4 * 1024 * 1024)
 #define MAX_MESSAGE (2 * 1024 * 1024)
 
 typedef struct {
@@ -1405,6 +1406,33 @@ static gboolean bridge_received(WebKitUserContentManager *manager, JSCValue *val
             app.has_background_color = TRUE;
             if (app.web) webkit_web_view_set_background_color(app.web, &color);
             reply_json(reply, context, "true");
+        }
+    } else if (!strcmp(name, "appIcon")) {
+        /* The PNG was normalized by the desktop profile; an empty one falls back
+         * to the installed icon name. menuBarIcon is macOS-only: GTK 3 has no
+         * portable menu bar status item. Some Wayland docks show only the
+         * .desktop icon and ignore window icons. */
+        const char *encoded = text_member(request, "png");
+        if (!*encoded) {
+            if (app.window) gtk_window_set_icon(GTK_WINDOW(app.window), NULL);
+            reply_json(reply, context, "true");
+        } else {
+            gsize length = 0;
+            guchar *bytes = strlen(encoded) <= MAX_APP_ICON ? g_base64_decode(encoded, &length) : NULL;
+            GdkPixbufLoader *loader = bytes && length > 0 ? gdk_pixbuf_loader_new_with_type("png", NULL) : NULL;
+            gboolean loaded = loader && gdk_pixbuf_loader_write(loader, bytes, length, NULL);
+            /* Always close a loader, even after a failed write. */
+            loaded = loader && gdk_pixbuf_loader_close(loader, NULL) && loaded;
+            GdkPixbuf *icon = loaded ? gdk_pixbuf_loader_get_pixbuf(loader) : NULL;
+            int side = icon ? gdk_pixbuf_get_width(icon) : 0;
+            if (!app.window || !icon || side < 16 || side > 1024 || gdk_pixbuf_get_height(icon) != side)
+                reply_error(reply, "应用图标未能应用，请重新打开 Cage");
+            else {
+                gtk_window_set_icon(GTK_WINDOW(app.window), icon);
+                reply_json(reply, context, "true");
+            }
+            if (loader) g_object_unref(loader);
+            g_free(bytes);
         }
     } else if (!strcmp(name, "importTheme")) {
         if (app.picker_open) reply_error(reply, "请先完成当前文件选择。");

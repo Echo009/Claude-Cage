@@ -8,10 +8,7 @@ import (
 )
 
 func (s *Endpoint) InterfaceLanguage(w http.ResponseWriter, r *http.Request) {
-	profile := s.Profile
-	if s.AppUpdateConfigPath != "" {
-		profile = filepath.Dir(s.AppUpdateConfigPath)
-	}
+	profile := s.desktopProfileDir()
 	path := filepath.Join(profile, uilocale.PreferenceFile)
 	var pref uilocale.Preference
 	if r.Method == http.MethodPost {

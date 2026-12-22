@@ -3816,5 +3816,21 @@
   "网络已就绪，可以继续导入账号数据。": "Shabakadu waa diyaar. Waad sii wadi kartaa soo dejinta xogta akoonka.",
   "请先配置并应用网络，通过检查后再继续。": "Marka hore deji oo dhaqan geli shabakadda, dabadeed sii wad marka hubintu guulaysato.",
   "返回导入预览": "Ku noqo hordhaca soo dejinta",
-  "下一步：导入账号数据": "Xiga: soo deji xogta akoonka"
+  "下一步：导入账号数据": "Xiga: soo deji xogta akoonka",
+  "应用图标": "Astaanta app-ka",
+  "当前应用图标": "Astaanta hadda ee app-ka",
+  "正在使用自定义图标": "Waxaa la isticmaalayaa astaan gaar ah",
+  "正在使用默认图标": "Waxaa la isticmaalayaa astaanta caadiga ah",
+  "支持 PNG、ICO 或 ICNS 图片，仅保存在这台电脑上。": "Waxaa la taageeraa sawirrada PNG, ICO ama ICNS, waxaana lagu kaydiyaa kombiyuutarkan oo keliya.",
+  "更换图标": "Beddel astaanta",
+  "选择应用图标": "Dooro astaanta app-ka",
+  "在菜单栏显示 Cage 图标": "Ku muuji astaanta Cage barta menu-ga",
+  "关闭主窗口后，Cage 仍在后台运行时，可从菜单栏图标重新打开。": "Marka daaqadda weyn la xiro oo Cage uu gadaal ka shaqaynayo, waxaad dib uga furi kartaa astaanta barta menu-ga.",
+  "请选择 PNG、ICO 或 ICNS 格式的图标文件": "Dooro fayl astaan ah oo qaab PNG, ICO ama ICNS ah",
+  "图标文件不能超过 8 MB": "Faylka astaantu kama badnaan karo 8 MB",
+  "图标文件已损坏或无法读取": "Faylka astaantu waa xumaaday ama lama akhrin karo",
+  "图标尺寸须在 16–2048 像素之间": "Cabbirka astaantu waa inuu u dhexeeyaa 16–2048 pixel",
+  "图标文件中没有可用的图像，请改用 PNG": "Faylka astaanta kuma jiro sawir la isticmaali karo; isticmaal PNG",
+  "应用图标未能保存，请重试": "Astaanta app-ka lama kaydin karin; isku day mar kale",
+  "应用图标未能应用，请重新打开 Cage": "Astaanta app-ka lama dabaqi karin; dib u fur Cage"
 }

@@ -93,6 +93,8 @@ func (current EndpointSource) Routes() *DiscoverableMux {
 	current.handle(mux, "POST /api/client/language", (*Endpoint).InterfaceLanguage)
 	current.handle(mux, "GET /api/client/notifications", (*Endpoint).NotificationPreferences)
 	current.handle(mux, "POST /api/client/notifications", (*Endpoint).NotificationPreferences)
+	current.handle(mux, "GET /api/client/app-icon", (*Endpoint).AppIcon)
+	current.handle(mux, "POST /api/client/app-icon", (*Endpoint).AppIcon)
 	current.handle(mux, "GET /api/client/approvals/events", (*Endpoint).HostApprovalEvents)
 	current.handle(mux, "POST /api/client/approvals/{id}", (*Endpoint).HostApprovalRespond)
 	current.handle(mux, "GET /api/client/browser-extensions", (*Endpoint).LocalBrowserExtensions)
@@ -167,7 +169,7 @@ func (current EndpointSource) Handler(mux *DiscoverableMux, local *LocalRoutes) 
 		}
 		// Shell preferences and metadata belong to this computer, even while an
 		// SSH workload is selected. They use local session authentication.
-		if r.URL.Path == "/api/client/about" || r.URL.Path == "/api/client/language" || r.URL.Path == "/api/client/notifications" ||
+		if r.URL.Path == "/api/client/about" || r.URL.Path == "/api/client/language" || r.URL.Path == "/api/client/notifications" || r.URL.Path == "/api/client/app-icon" ||
 			r.URL.Path == "/api/client/approvals/events" || strings.HasPrefix(r.URL.Path, "/api/client/approvals/") {
 			mux.ServeHTTP(w, r)
 			return

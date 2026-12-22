@@ -48,7 +48,9 @@ func LoadNotificationPreferences(profile string) NotificationPreferences {
 	return pref
 }
 
-func (s *Endpoint) notificationProfileDir() string {
+// desktopProfileDir holds this computer's shell preferences, even while a
+// remote workload is selected.
+func (s *Endpoint) desktopProfileDir() string {
 	if s.AppUpdateConfigPath != "" {
 		return filepath.Dir(s.AppUpdateConfigPath)
 	}
@@ -56,7 +58,7 @@ func (s *Endpoint) notificationProfileDir() string {
 }
 
 func (s *Endpoint) NotificationPreferences(w http.ResponseWriter, r *http.Request) {
-	profile := s.notificationProfileDir()
+	profile := s.desktopProfileDir()
 	path := filepath.Join(profile, NotificationPreferenceFile)
 	if r.Method == http.MethodPost {
 		pref := LoadNotificationPreferences(profile)
