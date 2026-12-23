@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/uilocale"
 )
 
 type fakeRunShares struct {
@@ -54,7 +55,37 @@ func runDirectoryFixture(t *testing.T) (profile, base string) {
 			t.Fatalf("fixture path %s is outside the test's temporary directory", p)
 		}
 	}
+	if err := writePrivate(filepath.Join(profile, uilocale.PreferenceFile), uilocale.Preference{Language: "zh-CN"}); err != nil {
+		t.Fatal(err)
+	}
 	return profile, base
+}
+
+func TestRunDirectoryLanguagePreservesPathAndSharing(t *testing.T) {
+	profile, base := runDirectoryFixture(t)
+	if err := writePrivate(filepath.Join(profile, uilocale.PreferenceFile), uilocale.Preference{Language: "ru"}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(base, "示例 100%")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	shares := &fakeRunShares{state: runProjects{Ready: true}}
+	got, err := runDirectory(t.Context(), profile, dir, shares, nil)
+	var failure *RunDirectoryError
+	if got != "" || !errors.As(err, &failure) || !failure.Unshared || !strings.Contains(failure.Reason, "доступ") ||
+		!strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), "cage run --here") || !strings.Contains(err.Error(), "не выполнена") {
+		t.Fatalf("unshared: %q, %v", got, err)
+	}
+	got, err = runDirectory(t.Context(), profile, dir, shares, func(string) (bool, error) { return false, nil })
+	if got != "" || err == nil || !strings.Contains(err.Error(), "отмен") || !strings.Contains(err.Error(), dir) || len(shares.saved) > 0 {
+		t.Fatalf("declined: %q, %v, saved %q", got, err, shares.saved)
+	}
+	shares.saveErr = errors.New("项目目录无法访问：permission denied")
+	got, err = runDirectory(t.Context(), profile, dir, shares, func(string) (bool, error) { return true, nil })
+	if got != "" || !errors.As(err, &failure) || !strings.Contains(failure.Reason, "недоступна") || !strings.Contains(err.Error(), "недоступна. permission denied") {
+		t.Fatalf("share failed: %q, %v", got, err)
+	}
 }
 
 func TestRunDirectoryFollowsSharedProjectsAndSubdirectories(t *testing.T) {

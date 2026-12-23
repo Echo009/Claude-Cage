@@ -116,6 +116,14 @@ func main() {
 	}
 	os.Exit(code)
 }
+func hostConfigPath() string {
+	if path := os.Getenv(cage.ConfigEnv); path != "" {
+		return path
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".claude-cage", "config.json")
+}
+
 func run() int {
 	hostproxy.CaptureEnvironment()
 	// Apply this before desktop/serve dispatch: the control service and every
@@ -130,11 +138,10 @@ func run() int {
 	// The shared commands otherwise name agent-vm and suggest its installer.
 	cli.Command = "claude-cage"
 	cli.UpdateHint = "run 'cage update' to update Cage"
-	// --reset deletes the environment's disk with the user's files and logins.
-	cli.StaleBaseHint = "提示：Cage 的基础镜像比当前环境新。当前环境的磁盘会保留，不需要重建；请在 Cage 的“设置 > 环境与恢复”中更新环境组件或环境工具，也可以运行 cage update-tools。"
 	args, namedAccount, err := cageArgs(os.Args[1:])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		text := workbench.HostCLIText(filepath.Dir(hostConfigPath()))
+		fmt.Fprintln(os.Stderr, text(err.Error()))
 		return 2
 	}
 	if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
@@ -206,12 +213,7 @@ func run() int {
 		}
 		return 0
 	}
-	path := os.Getenv(cage.ConfigEnv)
-	if path == "" {
-		home, _ := os.UserHomeDir()
-		path = filepath.Join(home, ".claude-cage", "config.json")
-	}
-	path, err = filepath.Abs(path)
+	path, err := filepath.Abs(hostConfigPath())
 	if err != nil {
 		return fail(err)
 	}
@@ -653,10 +655,13 @@ func run() int {
 		}
 		return 0
 	}
+	// --reset deletes the environment's disk with the user's files and logins.
+	text := workbench.HostCLIText(profile)
+	cli.StaleBaseHint = text("提示：Cage 的基础镜像比当前环境新。当前环境的磁盘会保留，不需要重建；请在 Cage 的“设置 > 环境与恢复”中更新环境组件或环境工具，也可以运行 cage update-tools。")
 	if args[0] == "run" {
 		// Resolve the guest workdir from the caller before selecting the VM.
 		here, hereErr := os.Getwd()
-		if args, err = followRunDirectory(path, args, here, hereErr, os.Stderr, terminalConfirm(os.Stdin, os.Stderr)); err != nil {
+		if args, err = followRunDirectory(path, args, here, hereErr, os.Stderr, terminalConfirm(path, os.Stdin, os.Stderr)); err != nil {
 			return fail(err)
 		}
 	}

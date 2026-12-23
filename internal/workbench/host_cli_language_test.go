@@ -100,6 +100,33 @@ func TestHostCLILanguageFollowsProfile(t *testing.T) {
 	}
 }
 
+func TestHostCLILanguageColdStartInPrivateDirectory(t *testing.T) {
+	s := agentTestController(t)
+	setHostCLILanguage(t, s, "ru")
+	if err := writePrivate(filepath.Join(s.profile, "initialization.json"), initializationRecord{Version: 1, Completed: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.deviceReset.startEnv = func(bool) error {
+		markTestVMRunning(t, s)
+		s.mu.Lock()
+		s.ready = true
+		s.mu.Unlock()
+		return nil
+	}
+	t.Chdir(s.profile)
+	code, out, stderr, err := runHostCLIForTest(t, s, "run")
+	if code != 1 || out != "" || !strings.HasPrefix(stderr, "Запуск среды Cage…\n") || err == nil {
+		t.Fatalf("run: %d %q %q %v", code, out, stderr, err)
+	}
+	if !strings.Contains(err.Error(), "настройк") || !strings.Contains(err.Error(), "резервн") ||
+		strings.ContainsFunc(stderr+err.Error(), func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
+		t.Fatalf("private directory: %q, %v", stderr, err)
+	}
+	if projects, err := s.projectPaths(); err != nil || len(projects) != 0 {
+		t.Fatalf("rejected directory was shared: %v %v", projects, err)
+	}
+}
+
 func TestHostCLILanguagePreservesAccountNames(t *testing.T) {
 	s := agentTestController(t)
 	setHostCLILanguage(t, s, "ru")

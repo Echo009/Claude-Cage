@@ -21,12 +21,13 @@ import (
 )
 
 const terminalLimit = 12
+const terminalLimitMessage = "最多同时运行 %d 个终端，请先关闭或归档不用的会话"
 
 var (
 	errTerminalsClosed  = errors.New("后台正在退出，请重新打开 Cage。")
 	errTerminalBusy     = errors.New("环境正在执行其他操作")
 	errTerminalNotReady = errors.New("环境尚未就绪或正在重启")
-	errTerminalLimit    = fmt.Errorf("最多同时运行 %d 个终端，请先关闭或归档不用的会话", terminalLimit)
+	errTerminalLimit    = fmt.Errorf(terminalLimitMessage, terminalLimit)
 	errTerminalStart    = errors.New("无法创建终端连接")
 )
 

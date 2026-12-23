@@ -28,9 +28,28 @@ func hostCLIMessages(profile string) cliMessages {
 	return cliLanguages[uilocale.Load(profile).Active(uilocale.Host())]
 }
 
+// HostCLIText lets the command entry point render its own messages before
+// connecting to the workbench, including errors in the command line itself.
+func HostCLIText(profile string) func(string) string {
+	return hostCLIMessages(profile).text
+}
+
 func (m cliMessages) text(source string) string {
 	if translated, ok := m[source]; ok {
 		return translated
+	}
+	if source == errTerminalLimit.Error() {
+		if format, ok := m[terminalLimitMessage]; ok {
+			return fmt.Sprintf(format, terminalLimit)
+		}
+	}
+	if label, detail, ok := strings.Cut(source, "："); ok {
+		switch label {
+		case "项目目录无法访问", "无法验证项目目录的读写权限":
+			if format, ok := m[label+"：%s"]; ok {
+				return fmt.Sprintf(format, detail)
+			}
+		}
 	}
 	return source
 }
@@ -47,7 +66,7 @@ func (m cliMessages) displayError(err error) error {
 	if err == nil || m == nil {
 		return err
 	}
-	if translated, ok := m[err.Error()]; ok {
+	if translated := m.text(err.Error()); translated != err.Error() {
 		return cliDisplayError{err, translated}
 	}
 	return err

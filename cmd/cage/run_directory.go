@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -33,24 +34,25 @@ func followRunDirectory(configPath string, args []string, hostDir string, hostEr
 	if err != nil || len(command) == 0 {
 		return plain, nil
 	}
+	text := workbench.HostCLIText(filepath.Dir(configPath))
 	if workdir != "" {
 		if here {
-			return nil, errors.New("--here 与 --workdir 不能同时使用")
+			return nil, errors.New(text("--here 与 --workdir 不能同时使用"))
 		}
 		return plain, nil
 	}
 	fallback := func(reason string, unshared bool) ([]string, error) {
-		fmt.Fprintf(stderr, "cage run：%s，改在环境目录中运行。\n", reason)
+		fmt.Fprintf(stderr, text("cage run：%s，改在环境目录中运行。\n"), reason)
 		if unshared && confirm != nil {
-			fmt.Fprintln(stderr, "  如需在当前目录运行：在 Cage 的“项目”中添加该文件夹，或使用 cage run --here 确认共享。")
+			fmt.Fprintln(stderr, text("  如需在当前目录运行：在 Cage 的“项目”中添加该文件夹，或使用 cage run --here 确认共享。"))
 		}
 		return plain, nil
 	}
 	if hostErr != nil {
 		if here {
-			return nil, fmt.Errorf("无法读取当前目录：%w", hostErr)
+			return nil, fmt.Errorf(text("无法读取当前目录：%w"), hostErr)
 		}
-		return fallback("无法读取当前目录", false)
+		return fallback(text("无法读取当前目录"), false)
 	}
 	timeout := 30 * time.Second
 	ask := workbench.RunDirectoryConfirm(nil)
@@ -71,7 +73,7 @@ func followRunDirectory(configPath string, args []string, hostDir string, hostEr
 			return fallback(reason.Reason, reason.Unshared)
 		}
 		line, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
-		return fallback("无法确定当前目录在环境中的位置（"+line+"）", false)
+		return fallback(fmt.Sprintf(text("无法确定当前目录在环境中的位置（%s）"), text(line)), false)
 	}
 	return append([]string{"run", "--workdir", guest}, rest...), nil
 }
@@ -81,15 +83,16 @@ var runDirectory = workbench.RunDirectory
 
 // terminalConfirm asks on the terminal, when stdin and stderr are one; nil
 // otherwise, so a script is never left waiting for an answer.
-func terminalConfirm(stdin *os.File, stderr *os.File) workbench.RunDirectoryConfirm {
+func terminalConfirm(configPath string, stdin *os.File, stderr *os.File) workbench.RunDirectoryConfirm {
 	if !term.IsTerminal(int(stdin.Fd())) || !term.IsTerminal(int(stderr.Fd())) {
 		return nil
 	}
-	return func(folder string) (bool, error) { return askShare(stdin, stderr, folder) }
+	return func(folder string) (bool, error) { return askShare(stdin, stderr, configPath, folder) }
 }
 
-func askShare(in io.Reader, out io.Writer, folder string) (bool, error) {
-	fmt.Fprintf(out, "当前目录尚未共享给 Cage：\n  %s\n共享后，环境中的程序可以读取和修改这个文件夹，包括其中的隐藏文件和 Git 仓库。\n是否共享并在其中运行？[y/N] ", folder)
+func askShare(in io.Reader, out io.Writer, configPath, folder string) (bool, error) {
+	text := workbench.HostCLIText(filepath.Dir(configPath))
+	fmt.Fprintf(out, text("当前目录尚未共享给 Cage：\n  %s\n共享后，环境中的程序可以读取和修改这个文件夹，包括其中的隐藏文件和 Git 仓库。\n是否共享并在其中运行？[y/N] "), folder)
 	// Read one byte at a time: what follows the answer is the command's input.
 	var line []byte
 	buf := make([]byte, 1)
