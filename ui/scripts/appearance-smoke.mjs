@@ -6,7 +6,13 @@ const output = fileURLToPath(
   new URL("../../docs/test-reports/2026-10-31-appearance/", import.meta.url),
 );
 await fs.mkdir(output, { recursive: true });
-const { browser, page, state, errors } = await createWorkbench();
+const { browser, page, state, errors } = await createWorkbench({
+  waitForReady: false,
+  beforeNavigate: async (page, state) => {
+    state.account.unlocked = false;
+    await page.emulateMedia({ colorScheme: "dark" });
+  },
+});
 const checks = [];
 const showAppearance = async () => {
   await page.getByRole("button", { name: /^设置/ }).click();
@@ -26,7 +32,22 @@ const shot = async (name) => {
   });
 };
 try {
+  await page.getByLabel("账户密码", { exact: true }).fill(state.accountPassword);
   await page.emulateMedia({ colorScheme: "light" });
+  await page.waitForFunction(
+    () => document.documentElement.dataset.theme === "light",
+  );
+  const guestThemes = () =>
+    state.requests.filter(({ path }) => path === "/appearance/guest-theme");
+  assert.equal(guestThemes().length, 0, "锁定时不应提交环境主题");
+  await Promise.all([
+    page.waitForResponse(
+      (res) => res.url().endsWith("/api/appearance/guest-theme") && res.ok(),
+    ),
+    page.getByRole("button", { name: "解锁 Cage", exact: true }).click(),
+  ]);
+  assert.deepEqual(guestThemes().map(({ body }) => body.variant), ["light"]);
+  checks.push("锁定启动时保留工作台外观，解锁后同步当前系统主题");
   await showAppearance();
   await page
     .getByRole("button", { name: "从本机 Codex 同步", exact: true })
