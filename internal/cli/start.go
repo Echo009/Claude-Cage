@@ -580,6 +580,13 @@ func (s *start) boot() error {
 	if !host.WindowsPrereqs(s.io.Stdout, s.io.Stderr) {
 		return errStop
 	}
+	// A tree a differently-privileged terminal left behind denies the stop
+	// Lima's start performs first; name it before that attempt instead of
+	// after.
+	if pids := unmanageableVMPIDs(LimaHome(s.state), s.name); len(pids) > 0 {
+		s.warnf("Error: VM '%s' has live processes (PIDs %s) that this context cannot manage, typically a tree left by a terminal running with a different privilege level. End qemu and hostagent in the terminal that started them, then retry.", s.name, pidList(pids))
+		return errStop
+	}
 	fmt.Fprintf(s.io.Stdout, "Starting VM '%s'...\n", s.name)
 	b, _ := s.backend()
 	var log bytes.Buffer

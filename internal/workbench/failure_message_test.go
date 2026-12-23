@@ -34,6 +34,19 @@ func TestExecutionFailureNamesWindowsHypervisorPreflight(t *testing.T) {
 	}
 }
 
+func TestExecutionFailureNamesLeftoverElevatedTree(t *testing.T) {
+	err := errors.New("exit status 1")
+	for _, line := range []string{
+		"Starting VM 'claude-cage-downloads-728e80d3'...\nOpenProcess: Access is denied.",
+		"Error: VM 'claude-cage-downloads-728e80d3' has live processes (PIDs 1234, 5678) that this context cannot manage, typically a tree left by a terminal running with a different privilege level. End qemu and hostagent in the terminal that started them, then retry.",
+	} {
+		message := executionFailure("启动环境", err, line).Error()
+		if !strings.Contains(message, "更高权限") || !strings.Contains(message, "提权姿态") || strings.Contains(message, "安全软件") {
+			t.Fatalf("%q -> %q", line, message)
+		}
+	}
+}
+
 func TestExecutionFailureNamesHypervisorLaunchType(t *testing.T) {
 	for _, c := range []struct{ line, reason, next string }{
 		{host.HypervisorLaunchOff + "\n" + host.HypervisorLaunchHint, "hypervisorlaunchtype 为 Off", "bcdedit /set hypervisorlaunchtype auto"},
