@@ -178,3 +178,58 @@ func TestHostCLILanguageNetworkDetails(t *testing.T) {
 		t.Errorf("original message changed: %q", got)
 	}
 }
+
+func TestHostCLILanguageSafetyFailures(t *testing.T) {
+	s := agentTestController(t)
+	setHostCLILanguage(t, s, "ru")
+	messages := hostCLIMessages(s.profile)
+	now := time.Now()
+	missing := incompleteExitSamples("", context.DeadlineExceeded,
+		networkObservation{Status: 503, Reason: "node.handshake.timeout"}, nil,
+		networkObservation{Status: 502, Reason: "unknown.reason"}, nil)
+	evidence, remedy := filesystemBoundaryFailure(true, guestObservation{PrivateFile: "readable"}, "", "")
+	dns, _ := dnsBypassIssue(guestObservation{})
+	for _, tt := range []struct {
+		id                      string
+		state                   cage.CheckState
+		title, evidence, remedy string
+		want                    []string
+	}{
+		{"exit_consistency", cage.CheckUnknown, "出口符合已保存规则", missing,
+			"选择非中国大陆出口，并核对静态 IP 或允许地区；静态 IP 和不限地区均须确认出口国家，已有基准不会随重检改变",
+			[]string{"внешн", "хост", "терминал", "HTTP 503", "прокси", "браузер", "HTTP 502"}},
+		{"filesystem_boundary", cage.CheckFailed, "共享文件与宿主私有目录", evidence, remedy, []string{"файл", "домашн"}},
+		{"dns_transport", cage.CheckUnknown, "DNS 与解析约束", dns, "检查 DNS 配置、代理连通性与环境组件", []string{"UDP/53", "DNS"}},
+		{"proxy_transport", cage.CheckUnknown, "终端检测通道", (&guestProbeError{kind: "transport"}).Error(), "", []string{"SSH", "255"}},
+		{"egress_policy", cage.CheckUnknown, "环境外出站约束", (&guestProbeError{kind: "exit", exit: 42}).Error(), "", []string{"код", "42"}},
+		{"ipv6_policy", cage.CheckUnknown, "IPv6 出站约束", "未能确认客机全局 IPv6 地址为零，或 IPv6 路由与拒绝证据不完整",
+			"保持外网关闭。确认客机 IPv6 配置后重新检测", []string{"IPv6", "повторите"}},
+		{"missing", "", "", "", "", []string{"запис", "повторите"}},
+	} {
+		t.Run(tt.id, func(t *testing.T) {
+			report := cage.SafetyReport{
+				Policy: cage.SafetyPolicyVersion, ID: "report", RunID: "run", CheckID: "check", Configuration: "config", CreatedAt: now,
+			}
+			if tt.id != "missing" {
+				report.Checks = []cage.SafetyCheck{{
+					ID: tt.id, Title: tt.title, Critical: true, State: tt.state,
+					CheckedAt: now, Evidence: tt.evidence, Remedy: tt.remedy,
+				}}
+			}
+			err := report.Authorizes("run", "config", now)
+			if err == nil {
+				t.Fatal("incomplete or failed report allowed access")
+			}
+			got := messages.networkError(err.Error())
+			if strings.ContainsFunc(got, func(r rune) bool { return unicode.Is(unicode.Han, r) }) ||
+				strings.Contains(got, "unknown.reason") || !strings.Contains(got, "Доступ в интернет закрыт") {
+				t.Fatalf("diagnostic: %s", got)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(strings.ToLower(got), strings.ToLower(want)) {
+					t.Errorf("missing %q in %q", want, got)
+				}
+			}
+		})
+	}
+}
