@@ -109,6 +109,15 @@ func (s *Server) setSessionArchived(id string, archived bool, requestContext con
 		}
 		return errors.New("永久删除尚未完成，请先重试删除")
 	}
+	// History discovery can see a running CLI without owning its PTY.
+	// Archiving it would hide the history while leaving the process alive.
+	if archived && !record.Archived && record.Terminal && m.running[id] && m.active[id] == nil && s.recordTerminal(record) == nil {
+		m.mu.Unlock()
+		if requestContext != nil {
+			s.account.mu.Unlock()
+		}
+		return errors.New("其他窗口占用中，退出原会话后可接续")
+	}
 	record.Archived = archived
 	if archived {
 		record.Paused = false

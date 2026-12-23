@@ -35,15 +35,15 @@ import {
 } from "lucide-react";
 import logo from "./logo.png";
 import claudeLogo from "./claude-logo.svg";
-import { dropAfter, isClientProjectPath, moveItem, orderedProjects as sortProjects, projectAppearance, projectName } from "./workspace-state.mjs";
+import { dropAfter, isClientProjectPath, moveItem, orderedProjects as sortProjects, tabName, projectAppearance, projectName } from "./workspace-state.mjs";
 import { ProjectAppearanceDialog, ProjectIcon } from "./project-appearance";
 import { WorkspaceTabs } from "./workspace-tabs";
-import { SESSION_PREVIEW_LIMIT, endedTerminalTargets, previewSessionRows, projectSessionRows, runningTerminalTargets, sessionKey, groupProjectSessions } from "./session-order.mjs";
+import { detachedHostTerminals, SESSION_PREVIEW_LIMIT, endedTerminalTargets, previewSessionRows, projectSessionRows, runningTerminalTargets, sessionKey, groupProjectSessions } from "./session-order.mjs";
 import { AccountMenu } from "./account";
 import { useSSHNavigation } from "./remote-hosts";
 import { useTranslation } from "./interface-language.mjs";
 
-function TerminalActions({ busy, onClear, onStop }) {
+function TerminalActions({ busy, detached, saved, onSelect, onStopOne, onClear, onStop }) {
   const tr = useTranslation();
   const [menu, setMenu] = useState(null);
   const label = tr("{0} 的操作", tr("终端"));
@@ -55,6 +55,19 @@ function TerminalActions({ busy, onClear, onStop }) {
       <MoreHorizontal size={15} />
     </button>
     {menu && <SidebarActionMenu id="terminal-actions" menu={menu} label={label} onClose={() => setMenu(null)}>
+      {detached.map(tab => {
+        const name = "#" + tab.generation + " · " + tabName(tab, saved, undefined, tr);
+        return <React.Fragment key={tab.id}>
+          <button type="button" role="menuitem" disabled={busy} title={name + " · " + tab.workspace}
+            onClick={() => onSelect(tab.id)}>
+            <SquareTerminal size={15} /><span>{tr("接回 {0}", name)}</span>
+          </button>
+          <button type="button" role="menuitem" className="menu-item-danger" disabled={busy} title={name + " · " + tab.workspace}
+            onClick={() => onStopOne(menu.anchor, tab, name)}>
+            <Power size={15} /><span>{tr("停止 {0}", name)}</span>
+          </button>
+        </React.Fragment>;
+      })}
       {onClear && <button type="button" role="menuitem" disabled={busy}
         onClick={() => { menu.anchor.focus(); onClear(); }}>
         <Trash2 size={15} />{tr("清除已结束的终端")}
@@ -360,6 +373,7 @@ export function WorkspaceSidebar({
   const healthy = ready && network.healthy;
   // Terminals whose project was removed still count toward the host limit and must stay closable.
   const otherTerminals = projectSessionRows(catalog.otherTerminals, [], saved, undefined, sessionBaseline.current);
+  const detached = detachedHostTerminals(tabs);
   const clearEnded = endedTerminalTargets(tabs).length > 0 && onDismissEndedTerminals;
   const stopAll = runningTerminalTargets(tabs).length > 1 && onStopRunningTerminals;
   const mainSidebar = (
@@ -460,7 +474,8 @@ export function WorkspaceSidebar({
         <div className="sidebar-section-heading">
           <span>{tr("项目")}</span>
           <span className="sidebar-section-actions">
-            {(clearEnded || stopAll) && <TerminalActions busy={busy} onClear={clearEnded} onStop={stopAll} />}
+            {(clearEnded || stopAll || detached.length > 0) && <TerminalActions busy={busy} detached={detached}
+              saved={saved} onSelect={onSelect} onStopOne={onStopRunningTerminals} onClear={clearEnded} onStop={stopAll} />}
             {onProjectRefresh && (
               <button
                 className="icon-button"

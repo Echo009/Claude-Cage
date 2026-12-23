@@ -2065,6 +2065,14 @@ svg {
   overflow-y: auto;
   z-index: 40;
 }
+#terminal-actions:has(button span) {
+  width: min(300px, 100vw - 16px);
+}
+#terminal-actions button span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .sidebar-action-menu .menu-separator {
   height: 1px;
   margin: 4px 6px;

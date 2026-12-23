@@ -331,3 +331,37 @@ func TestPurgeFailureKeepsDurablePendingDeletion(t *testing.T) {
 		t.Fatal("partly deleted history restored")
 	}
 }
+
+func TestArchiveRunningHistoryWithoutOwnedPTY(t *testing.T) {
+	s, id, _ := metadataFixture(t)
+	record, err := s.mobileCLI.record(s.profile, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Host CLI sessions discovered from history can run without a PTY link.
+	// A terminal in the same workspace is not proof of ownership.
+	tab := s.terminals.get(record.TerminalID)
+	tab.sharedID, tab.hostStarted, tab.closed = "", true, false
+	s.mobileCLI.running = map[string]bool{id: true}
+	if err := s.setSessionArchived(id, true, nil); err == nil {
+		t.Fatal("reported archive success while an unowned CLI was running")
+	}
+	record, err = s.mobileCLI.record(s.profile, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Archived || tab.closed {
+		t.Fatal("archive hid the history or stopped an unrelated terminal")
+	}
+	delete(s.mobileCLI.running, id)
+	if err := s.setSessionArchived(id, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	record, err = s.mobileCLI.record(s.profile, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !record.Archived || tab.closed {
+		t.Fatal("stopped history should archive independently")
+	}
+}
