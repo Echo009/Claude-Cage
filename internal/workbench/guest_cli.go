@@ -65,7 +65,7 @@ func (s *Server) guestCLI(ctx context.Context, req guestCLIRequest, reply *guest
 	case "accounts":
 		list, e := s.cliAccountRoster()
 		if e == nil {
-			reply.Output = list.cliAccountTable()
+			reply.Output = list.cliAccountTable(nil)
 		}
 		return nil, e
 	case "use-account":

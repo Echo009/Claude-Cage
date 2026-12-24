@@ -113,6 +113,7 @@ func TestHostCLIAccountNamesAndRenaming(t *testing.T) {
 
 func TestHostCLINamedColdStartRejectsReassignedName(t *testing.T) {
 	s := agentTestController(t)
+	setHostCLILanguage(t, s, "zh-CN")
 	first := claudeAccount{Number: 1, ID: strings.Repeat("a", 24), Name: "work", Email: "one@example.test", Source: "managed", Status: "ready"}
 	second := claudeAccount{Number: 2, ID: strings.Repeat("b", 24), Name: "other", Email: "two@example.test", Source: "managed", Status: "ready"}
 	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: []claudeAccount{first, second}}); err != nil {
@@ -149,6 +150,7 @@ func TestHostCLINamedColdStartRejectsReassignedName(t *testing.T) {
 
 func TestHostCLIStartBootsOnceWithoutSharingOrLoggingIn(t *testing.T) {
 	s := agentTestController(t)
+	setHostCLILanguage(t, s, "zh-CN")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := writePrivate(filepath.Join(s.profile, "initialization.json"), initializationRecord{Version: 1, Completed: true}); err != nil {
@@ -199,6 +201,7 @@ func TestRebuildDiskRequiresPrivateLocalCLI(t *testing.T) {
 
 func TestHostCLIStartRequiresRunningGuestAndReportsOffline(t *testing.T) {
 	s := agentTestController(t)
+	setHostCLILanguage(t, s, "zh-CN")
 	if err := writePrivate(filepath.Join(s.profile, "initialization.json"), initializationRecord{Version: 1, Completed: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -240,6 +243,7 @@ func TestHostCLIStartRequiresRunningGuestAndReportsOffline(t *testing.T) {
 
 func TestHostCLIStatusReportsRunningVMLocked(t *testing.T) {
 	s := agentTestController(t)
+	setHostCLILanguage(t, s, "zh-CN")
 	s.instanceID = randomToken()
 	markTestVMRunning(t, s)
 	s.account.lock()

@@ -3,12 +3,39 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/uilocale"
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
+
+func TestRunDirectoryRussianNotices(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, uilocale.PreferenceFile), []byte(`{"language":"ru"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "config.json")
+	var stderr strings.Builder
+	args := []string{"run", "echo", "目录"}
+	got, err := followRunDirectory(config, args, "", errors.New("gone"), &stderr, nil)
+	if err != nil || !slices.Equal(got, args) || !strings.Contains(stderr.String(), "текущую папку") || !strings.Contains(stderr.String(), "папке среды") {
+		t.Errorf("fallback: %q, %q, %v", got, stderr.String(), err)
+	}
+	stderr.Reset()
+	got, err = followRunDirectory(config, []string{"run", "--here", "--workdir", "/x", "pwd"}, "", nil, &stderr, nil)
+	if got != nil || err == nil || !strings.Contains(err.Error(), "одновременно") || stderr.Len() != 0 {
+		t.Errorf("conflicting flags: %q, %q, %v", got, stderr.String(), err)
+	}
+	folder := filepath.Join(dir, "проект 100%")
+	ok, err := askShare(strings.NewReader("\n"), &stderr, config, folder)
+	if ok || err != nil || !strings.Contains(stderr.String(), folder) || !strings.Contains(stderr.String(), "скрытые файлы") || !strings.Contains(stderr.String(), "[y/N]") {
+		t.Errorf("share prompt: %t, %q, %v", ok, stderr.String(), err)
+	}
+}
 
 func TestRunFollowsCallerDirectoryUnlessWorkdirGiven(t *testing.T) {
 	original := runDirectory
@@ -46,6 +73,10 @@ func TestRunFollowsCallerDirectoryUnlessWorkdirGiven(t *testing.T) {
 // cron jobs and editor integrations call it from anywhere: whenever the
 // current directory cannot be used, it must still run there.
 func TestRunFallsBackToTheEnvironmentDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, uilocale.PreferenceFile), []byte(`{"language":"zh-CN"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	original := runDirectory
 	t.Cleanup(func() { runDirectory = original })
 	asked := func(string) (bool, error) { t.Fatal("a fallback run must not ask to share"); return false, nil }
@@ -75,7 +106,7 @@ func TestRunFallsBackToTheEnvironmentDirectory(t *testing.T) {
 		}
 		var stderr strings.Builder
 		args := []string{"run", "--tty", "make", "test"}
-		got, err := followRunDirectory("/profile/config.json", args, "/host/x", tc.hostErr, &stderr, tc.confirm)
+		got, err := followRunDirectory(filepath.Join(dir, "config.json"), args, "/host/x", tc.hostErr, &stderr, tc.confirm)
 		if err != nil || !slices.Equal(got, args) {
 			t.Fatalf("%s: run = %q, %v; want unchanged args", tc.name, got, err)
 		}
@@ -135,7 +166,7 @@ func TestAskShareReadsOnlyTheAnswer(t *testing.T) {
 	for answer, want := range map[string]bool{"y\nrest": true, "YES\n": true, "是\n": true, "\n": false, "n\n": false, "": false, "yes please\n": false} {
 		in := strings.NewReader(answer)
 		var out strings.Builder
-		got, err := askShare(in, &out, "/host/demo")
+		got, err := askShare(in, &out, "/profile/config.json", "/host/demo")
 		if err != nil || got != want || !strings.Contains(out.String(), "/host/demo") {
 			t.Fatalf("answer %q = %v, %v", answer, got, err)
 		}

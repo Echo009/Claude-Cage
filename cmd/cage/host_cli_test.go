@@ -1,10 +1,34 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/uilocale"
 )
+
+func TestHostCLIInvalidInvocationUsesInterfaceLanguage(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CAGE_CONFIG", filepath.Join(dir, "config.json"))
+	previous := os.Args
+	t.Cleanup(func() { os.Args = previous })
+	os.Args = []string{"cage", "-p"}
+	for _, tt := range []struct{ language, hint string }{
+		{"ru", "по умолчанию"},
+		{"zh-CN", "默认账号"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, uilocale.PreferenceFile), []byte(`{"language":"`+tt.language+`"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		code, out, stderr := captureRun(t, run)
+		if code != 2 || out != "" || !strings.Contains(stderr, tt.hint) || !strings.Contains(stderr, "cage claude") {
+			t.Errorf("%s: %d, stdout=%q, stderr=%q", tt.language, code, out, stderr)
+		}
+	}
+}
 
 func TestClaudeArgumentRouting(t *testing.T) {
 	for _, tc := range []struct {

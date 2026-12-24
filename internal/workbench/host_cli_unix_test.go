@@ -34,6 +34,7 @@ import (
 
 func TestHostCLIProtocolRunsNativeArgvAndPipes(t *testing.T) {
 	s := agentTestController(t)
+	setHostCLILanguage(t, s, "ru")
 	s.ready = true
 	proj, resolveErr := filepath.EvalSymlinks(t.TempDir())
 	if resolveErr != nil {
@@ -48,7 +49,7 @@ func TestHostCLIProtocolRunsNativeArgvAndPipes(t *testing.T) {
 	// The CLI launch, stdin/EOF, two output streams and exit status travel
 	// through the real authenticated controller and the OpenSSH executable.
 	probe := filepath.Join(home, "claude")
-	script := "#!/usr/bin/env python3\nimport sys,os,json\nprint(json.dumps([sys.argv[1:],sys.stdin.read(),os.getcwd(),os.getenv('COLORTERM','')]))\nprint('diagnostic',file=sys.stderr)\nsys.exit(27)\n"
+	script := "#!/usr/bin/env python3\nimport sys,os,json\nprint(json.dumps([sys.argv[1:],sys.stdin.read(),os.getcwd(),os.getenv('COLORTERM','')]))\nprint('正在启动 Cage 环境…',file=sys.stderr)\nsys.exit(27)\n"
 	if err := os.WriteFile(probe, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +75,7 @@ func TestHostCLIProtocolRunsNativeArgvAndPipes(t *testing.T) {
 	pipe := strings.Repeat("流\n", 50_000)
 	t.Setenv("COLORTERM", "truecolor")
 	code, e := cliExchange(ctx, c, hostCLIRequest{Action: "run", Args: args, Directory: dir}, strings.NewReader(pipe), &out, &errorsOut, nil)
-	if e != nil || code != 27 || errorsOut.String() != "diagnostic\n" {
+	if e != nil || code != 27 || errorsOut.String() != "正在启动 Cage 环境…\n" {
 		t.Fatalf("code=%d err=%v stdout=%q stderr=%q", code, e, out.String(), errorsOut.String())
 	}
 	var actual []json.RawMessage
@@ -114,6 +115,7 @@ func TestHostCLIFirstLoginWaitsForVerifiedManagedAccount(t *testing.T) {
 	}{{"without Claude authorization", false}, {"with Claude authorization", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := agentTestController(t)
+			setHostCLILanguage(t, s, "zh-CN")
 			s.ready = true
 			s.claudeAccounts.probe = func(_ context.Context, id string) (claudeGuestSnapshot, error) {
 				if id == "default" || !tc.authorized {
