@@ -84,7 +84,19 @@ export function PaneTabs({ tabs, active, label, title, onSelect }) {
     reveal();
     const observer = new ResizeObserver(reveal);
     observer.observe(list);
-    return () => observer.disconnect();
+    // A vertical mouse wheel should reach offscreen tabs without selecting
+    // one. Keep trackpad horizontal gestures and zoom with the browser.
+    const wheel = event => {
+      if (event.deltaX || !event.deltaY || event.ctrlKey || event.metaKey || event.shiftKey || list.scrollWidth <= list.clientWidth) return;
+      const unit = event.deltaMode === 1 ? list.clientHeight : event.deltaMode === 2 ? list.clientWidth : 1;
+      list.scrollLeft += (document.dir === "rtl" ? -1 : 1) * event.deltaY * unit;
+      event.preventDefault();
+    };
+    list.addEventListener("wheel", wheel, { passive: false });
+    return () => {
+      list.removeEventListener("wheel", wheel);
+      observer.disconnect();
+    };
   }, [active, tabs.length]);
   if (tabs.length < 2) return null;
   const keydown = (event, index) => {

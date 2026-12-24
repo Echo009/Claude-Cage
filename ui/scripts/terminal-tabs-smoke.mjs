@@ -100,6 +100,12 @@ for (const [platform, navigatorPlatform, key] of [
     await page.setViewportSize({width:375,height:760});
     await page.keyboard.press(key + "+1");
     await active(0).waitFor();
+    const row = await strip.boundingBox();
+    await page.mouse.move(row.x + row.width / 2, row.y + row.height / 2);
+    const beforeScroll = await strip.evaluate(node => node.scrollLeft);
+    await page.mouse.wheel(0, 240);
+    await page.waitForFunction(({list, initial}) => list.scrollLeft > initial, {list:await strip.elementHandle(), initial:beforeScroll});
+    assert.equal(await active(0).count(), 1, "scrolling a strip must not switch terminals");
     await active(0).press("ArrowRight");
     await active(2).waitFor();
     const bounds = await strip.boundingBox(), tab = await active(2).boundingBox();
