@@ -31,26 +31,33 @@ var errConPTYBundleRequired = errors.New("Windows 10 fullscreen mouse tracking r
 
 // selectConPTYHost chooses the pseudoconsole implementation for a terminal.
 //
-// Builds at or after 20348 already forward mouse tracking. They always use
-// the inbox host, whether or not the bundle sits beside cage.exe. That is
-// the Windows 11 and Windows Server 2022 path, not a fallback for a missing
-// component.
+// Builds before 20348 (Windows 10) use the bundled OpenConsole: their inbox
+// conhost consumes the mouse-mode sequences fullscreen TUIs send. A missing
+// pair returns errConPTYBundleRequired. There is no supported session that
+// substitutes the inbox host on those builds.
 //
-// Older builds use the bundled OpenConsole. A missing pair returns
-// errConPTYBundleRequired. There is no supported session that substitutes
-// the inbox host on those builds.
+// Builds at or after 20348 forward mouse tracking either way, and now prefer
+// the bundled pair too when it is present: the bundled passthrough-era
+// ConPTY relays the terminal's erase and scroll sequences verbatim, while
+// the inbox conhost rewrites them into redraws of its own buffer, which
+// loses the leftmost column of a scrolling fullscreen TUI (#1948). When the
+// bundle is missing, those builds keep the inbox host so bare installs keep
+// working.
 //
 // macOS and Linux never call this function. Their terminal is a POSIX PTY
 // (terminal_unix.go) that forwards the same sequences unchanged, so they
 // do not ship or load ConPTY.
 func selectConPTYHost(build uint32, bundled bool) (conptyHostKind, error) {
-	if build >= inboxConPTYForwardsMouseBuild {
-		return conptyHostInbox, nil
+	if build < inboxConPTYForwardsMouseBuild {
+		if !bundled {
+			return 0, errConPTYBundleRequired
+		}
+		return conptyHostBundled, nil
 	}
-	if !bundled {
-		return 0, errConPTYBundleRequired
+	if bundled {
+		return conptyHostBundled, nil
 	}
-	return conptyHostBundled, nil
+	return conptyHostInbox, nil
 }
 
 // conptyBundleReady reports whether dir contains the side-by-side pair the

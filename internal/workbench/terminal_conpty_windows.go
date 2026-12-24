@@ -126,9 +126,16 @@ func conptyForTerminal() (conptyHost, error) {
 		}
 		loaded, err := loadBundledConPTY(dir)
 		if err != nil {
-			// The files were present but the module did not load. The inbox
-			// host is not a substitute: it would hide the broken install and
-			// drop wheel reports.
+			// On Windows 10 the inbox host would drop wheel reports, so a
+			// broken bundle fails the session rather than hiding it. Builds
+			// at or after 20348 forward mouse reports either way and only
+			// lose TUI erase fidelity on the inbox host (#1948), so falling
+			// back keeps those installs working.
+			if build >= inboxConPTYForwardsMouseBuild {
+				diagnostics.Log("warn", "terminal", "bundled conpty failed to load, using the inbox host: "+err.Error())
+				conptySelected = inboxConPTYHost()
+				return
+			}
 			conptySelectErr = fmt.Errorf("load runtime/conpty: %w", err)
 			diagnostics.Log("error", "terminal", conptySelectErr.Error())
 			return
