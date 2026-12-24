@@ -366,9 +366,6 @@ func (c Command) readLocalFile(ctx context.Context, in readLocalFileInput) (read
 	if err := c.approveFile(ctx, FileRequest{Tool: "read_local_file", Path: resolved, Project: project, Summary: summary}); err != nil {
 		return readLocalFileOutput{}, err
 	}
-	if info.Size() > maxEditFileBytes && in.StartLine <= 0 && in.EndLine <= 0 {
-		// Stream only up to maxBytes when reading huge files without line bounds.
-	}
 	maxBytes := defaultReadFileBytes
 	if in.MaxBytes > 0 {
 		maxBytes = min(in.MaxBytes, maxReadFileBytes)
@@ -405,25 +402,24 @@ func (c Command) readLocalFile(ctx context.Context, in readLocalFileInput) (read
 	truncated := false
 	for scanner.Scan() {
 		lineNo++
-		if lineNo < startLine {
+		// Keep counting the file after truncation, but never skip a line
+		// inside the returned range. Empty lines also consume a separator.
+		if truncated || lineNo < startLine || (endLine > 0 && lineNo > endLine) {
 			continue
 		}
-		if endLine > 0 && lineNo > endLine {
-			continue
-		}
-		line := scanner.Text()
+		line := scanner.Bytes()
 		addition := len(line)
-		if out.Len() > 0 {
+		if lastIncluded > 0 {
 			addition++
 		}
 		if out.Len()+addition > maxBytes {
 			truncated = true
 			continue
 		}
-		if out.Len() > 0 {
+		if lastIncluded > 0 {
 			out.WriteByte('\n')
 		}
-		out.WriteString(line)
+		out.Write(line)
 		lastIncluded = lineNo
 	}
 	if err := scanner.Err(); err != nil {
