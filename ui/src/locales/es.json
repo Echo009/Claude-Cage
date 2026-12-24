@@ -1,4 +1,6 @@
 {
+  "接回 {0}": "Retomar {0}",
+  "停止 {0}": "Detener {0}",
   "账号浏览器": "Navegador de la cuenta",
   "启动主页": "Página de inicio",
   "关闭对应账号的浏览器和 Desktop 后生效。两种浏览器分别保留登录状态。": "Cierra el navegador y Desktop de la cuenta para aplicar el cambio. Cada navegador conserva sus propias sesiones.",

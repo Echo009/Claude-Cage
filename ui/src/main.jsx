@@ -1140,17 +1140,18 @@ function App() {
   };
   // Ends the running terminals listed now, after an explicit confirmation.
   // Tabs, output, conversation history and archives remain.
-  const stopRunningTerminals = async anchor => {
-    const terminals = runningTerminalTargets(tabs);
+  const stopRunningTerminals = async (anchor, targetTab, name) => {
+    const selected = targetTab ? [targetTab] : tabs;
+    const terminals = runningTerminalTargets(selected);
     if (!terminals.length) return;
-    const { hostControlled } = terminalCounts(tabs);
+    const { hostControlled } = terminalCounts(selected);
     let result = null;
     const confirmed = await confirm({
-      title: tr("停止全部 {0} 个运行中的终端？", terminals.length),
+      title: targetTab ? tr("停止 {0}", name) : tr("停止全部 {0} 个运行中的终端？", terminals.length),
       body: hostControlled
         ? tr("运行中的命令和 Claude 会被中断，其中 {0} 个由本机终端控制。终端标签、输出和会话历史会保留，归档不变。", hostControlled)
         : tr("运行中的命令和 Claude 会被中断。终端标签、输出和会话历史会保留，归档不变。"),
-      confirm: "停止全部终端", pendingLabel: "正在停止…", danger: true, anchor,
+      confirm: targetTab ? "关闭终端" : "停止全部终端", pendingLabel: "正在停止…", danger: true, anchor,
       submit: async () => { result = await api("/terminals/stop-running", { terminals }); },
     });
     if (!confirmed || !result) return;

@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SESSION_PREVIEW_LIMIT, TERMINAL_LIMIT, endedTerminalTargets, liveTerminalCount, previewSessionRows, projectSessionRows, runningTerminalTargets, sessionKey, terminalCounts, terminalResultMatches, groupProjectSessions } from "./session-order.mjs";
+import { detachedHostTerminals, SESSION_PREVIEW_LIMIT, TERMINAL_LIMIT, endedTerminalTargets, liveTerminalCount, previewSessionRows, projectSessionRows, runningTerminalTargets, sessionKey, terminalCounts, terminalResultMatches, groupProjectSessions } from "./session-order.mjs";
+
+test("recovery lists only detached host terminals with a known generation", () => {
+  const tab = { kind: "terminal", sessionId: "host", generation: 3, host_started: true, host_input: false };
+  const excluded = [{ host_input: true }, { host_input: undefined }, { host_started: false }, { closed: true },
+    { historySession: true }, { background_login: true }, { generation: 0 }];
+  assert.deepEqual(detachedHostTerminals([tab, ...excluded.map(change => ({ ...tab, ...change }))]), [tab]);
+});
 
 const sessions = [
   { id: "one", title: "第一段", pinned: true },

@@ -396,13 +396,16 @@ func TestTerminalOverviewInBrowser(t *testing.T) {
 	s := testServer(t)
 	t.Cleanup(s.terminals.close)
 	host, _ := startControlledRequest(t, &s.terminals, terminalRequest{hostInput: true}, "claude")
+	detached, _ := startControlledRequest(t, &s.terminals, terminalRequest{hostInput: true}, "claude")
+	detached.mu.Lock()
+	detached.hostInput = false
+	detached.title = "Detached"
+	detached.mu.Unlock()
 	startControlledRequest(t, &s.terminals, terminalRequest{}, "shell")
 	draft := terminalRequest{loginDraft: &claudeSelection{}}
 	startControlledRequest(t, &s.terminals, draft, "claude-login")
 	pending, waiting := startControlledRequest(t, &s.terminals, draft, "claude-login")
 	exitNormally(t, pending, waiting)
-	ended, file := startControlledRequest(t, &s.terminals, terminalRequest{}, "shell")
-	exitNormally(t, ended, file)
 
 	server := httptest.NewServer(s.handler())
 	defer server.Close()

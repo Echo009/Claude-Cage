@@ -7,6 +7,10 @@ export const liveTerminalCount = tabs => tabs.filter(tab => tab.kind === "termin
 // Listed terminal tabs only; history rows and background logins are not terminals.
 const terminalTabs = tabs => tabs.filter(tab => tab.kind === "terminal" && tab.sessionId && !tab.historySession && !tab.background_login);
 
+// Only host-started PTYs with an explicit disconnect can be recovered.
+export const detachedHostTerminals = tabs =>
+  terminalTabs(tabs).filter(tab => tab.host_started === true && tab.host_input === false && !tab.closed && Number(tab.generation) > 0);
+
 // Counts from GET /api/terminals fields. Older hosts omit host_input, which
 // then counts as not controlled from a host terminal.
 export function terminalCounts(tabs) {
