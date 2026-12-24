@@ -321,7 +321,7 @@ function AccountNameForm({ profile, busy, perform, change }) {
   </form>;
 }
 
-function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, previewReplacement, cancelDraft, removeAccount, openAccountBrowser, openAccountDesktop, redact }) {
+function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, prepareReplacement, previewReplacement, cancelDraft, removeAccount, openAccountBrowser, openAccountDesktop, redact }) {
   const tr = useTranslation();
   const [renaming, setRenaming] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
@@ -339,7 +339,6 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
   const bound = !fromTerminal && !!profile.email;
   const identityChanged = bound && profile.status === "changed";
   const loginDisabled = busy || !!environment || active > 0;
-  const changeAccount = () => perform(() => identityChanged ? previewReplacement(profile) : login(profile.id));
   const savedLabel = label.trim() || profile.email;
   const usage = useUsageCheck(profile, usageEnvironment, perform, change);
 
@@ -441,7 +440,7 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
           </dl>
           {bound && <button type="button" className="text-button" disabled={loginDisabled || hideNames}
             title={hideNames ? tr("请先显示账号名以确认接续账号。") : active > 0 ? tr("请先关闭该账号的终端，再更换账号") : undefined}
-            onClick={changeAccount}>{tr("更换账号")}</button>}
+            onClick={() => perform(() => prepareReplacement(profile))}>{tr("更换账号")}</button>}
         </div>
         {!hideNames && <AccountNameForm profile={profile} busy={busy} perform={perform} change={change} />}
         <form className="claude-account-setting-form" onSubmit={event => { event.preventDefault(); perform(() => change({action:"update",id:profile.id,handoff_group:group})); }}>
@@ -460,7 +459,7 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
     {identityChanged && <div className="claude-rebind-action">
       <span>{tr("登录身份已改变")}</span>
       {hideNames ? <span>{tr("请先显示账号名以确认接续账号。")}</span> :
-        !configOpen && <button className="text-button" disabled={loginDisabled} onClick={changeAccount}>{tr("更换绑定账号")}</button>}
+        !configOpen && <button className="text-button" disabled={loginDisabled} onClick={() => perform(() => previewReplacement(profile))}>{tr("更换绑定账号")}</button>}
     </div>}
     {profile.status === "duplicate" && <p className="field-help">{tr("同一订阅只参与一次分配。请在此位置登录另一个账号。")}</p>}
     {profile.desktop_status === "identity_conflict" && <p className="field-help">{desktopStatusTitle}。{tr("请在 Desktop 中登录当前绑定的账号。")}</p>}
@@ -657,6 +656,19 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
       },
     });
   };
+  const prepareReplacement = async (profile) => {
+    const confirmed = await onConfirm({
+      title: translate("更换账号「{0}」？", profile.email),
+      privateTitle: translate("更换账号「{0}」？", accountCaption(profile, true, tr)),
+      body: translate("请先保存工作。将关闭此账号的浏览器和 Desktop，退出浏览器内所有网站，清除 Claude Code 和 Desktop 的登录凭据，再打开原浏览器。实例、书签、历史和设置会保留。旧登录不会自动恢复。"),
+      confirm: translate("清理并登录"),
+      pendingLabel: translate("正在处理…"),
+      danger: true,
+      submit: () => load({ action: "prepare_rebind", id: profile.id, identity: profile.reset_identity }),
+    });
+    if (confirmed) await login(profile.id, true);
+    else await load();
+  };
   const previewReplacement = async (profile) => {
     const next = await api("/claude-accounts", { action: "preview_rebind", id: profile.id });
     setReplacement(next);
@@ -838,7 +850,7 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
           perform={perform} change={load}
           join={() => perform(joinDetected)} />}
         {accounts?.map((profile, index) => <ProfileCard isDefault={profile.id === store.defaultAccount} accountBrowsers={accountBrowsers} key={profile.id} profile={profile} index={index} total={accounts.length} reorderable={reorderable} dragState={dragState} onDragStart={onDragStart} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} onMove={moveAccount} environment={environment} usageEnvironment={usageEnvironment}
-          busy={busy || environmentBusy || Boolean(enrollmentID)} perform={perform} change={load} login={login} previewReplacement={previewReplacement} cancelDraft={cancelDraft} removeAccount={removeAccount} openAccountBrowser={openAccountBrowser} openAccountDesktop={openAccountDesktop} redact={redact}
+          busy={busy || environmentBusy || Boolean(enrollmentID)} perform={perform} change={load} login={login} prepareReplacement={prepareReplacement} previewReplacement={previewReplacement} cancelDraft={cancelDraft} removeAccount={removeAccount} openAccountBrowser={openAccountBrowser} openAccountDesktop={openAccountDesktop} redact={redact}
           active={activeCounts.get(profile.id)?.all || 0} defaultActive={activeCounts.get(profile.id)?.fromDefault || 0} />)}
       </QuotaClock>
       {accountBrowsers && (openDefaultDesktop || restoreDefaultDesktop) &&
