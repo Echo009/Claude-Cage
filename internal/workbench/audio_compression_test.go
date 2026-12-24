@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -453,48 +455,72 @@ func TestWebSocketUpgradeDoesNotNegotiateAudioCompression(t *testing.T) {
 // The workbench can sleep through long digital silence. A notification after
 // it still needs its first sample and the original gaps between short sounds.
 func TestAudioCompactSilencePreservesNotifications(t *testing.T) {
+	const endpoint = "/api/audio?silence=compact&connection=local"
+	if audioSilenceFilter(httptest.NewRequest("GET", "/api/audio", nil)) != "" {
+		t.Fatal("a legacy player must receive the continuous stream")
+	}
+	python := "python3"
+	if runtime.GOOS == "windows" {
+		python = "python"
+	}
+	if _, err := exec.LookPath(python); err != nil {
+		t.Skip("the Debian capture filter needs Python 3")
+	}
+	filter := audioSilenceFilter(httptest.NewRequest("GET", endpoint, nil))
+	zero := make([]byte, audioTestPacketBytes)
+	quiet := make([]byte, audioTestPacketBytes)
+	quiet[len(quiet)-1] = 1
+
 	for _, compression := range []bool{true, false} {
 		t.Run(fmt.Sprint(compression), func(t *testing.T) {
-			stream := openAudioStream(t, compression, "/api/audio?silence=compact&connection=local")
-			zero := make([]byte, audioTestPacketBytes)
-			quiet := make([]byte, audioTestPacketBytes)
-			quiet[0] = 1
+			stream := openAudioStream(t, compression, endpoint)
+			cmd := exec.CommandContext(t.Context(), python, "-IS", "-c", filter)
+			input, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer input.Close()
+			var transport bytes.Buffer
+			cmd.Stdout = io.MultiWriter(&transport, stream.writer)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
 			go func() {
-				defer stream.writer.Close()
-				for i := 0; i < 500; i++ {
-					if _, err := stream.writer.Write(zero); err != nil {
-						return
-					}
-				}
-				for _, p := range [][]byte{quiet, zero, zero, quiet} {
-					if _, err := stream.writer.Write(p); err != nil {
-						return
-					}
-				}
+				done <- cmd.Wait()
+				stream.writer.Close()
 			}()
-			var silent int
-			for {
-				_ = stream.ws.SetReadDeadline(time.Now().Add(3 * time.Second))
-				kind, p, err := stream.ws.ReadMessage()
-				if err != nil || kind != websocket.BinaryMessage {
-					t.Fatalf("notification missing: %v", err)
+			go func() {
+				for range 500 {
+					if _, err := input.Write(zero); err != nil {
+						return
+					}
 				}
-				if bytes.Equal(p, quiet) {
-					break
-				}
-				if !bytes.Equal(p, zero) {
-					t.Fatal("corrupt PCM during silence")
-				}
-				silent++
+				_, _ = input.Write(quiet)
+			}()
+			// 50 initial packets and 9 heartbeats. The first sound must
+			// arrive without waiting for further input or EOF.
+			for range 59 {
+				stream.readPCM(t, zero)
 			}
-			t.Logf("10s silence packets=%d before first nonzero sample", silent)
-			if silent < 50 || silent > 60 {
-				t.Errorf("received %d silent packets, want initial second and at most one per second thereafter", silent)
+			stream.readPCM(t, quiet)
+			for _, p := range [][]byte{zero, zero, quiet, zero[:12]} {
+				if _, err := input.Write(p); err != nil {
+					t.Fatal(err)
+				}
 			}
+			input.Close()
 			stream.readPCM(t, zero)
 			stream.readPCM(t, zero)
 			stream.readPCM(t, quiet)
+			stream.readPCM(t, zero[:12])
 			stream.expectClosed(t)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if transport.Len() != 63*audioTestPacketBytes+12 {
+				t.Fatalf("10s of silence plus notifications across SSH: %d bytes", transport.Len())
+			}
 		})
 	}
 }
