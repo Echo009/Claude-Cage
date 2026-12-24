@@ -122,6 +122,22 @@ for (const platform of platforms) {
       await page.screenshot({ path: `${output}/${platform}-${viewport.width}.png` });
     }
 
+    const repair = checklist.getByRole("button", { name: "在线恢复共享并重检" });
+    await showChecklist(link(homeError));
+    assert.equal(await repair.count(), 0);
+    await closeChecklist();
+    state.status.safety.report.checks.push({
+      id: "filesystem_boundary", title: "共享文件与宿主私有目录", critical: true, state: "failed",
+      can_repair_share: true, evidence: "基础共享已脱挂",
+    });
+    await page.reload();
+    await link(homeError).click();
+    await repair.waitFor();
+    const submitted = page.waitForRequest(request => request.method() === "POST" && new URL(request.url()).pathname === "/api/safety/repair-share");
+    await repair.click();
+    await submitted;
+    await closeChecklist();
+
     state.status.job = { ...state.status.job, id: "unrelated-error", error: "项目文件夹连接失败" };
     await page.reload();
     const unrelated = page.getByRole("alert").filter({ hasText: "项目文件夹连接失败" });
@@ -129,6 +145,6 @@ for (const platform of platforms) {
     assert.equal(await link(unrelated).count(), 0);
     assert.equal(state.status.safety.gate.mode, "closed");
     assert.deepEqual(errors, []);
-    console.log(`PASS ${platform}: home, notification, details, setup, settings, proxy, project, keyboard, return focus, compact layout and no mutations`);
+    console.log(`PASS ${platform}: home, notification, details, setup, settings, proxy, project, keyboard, return focus, compact layout and explicit share repair`);
   } finally { await browser.close(); }
 }

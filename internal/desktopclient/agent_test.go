@@ -41,3 +41,12 @@ func TestAgentDNSCheckRoute(t *testing.T) {
 		t.Fatal("settings.dns_check missing from AgentOperations")
 	}
 }
+
+func TestAgentRepairShareRoute(t *testing.T) {
+	for _, op := range AgentOperations() {
+		if op.Name == "network.repair-share" && op.method == "POST" && op.path == "/api/safety/repair-share" && op.Mutates {
+			return
+		}
+	}
+	t.Fatal("missing explicit share recovery operation")
+}

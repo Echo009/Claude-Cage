@@ -718,7 +718,7 @@ func TestCageRunNamesUnmountedShareWithoutRestarting(t *testing.T) {
 	if strings.Contains("\n"+se.fake.CallLog(), "\nstop ") {
 		t.Fatalf("cage run stopped the VM: %s", se.fake.CallLog())
 	}
-	for _, part := range []string{"基础共享已脱挂", "仍在运行", "不会自动重启", "cage run --repair", "share.unmounted"} {
+	for _, part := range []string{"基础共享已脱挂", "仍在运行", "不会自动重启", "cage agent call network.repair-share --wait 5m", "cage run --repair", "share.unmounted"} {
 		if !strings.Contains(se.out(), part) {
 			t.Fatalf("missing %q: %s", part, se.out())
 		}

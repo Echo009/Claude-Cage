@@ -63,6 +63,11 @@ func (s *Server) submitJobWithInitiatorTarget(initiator, kind, target string, ru
 	}
 	intentFailed := false
 	job, err := s.jobs.submitWithInitiatorTarget(&s.op, kind, target, initiator, s.safety.pauseVersion, func() error {
+		// A stale share repair button must not undo a newer manual pause.
+		// Admission and pause intent are serialized by s.mu.
+		if kind == "safety" && target == repairShareTarget && s.networkPaused {
+			return errors.New("外网已手动暂停；可重新检测以恢复联网")
+		}
 		if kind == "safety" || (kind == "start" || kind == "restore") {
 			if err := s.saveNetworkIntentLocked(false); err != nil {
 				intentFailed = true

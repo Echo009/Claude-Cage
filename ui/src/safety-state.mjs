@@ -34,6 +34,12 @@ export function networkState(status, now = Date.now()) {
   return { mode: "unknown", label: "外网状态待确认" };
 }
 
+export function canRepairShare(status) {
+  return Boolean(status?.ready && !status.network_paused && networkState(status).mode === "closed" &&
+    status.safety?.report?.checks?.some(check =>
+      check.id === "filesystem_boundary" && check.state === "failed" && check.can_repair_share === true));
+}
+
 export function networkLabel(network, tr) {
   return network.dnsUnavailable
     ? `${tr("加密 DNS")} · ${tr(network.label)}`

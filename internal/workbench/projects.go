@@ -196,6 +196,43 @@ func startProjectTransport(cmd *exec.Cmd, path string, owner *reversesshfs.Owner
 	return share, nil
 }
 
+// The mount must expose this transfer's challenge. A mountpoint alone
+// could be a leftover from a previous connection.
+func (s *Server) shareProbe(ctx context.Context, root, probe, challenge string) func() bool {
+	script := "mountpoint -q -- " + shellescape.Quote(guestPath(root)) + " && test \"$(cat -- " + shellescape.Quote(guestPath(probe)) + ")\" = " + shellescape.Quote(challenge)
+	return func() bool {
+		_, err := s.guestQuick(ctx, script)
+		return err == nil
+	}
+}
+
+// The transport or the operation can end while a readiness probe is in flight.
+func (p *projectShare) waitReady(ctx context.Context, probe func() bool) bool {
+	for ctx.Err() == nil {
+		select {
+		case <-p.done:
+			return false
+		default:
+		}
+		if probe() {
+			select {
+			case <-p.done:
+				return false
+			default:
+				return ctx.Err() == nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-p.done:
+			return false
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return false
+}
+
 // Called under the lifecycle lock. Each SFTP server is rooted in exactly the
 // directory the user opened; switching projects keeps existing mounts alive.
 func (s *Server) ensureProjectShare(path string) (returned error) {
@@ -269,20 +306,12 @@ func (s *Server) ensureProjectShare(path string) (returned error) {
 	if err != nil {
 		return err
 	}
-	ready := "mountpoint -q " + shellescape.Quote(guestPath(path)) + " && test \"$(cat " + shellescape.Quote(guestPath(probe.Name())) + ")\" = " + shellescape.Quote(challenge)
-	for {
-		if _, err = s.guestQuick(ctx, ready); err == nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			share.close()
+	if !share.waitReady(ctx, s.shareProbe(ctx, path, probe.Name(), challenge)) {
+		share.close()
+		if ctx.Err() != nil {
 			return errors.New("项目文件夹连接超时，原有环境与会话保持运行")
-		case <-share.done:
-			share.close()
-			return errors.New("项目文件夹未能连接，原有环境与会话保持运行")
-		case <-time.After(100 * time.Millisecond):
 		}
+		return errors.New("项目文件夹未能连接，原有环境与会话保持运行")
 	}
 	s.mu.Lock()
 	if s.projectShares == nil {
@@ -513,7 +542,12 @@ func (s *Server) closeProjectShares() {
 	s.mu.Lock()
 	shares := s.projectShares
 	s.projectShares = nil
+	base := s.baseShare
+	s.baseShare = nil
 	s.mu.Unlock()
+	if base != nil {
+		base.close()
+	}
 	for _, share := range shares {
 		share.stop()
 	}

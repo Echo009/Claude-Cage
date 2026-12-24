@@ -14,7 +14,7 @@ import {
 import { api, writeClipboard } from "./api";
 import { Modal } from "./views";
 import { DeviceChecks } from "./device-checks";
-import { networkLabel, networkState, reportForSharing } from "./safety-state.mjs";
+import { canRepairShare, networkLabel, networkState, reportForSharing } from "./safety-state.mjs";
 import { activeInterfaceLanguage, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 
@@ -112,6 +112,14 @@ export function SafetyPanel({
       setError(e.message);
     }
   };
+  const repairShare = async () => {
+    setError("");
+    try {
+      await api("/safety/repair-share", {});
+    } catch (e) {
+      setError(e.message);
+    }
+  };
   const pause = async () => {
     setError("");
     try {
@@ -144,6 +152,11 @@ export function SafetyPanel({
           {(online || network.mode === "checking") && (
             <button onClick={pause}>
               {network.mode === "checking" ? tr("取消检测并关闭外网") : tr("暂停外网")}
+            </button>
+          )}
+          {canRepairShare(status) && (
+            <button disabled={busy} onClick={repairShare}>
+              {tr("在线恢复共享并重检")}
             </button>
           )}
           <button className="primary" disabled={busy} onClick={run}>

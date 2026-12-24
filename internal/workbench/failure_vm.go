@@ -68,7 +68,7 @@ func startupFailure(action string, err error, output, lower string) error {
 		return failure
 	}
 	if strings.Contains(output, "基础共享已脱挂") || (strings.Contains(output, "project share is not mounted") && strings.Contains(output, "still running")) {
-		return usererror.Coded("share.unmounted", action, "基础共享已脱挂，虚拟机仍在运行", "请先保存工作，停止环境后重新启动以重新挂载。正在进行的会话会被中断。本次不会自动重启。", err)
+		return usererror.Coded("share.unmounted", action, "基础共享已脱挂，虚拟机仍在运行", "请先在“网络与隔离检查”中尝试“在线恢复共享并重检”。如果需要重启，请先保存工作。重启会中断现有会话，本次不会自动重启。", err)
 	}
 	if strings.Contains(output, vm.DirectoryProbeFailure) {
 		return usererror.New(action, "多次检查后仍无法确认环境内的目录访问状态", "请稍后重试。若仍失败，请打开操作详情查看连接错误。", err)
