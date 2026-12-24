@@ -7,15 +7,30 @@ const { browser, page, state, errors } = await createWorkbench({
   url: display.url, mockWebSockets: false, viewport: { width: 1000, height: 740 },
 });
 page.setDefaultTimeout(10000);
+let failResize = false, failures = 0;
 await page.route("**/api/browser/resize", route => {
+  if (failResize) {
+    failures++;
+    return route.fulfill({ status: 503, body: "display busy" });
+  }
   return route.fulfill({ json: { ok: true } });
 });
 try {
   state.status.ready = state.status.vm_running = true;
   state.tabs = [{ id: "page", kind: "web", title: "Resize", url: "https://example.test" }];
   state.active = "page";
+  // The sidebar opens an account browser. A login event still opens the web lane.
+  await page.addInitScript(() => {
+    window.EventSource = class extends EventTarget {
+      constructor(url) { super(); if (url.includes("/browser/events")) window.browserEvents = this; }
+      close() {}
+    };
+  });
+  state.tabs[0].login = true;
   await page.reload();
-  await page.getByRole("button", { name: "打开浏览器", exact: true }).click();
+  await page.waitForFunction(() => window.browserEvents?.onmessage);
+  await page.evaluate(snapshot => window.browserEvents.onmessage({ data: JSON.stringify(snapshot) }),
+    { tabs: state.tabs, active: state.active, focus: true });
   const canvas = page.locator(".browser-lane .remote-canvas canvas");
   const pixel = () => canvas.evaluate(c => [...c.getContext("2d").getImageData(c.width - 1, c.height - 1, 1, 1).data]);
   await page.waitForFunction(() => {
@@ -47,11 +62,38 @@ try {
     const p = c.getContext("2d").getImageData(c.width - 1, c.height - 1, 1, 1).data;
     return p[3] === 255 && p[0] !== value;
   }, oldPixel[0]);
+  failResize = true;
+  await page.setViewportSize({ width: 1150, height: 750 });
+  const warning = page.getByRole("alert").filter({ hasText: "画面尺寸未能同步" });
+  await warning.waitFor();
+  const retry = warning.getByRole("button", { name: "重试调整" });
+  await retry.waitFor();
+  const close = warning.getByRole("button", { name: "关闭", exact: true });
+  assert.equal(await close.count(), 1, "a failed resize must not permanently cover the page");
+  const covered = await close.boundingBox();
+  const before = failures;
+  const next = page.waitForResponse(r => r.url().endsWith("/api/browser/resize") && r.status() === 503);
+  await close.click();
+  await next;
+  assert.ok(failures > before, "dismissing must keep automatic retries");
+  await warning.waitFor({ state: "hidden" });
+  assert.ok(await canvas.evaluate((el, b) => document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2) === el, covered));
+  failResize = false;
+  await Promise.all([
+    page.waitForResponse(r => r.url().endsWith("/api/browser/resize") && r.ok()),
+    page.setViewportSize({ width: 1100, height: 750 }),
+  ]);
+  failResize = true;
+  await page.setViewportSize({ width: 1080, height: 750 });
+  await warning.waitFor();
+  failResize = false;
+  await retry.click();
+  await warning.waitFor({ state: "hidden" });
   assert.equal(display.stats.connections, connections);
   assert.deepEqual(errors, []);
   console.log("PASS: browser resize fills the pane, preserves the last frame and pointer mapping, then repaints over the same RFB connection");
 } catch (error) {
-  console.error({ errors, stats: display.stats, body: await page.locator("body").innerText() });
+  console.error(error, { errors, stats: display.stats, body: await page.locator("body").innerText() });
   throw error;
 } finally {
   await browser.close();

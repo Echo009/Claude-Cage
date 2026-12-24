@@ -22,6 +22,7 @@ import { accountTextInput } from "./desktop-text-input.mjs";
 import { desktopInputChannel } from "./desktop-input-channel.mjs";
 import { installRemoteInput } from "./remote-input";
 import { guestKeys } from "./guest-keys.mjs";
+import { DisplaySizeWarning } from "./display-size-warning";
 import { followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
 import { clientStorageKey, isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
 import { translate, useTranslation } from "./interface-language.mjs";
@@ -869,10 +870,7 @@ export function DesktopPane({
         </div>
       )}
       {sizeError && !message && (
-        <div className="account-desktop-message" role="alert">
-          {tr("画面尺寸未能同步，显示比例可能不准确。")}{" "}
-          <button onClick={() => sizingRef.current?.retry()}>{tr("重试调整")}</button>
-        </div>
+        <DisplaySizeWarning className="account-desktop-message" onRetry={() => sizingRef.current?.retry()} />
       )}
       {message && (
         <div className="account-desktop-message" role="status">
