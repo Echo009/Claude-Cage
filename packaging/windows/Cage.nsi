@@ -11,7 +11,7 @@ ManifestSupportedOS all
 !define MUI_UNICON "Cage.ico"
 !include LogicLib.nsh
 !include FileFunc.nsh
-!include x64.nsh
+!include "CageInstallerPowerShell.nsh"
 !include WinVer.nsh
 !include nsDialogs.nsh
 !include "installer-exit-codes.nsh"
@@ -200,7 +200,7 @@ FunctionEnd
 !macro RequireFullLanguagePowerShell
   ; installation-files.ps1 needs .NET calls and Add-Type. A WDAC or AppLocker
   ; policy that locks PowerShell to ConstrainedLanguage stops it before it runs.
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$$ExecutionContext.SessionState.LanguageMode"'
+  nsExec::ExecToStack '"$CagePowerShell" -NoProfile -NonInteractive -Command "$$ExecutionContext.SessionState.LanguageMode"'
   Pop $0
   Pop $1
   StrCpy $1 $1 12
@@ -216,7 +216,7 @@ FunctionEnd
 !macro AcquireFolderInstallationMutex
   ; Cage's launch guard checks this lock for its own folder only, so an
   ; installer another account runs for its folder does not keep Cage closed.
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation lock-key -Target "$INSTDIR"'
+  nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation lock-key -Target "$INSTDIR"'
   Pop $0
   Pop $1
   StrLen $2 $1
@@ -390,6 +390,7 @@ FunctionEnd
 !macroend
 
 Function .onInit
+  !insertmacro SelectNativePowerShell
   !insertmacro CageSelectInstallerLanguage
   StrCpy $InstallerSystemLanguage $LANGUAGE
   StrCpy $InstallOutcome "running"
@@ -475,7 +476,7 @@ Function FinishCancelledUpgrade
   ${If} $DiagnosticFile != ""
     StrCpy $2 '-Diagnostics "$DiagnosticFile.complete.json"'
   ${EndIf}
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $2'
+  nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $2'
   Pop $0
   Pop $1
   ${If} $0 != 0
@@ -490,7 +491,7 @@ Function FinishCancelledUpgrade
 FunctionEnd
 
 Function RestorePreservedFiles
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation restore -Target "$BackupDir" -Source "$StageDir" -Receipt "$TransactionRecord" $DiagnosticArguments'
+  nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation restore -Target "$BackupDir" -Source "$StageDir" -Receipt "$TransactionRecord" $DiagnosticArguments'
   Pop $0
   Pop $1
   ${If} $0 != 0
@@ -499,7 +500,7 @@ Function RestorePreservedFiles
     Abort "$(CageSetupDetail2)"
   ${EndIf}
   ; The installation folder was kept, so the previous entries move back into it.
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation attach -Target "$INSTDIR" -Source "$BackupDir" $DiagnosticArguments'
+  nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation attach -Target "$INSTDIR" -Source "$BackupDir" $DiagnosticArguments'
   Pop $0
   Pop $1
   ${If} $0 != 0
@@ -507,7 +508,7 @@ Function RestorePreservedFiles
     SetErrorLevel 2
     Abort "$(CageSetupDetail3)"
   ${EndIf}
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
+  nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
   Pop $0
   Pop $1
   ${If} $0 != 0
@@ -531,7 +532,7 @@ Section "Cage" Main
   StrCpy $TransactionRecord "$INSTDIR.cage-installation.json"
   ${If} ${FileExists} "$TransactionRecord"
     !insertmacro InstallPhase "recovering_previous_installation"
-    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation recover-rollback -Target "$INSTDIR" $DiagnosticArguments'
+    nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation recover-rollback -Target "$INSTDIR" $DiagnosticArguments'
     Pop $0
     Pop $1
     StrCpy $HelperExit $0
@@ -630,7 +631,7 @@ Section "Cage" Main
   !insertmacro InstallPhase "preparing_file_transaction"
   ; CageData is the default storage of a packaged Windows installation. It
   ; stays in place: a VM registered on it keeps its paths and open handles.
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation prepare -Target "$StageDir" -Source "$INSTDIR" -Backup "$BackupDir" -Receipt "$TransactionRecord" -KeepInPlace CageData $DiagnosticArguments'
+  nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation prepare -Target "$StageDir" -Source "$INSTDIR" -Backup "$BackupDir" -Receipt "$TransactionRecord" -KeepInPlace CageData $DiagnosticArguments'
   Pop $0
   Pop $1
   StrCpy $HelperExit $0
@@ -657,7 +658,7 @@ Section "Cage" Main
     !insertmacro InstallPhase "moving_previous_application"
     ; The installation folder itself stays; only its program and personal
     ; entries move, so kept data and open handles below it are untouched.
-    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation detach -Target "$BackupDir" -Source "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
+    nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation detach -Target "$BackupDir" -Source "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
     Pop $0
     Pop $1
     StrCpy $HelperExit $0
@@ -670,7 +671,7 @@ Section "Cage" Main
     ${EndIf}
     DetailPrint "$(CageSetupDetail8)"
     !insertmacro InstallPhase "moving_personal_files"
-    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation move -Target "$StageDir" -Source "$BackupDir" -Receipt "$TransactionRecord" $DiagnosticArguments'
+    nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation move -Target "$StageDir" -Source "$BackupDir" -Receipt "$TransactionRecord" $DiagnosticArguments'
     Pop $0
     Pop $1
     StrCpy $HelperExit $0
@@ -692,7 +693,7 @@ Section "Cage" Main
     ; The kept installation folder receives the staged entries one by one.
     ; A pre-created empty folder whose handle is held by another process
     ; stays in place after RMDir and is populated the same way.
-    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation attach -Target "$INSTDIR" -Source "$StageDir" $DiagnosticArguments'
+    nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation attach -Target "$INSTDIR" -Source "$StageDir" $DiagnosticArguments'
     Pop $0
     Pop $1
     StrCpy $HelperExit $0
@@ -728,7 +729,7 @@ Section "Cage" Main
     ${If} $BackupDir == ""
       ; A first installation has nothing to restore: remove its receipt so a
       ; retry is not refused. The helper keeps it if any entry was involved.
-      nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation abandon -Target "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
+      nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation abandon -Target "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
       Pop $0
       Pop $1
     ${EndIf}
@@ -738,7 +739,7 @@ Section "Cage" Main
   ${If} $BackupDir != ""
     !insertmacro InstallPhase "cleaning_previous_application"
     DetailPrint "$(CageSetupDetail10)"
-    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation cleanup -Target "$INSTDIR" -Source "$BackupDir" -Receipt "$TransactionRecord" $DiagnosticArguments'
+    nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation cleanup -Target "$INSTDIR" -Source "$BackupDir" -Receipt "$TransactionRecord" $DiagnosticArguments'
     Pop $0
     Pop $1
     StrCpy $HelperExit $0
@@ -751,7 +752,7 @@ Section "Cage" Main
     ${EndIf}
   ${Else}
     !insertmacro InstallPhase "completing_file_transaction"
-    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
+    nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation complete -Target "$INSTDIR" -Receipt "$TransactionRecord" $DiagnosticArguments'
     Pop $0
     Pop $1
     StrCpy $HelperExit $0
@@ -812,7 +813,7 @@ Section "Cage" Main
     StrCpy $R2 1
   ${EndIf}
   File /oname=$PLUGINSDIR\terminal-path.ps1 "..\..\cmd\cage\terminal-path.ps1"
-  nsExec::ExecToLog /TIMEOUT=20000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\terminal-path.ps1" -InstallLocation "$INSTDIR" -Action Register'
+  nsExec::ExecToLog /TIMEOUT=20000 '"$CagePowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\terminal-path.ps1" -InstallLocation "$INSTDIR" -Action Register'
   Pop $0
   StrCpy $R1 $0
   ${If} $R1 == 0
@@ -871,6 +872,7 @@ Section "Cage" Main
 SectionEnd
 
 Function un.onInit
+  !insertmacro SelectNativePowerShell
   !insertmacro CageSelectInstallerLanguage
   StrCpy $InstallOutcome "running"
   StrCpy $HelperExit ""
@@ -921,7 +923,7 @@ Section "Uninstall"
   !insertmacro RequireFullLanguagePowerShell
   !insertmacro AcquireFolderInstallationMutex
   !insertmacro UninstallPhase "removing_owned_files"
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation uninstall -Target "$INSTDIR" -Manifest "$PLUGINSDIR\install-files.json" $DiagnosticArguments'
+  nsExec::ExecToStack '"$CagePowerShell" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\installation-files.ps1" -Operation uninstall -Target "$INSTDIR" -Manifest "$PLUGINSDIR\install-files.json" $DiagnosticArguments'
   Pop $0
   Pop $1
   StrCpy $HelperExit $0
@@ -933,7 +935,7 @@ Section "Uninstall"
   ${EndIf}
   !insertmacro UninstallPhase "removing_shortcuts_and_registration"
   File /oname=$PLUGINSDIR\terminal-path.ps1 "..\..\cmd\cage\terminal-path.ps1"
-  nsExec::ExecToLog /TIMEOUT=20000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\terminal-path.ps1" -InstallLocation "$INSTDIR" -Action Unregister'
+  nsExec::ExecToLog /TIMEOUT=20000 '"$CagePowerShell" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\terminal-path.ps1" -InstallLocation "$INSTDIR" -Action Unregister'
   Pop $0
   SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=3000
   Delete "$DESKTOP\Cage.lnk"

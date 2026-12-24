@@ -90,8 +90,8 @@ try {
     & (Join-Path $PSScriptRoot 'windows-build-output.test.ps1')
     & (Join-Path $PSScriptRoot 'windows-repository-links.test.ps1')
     & (Join-Path $PSScriptRoot 'test-windows-installer-options.ps1')
-    # NSIS is x86 and resolves $SYSDIR to SysWOW64. Match its real helper host.
-    $installationPowerShell = Join-Path $env:SystemRoot 'SysWOW64/WindowsPowerShell/v1.0/powershell.exe'
+    # Match the native PowerShell 5.1 used for the installation transaction.
+    $installationPowerShell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
     & (Join-Path $PSScriptRoot 'test-windows-installation-files.ps1') -HelperShell $installationPowerShell -InstallerSmoke
     if ($Release) {
         Enter-CiPhase 'Corresponding sources'

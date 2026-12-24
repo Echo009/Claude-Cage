@@ -6,18 +6,20 @@ $null = New-Item -Path $root -ItemType Directory
 $source = Join-Path $root 'fixture.nsi'
 $setup = Join-Path $root 'fixture.exe'
 $report = Join-Path $root 'options.txt'
+$shellRules = Join-Path $PSScriptRoot '../packaging/windows/CageInstallerPowerShell.nsh'
 $options = Join-Path $PSScriptRoot '../packaging/windows/CageInstallerOptions.nsh'
 $exitCodes = Join-Path $PSScriptRoot '../packaging/windows/installer-exit-codes.nsh'
 $directoryRules = Join-Path $PSScriptRoot '../packaging/windows/CageInstallerDirectory.nsh'
 $preferred = Join-Path $root 'preferred drive'
 $null = New-Item -ItemType Directory -Path $preferred
 try {
-    # Exercise the real parser and default-directory probe only in the fixture.
+    # Use the same helper selection, argument parser and directory probe as the installer.
     @'
 Unicode true
 RequestExecutionLevel user
 SilentInstall silent
 !include "LogicLib.nsh"
+!include "${SHELL_RULES}"
 !include "${EXIT_CODES}"
 !include "${OPTIONS_FILE}"
 !include "${DIRECTORY_RULES}"
@@ -40,9 +42,19 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 Section
+  ; Run once, without launching the application or writing its settings.
+  IfFileExists "${REPORT}.shell" done
+  !insertmacro SelectNativePowerShell
+  ; Use the process exit code so the console code page cannot change the result.
+  nsExec::Exec '"$CagePowerShell" -NoProfile -NonInteractive -Command "exit ([IntPtr]::Size)"'
+  Pop $0
+  FileOpen $2 "${REPORT}.shell" w
+  FileWrite $2 "$0"
+  FileClose $2
+  done:
 SectionEnd
 '@ | Set-Content -LiteralPath $source -Encoding utf8
-    Invoke-BuildTool $compiler @('/V2', '/INPUTCHARSET', 'UTF8', "/DEXIT_CODES=$exitCodes", "/DOPTIONS_FILE=$options", "/DDIRECTORY_RULES=$directoryRules", "/DPREFERRED=$preferred", "/DSETUP=$setup", "/DREPORT=$report", $source)
+    Invoke-BuildTool $compiler @('/V2', '/INPUTCHARSET', 'UTF8', "/DSHELL_RULES=$shellRules", "/DEXIT_CODES=$exitCodes", "/DOPTIONS_FILE=$options", "/DDIRECTORY_RULES=$directoryRules", "/DPREFERRED=$preferred", "/DSETUP=$setup", "/DREPORT=$report", $source)
     function Check-InstallerOptions([string]$Arguments, [int]$Code, [string]$Expected) {
         $process = Start-Process -FilePath $setup -ArgumentList $Arguments -PassThru
         try {
@@ -54,6 +66,10 @@ SectionEnd
         } finally { $process.Dispose() }
     }
     Check-InstallerOptions '/S /UPDATE /DESKTOPSHORTCUT=0 /STARTMENUSHORTCUT=1 /DIAGNOSTICS="D:\Test Folder\report.json" /D=D:\Cage Builds\Cage' 0 '^D:\\Cage Builds\\Cage\|0\|1\|1\|D:\\Test Folder\\report\.json\|$'
+    $shell = (Get-Content -LiteralPath "$report.shell" -Raw).Trim()
+    $nativeSize = if ([Environment]::Is64BitOperatingSystem) { 8 } else { 4 }
+    if ($shell -ne "$nativeSize") { throw "NSIS expected a $nativeSize-byte PowerShell process, got exit code $shell." }
+    Write-Host "NSIS ran native Windows PowerShell ($nativeSize byte pointers)."
     Check-InstallerOptions '/S /STARTMENUSHORTCUT=0 /DESKTOPSHORTCUT=1' 0 '^\|1\|0\|0\|\|$'
     Check-InstallerOptions '/S /UPDATE /D=D:\Cage /DESKTOPSHORTCUT=0 /STARTMENUSHORTCUT=0' 2 '/D= must be the last option'
     Check-InstallerOptions '/S /D=D:\Cage /D=D:\Other' 2 '/D= must be the last option'
