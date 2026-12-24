@@ -76,6 +76,11 @@ func startupFailure(action string, err error, output, lower string) error {
 	if strings.Contains(output, vm.ErrStartPending.Error()) {
 		return usererror.New(action, "虚拟机管理进程尚未就绪，启动状态待确认", "请稍候，再次启动时 Cage 会检查已有进程。若持续无响应，请查看操作详情。", err)
 	}
+	// Older commands can return only the localized OpenProcess error.
+	if strings.Contains(output, vm.ErrProcessAccessDenied.Error()) ||
+		strings.Contains(lower, "openprocess: access is denied") || strings.Contains(lower, "openprocess: 拒绝访问") {
+		return usererror.New(action, "Windows 拒绝访问环境进程", "请检查启动环境的账号和权限。若之前用管理员终端启动，请先保存工作，在原终端正常停止环境，再从普通权限的窗口重试。", err)
+	}
 	if reason, next := virtualizationFailure(output, lower); reason != "" {
 		return usererror.New(action, reason, next, err)
 	}

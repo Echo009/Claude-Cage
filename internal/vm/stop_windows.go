@@ -61,6 +61,9 @@ func stopOrphanedInstance(ctx context.Context, inst *limatype.Instance) error {
 		return fmt.Errorf("unsupported orphaned VM driver")
 	}
 	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(inst.DriverPID))
+	if err == windows.ERROR_ACCESS_DENIED {
+		return fmt.Errorf("%w: %w", ErrProcessAccessDenied, err)
+	}
 	if err != nil {
 		return err
 	}

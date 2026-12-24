@@ -829,11 +829,28 @@ func withLog(log io.Writer, fn func() error) error {
 // instance. Callers must leave that start in place.
 var ErrStartPending = store.ErrHostAgentStarting
 
-func pendingHostAgent(inst *limatype.Instance) error {
+// ErrProcessAccessDenied means that inspection could not open a recorded
+// Windows process. Its account or privilege level is not known.
+var ErrProcessAccessDenied = errors.New("Windows denied access to an environment process. Save your work and stop the environment with the account and privilege level that started it, then retry")
+
+func instanceChangeBlocked(inst *limatype.Instance) error {
+	// Inspect already excludes previous boots, exited processes, and reused
+	// PIDs. Rereading the PID files here would defeat those checks (#1945).
+	if err := errors.Join(inst.Errors...); errors.Is(err, ErrStartPending) {
+		return err
+	}
 	for _, err := range inst.Errors {
-		if errors.Is(err, ErrStartPending) {
-			return err
+		var op *os.SyscallError
+		if errors.As(err, &op) && op.Syscall == "OpenProcess" && errors.Is(op.Err, os.ErrPermission) {
+			return fmt.Errorf("%w: %w", ErrProcessAccessDenied, err)
 		}
+	}
+	return nil
+}
+
+func pendingHostAgent(inst *limatype.Instance) error {
+	if err := instanceChangeBlocked(inst); err != nil {
+		return err
 	}
 	if inst.Status != limatype.StatusRunning && inst.HostAgentPID != 0 {
 		return fmt.Errorf("%w: %s (PID %d)", ErrStartPending, inst.Name, inst.HostAgentPID)
@@ -928,7 +945,7 @@ func (l *Lima) Stop(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(inst.Errors...); errors.Is(err, ErrStartPending) {
+	if err := instanceChangeBlocked(inst); err != nil {
 		return err
 	}
 	switch {
@@ -952,7 +969,7 @@ func (l *Lima) Delete(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(inst.Errors...); errors.Is(err, ErrStartPending) {
+	if err := instanceChangeBlocked(inst); err != nil {
 		return err
 	}
 	return withLog(io.Discard, func() error {

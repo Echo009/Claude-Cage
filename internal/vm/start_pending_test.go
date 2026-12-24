@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/lima-vm/lima/v2/pkg/limatype"
 	"github.com/lima-vm/lima/v2/pkg/limatype/filenames"
 	"github.com/lima-vm/lima/v2/pkg/store"
 )
@@ -57,4 +58,16 @@ func TestPendingLaunchProtectsInstance(t *testing.T) {
 		t.Fatalf("edit after previous process exited: %v", err)
 	}
 
+}
+
+func TestProcessPermissionDoesNotAuthorizeASecondStart(t *testing.T) {
+	access := os.NewSyscallError("OpenProcess", os.ErrPermission)
+	inst := &limatype.Instance{Status: limatype.StatusBroken, Errors: []error{fmt.Errorf("host agent: %w", access)}}
+	if err := pendingHostAgent(inst); !errors.Is(err, access) || !errors.Is(err, ErrProcessAccessDenied) {
+		t.Fatalf("would boot over inaccessible process: %v", err)
+	}
+	inst.Errors = []error{os.NewSyscallError("CreateFile", os.ErrPermission), os.NewSyscallError("OpenProcess", os.ErrNotExist)}
+	if err := pendingHostAgent(inst); err != nil {
+		t.Fatalf("unrelated file or stale PID blocked startup: %v", err)
+	}
 }
