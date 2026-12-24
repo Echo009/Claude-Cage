@@ -7,6 +7,7 @@ import secrets
 import socket
 import socketserver
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -26,8 +27,8 @@ def load_service(**overrides):
     # Exercise the real engine and socket handler without changing the system IME.
     source = Path(__file__).with_name("native-ime.py")
     module = ast.parse(source.read_text(encoding="utf-8"))
-    names = {"Engine", "Handler", "apply", "snapshot"}
-    if can_serve:
+    names = {"Engine", "Handler", "apply", "snapshot", "socket_call"}
+    if hasattr(socketserver, "ThreadingUnixStreamServer"):
         names.add("Server")
     module.body = [node for node in module.body if
                    isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in names]
@@ -41,6 +42,32 @@ def load_service(**overrides):
 
 
 class NativeInputTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "Linux AF_UNIX and /proc descriptor paths")
+    def test_long_profile_socket_reaches_relay(self):
+        class Echo(socketserver.StreamRequestHandler):
+            def handle(self):
+                self.wfile.write(self.rfile.readline())
+
+        scope = load_service()
+        with tempfile.TemporaryDirectory() as root:
+            home = Path(root) / ("u" * 32) / ".local/share/desktop-profiles" / ("a" * 24) / "home"
+            path = home / ".cache/input-method/input.sock"
+            path.parent.mkdir(parents=True, mode=0o700)
+            self.assertGreater(len(os.fsencode(path)), 107)
+            with scope["Server"](str(path), Echo) as server:
+                self.assertTrue(path.is_socket())
+                server.timeout = 3
+                worker = threading.Thread(target=server.handle_request)
+                worker.start()
+                try:
+                    result = subprocess.run(
+                        [sys.executable, "-I", str(Path(__file__).with_name("native-ime.py")), "--relay"],
+                        input=b'{"mode":"status"}\n', stdout=subprocess.PIPE, check=True,
+                        env={"HOME": str(home)}, timeout=5)
+                    self.assertEqual(result.stdout, b'{"mode":"status"}\n')
+                finally:
+                    worker.join(4)
+
     def test_focused_field_answers_without_another_timer_tick(self):
         loop = Mock()
         scope = load_service(GLib=loop)

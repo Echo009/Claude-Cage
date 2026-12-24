@@ -13,6 +13,19 @@ socket_path = directory / 'input.sock'
 limit = 32768
 
 
+def socket_call(operation, path):
+    # Linux limits the address passed to bind/connect to 107 bytes. Keep
+    # the socket in its private profile directory so existing probes work.
+    if len(os.fsencode(path)) <= 107:
+        return operation(str(path))
+    parent, name = os.path.split(path)
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        return operation(f'/proc/self/fd/{fd}/{name}')
+    finally:
+        os.close(fd)
+
+
 def request():
     data = sys.stdin.buffer.readline(limit + 1)
     if not data:
@@ -21,7 +34,7 @@ def request():
         raise ValueError('Invalid input request')
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(3)
-        client.connect(str(socket_path))
+        socket_call(client.connect, socket_path)
         client.sendall(data)
         result = client.makefile('rb').readline(limit + 1)
     if len(result) > limit or not result.endswith(b'\n'):
@@ -388,6 +401,9 @@ class Handler(socketserver.StreamRequestHandler):
 
 class Server(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
+
+    def server_bind(self):
+        socket_call(self.socket.bind, self.server_address)
 
 
 directory.mkdir(mode=0o700, parents=True, exist_ok=True)
