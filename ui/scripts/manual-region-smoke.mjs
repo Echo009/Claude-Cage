@@ -11,7 +11,8 @@ try {
   await page.reload();
   await page.route("**/api/settings/probe", (route) => route.fulfill({
     status: 400,
-    json: { error: "已测得出口 IP，但位置查询均失败；未使用直连回退" },
+    contentType: "text/plain; charset=utf-8",
+    body: "已测得出口 IP，但位置查询均失败；未使用直连回退",
   }));
   const policy = structuredClone(state.settings.exit_policy);
   await page.getByRole("button", { name: /^设置/ }).click();
@@ -21,10 +22,21 @@ try {
   await page.getByRole("button", { name: "手动设置时区和语言", exact: true }).click();
   assert.equal(await page.getByRole("switch").nth(0).isChecked(), false);
   assert.equal(await page.getByRole("switch").nth(1).isChecked(), false);
-  await page.getByLabel("系统时区", { exact: true }).fill("Asia/Tokyo");
+  const zone = page.getByLabel("系统时区", { exact: true });
+  const language = page.getByRole("combobox", { name: "系统语言", exact: true });
+  const before = await language.boundingBox();
+  await zone.press("ArrowDown");
+  await page.getByRole("listbox").waitFor();
+  assert.deepEqual(await language.boundingBox(), before);
+  await zone.press("Escape");
+  await page.getByRole("listbox").waitFor({ state: "hidden" });
+  assert.ok(await zone.evaluate(element => element === document.activeElement));
+  await zone.fill("Asia/Tokyo");
+  await page.getByRole("option", { name: "Asia/Tokyo", exact: true }).click();
+  assert.deepEqual(await language.boundingBox(), before);
   await chooseInline(page.getByRole("combobox", { name: "系统语言", exact: true }), "ja_JP.UTF-8");
   await chooseInline(page.getByRole("combobox", { name: "网页首选语言", exact: true }), "ja-JP");
-  await page.getByText("国家、城市限制仍须检测出口所在地。", { exact: false }).waitFor();
+  assert.equal(await page.getByRole("alert").count(), 0, "switching to manual settings clears the failed automatic lookup");
   await page.screenshot({ path: fileURLToPath(new URL("manual-settings.png", output)) });
   await page.getByRole("button", { name: "保存设置", exact: true }).click();
   await page.getByRole("heading", { name: "时区与语言", exact: true }).waitFor({ state: "hidden" });

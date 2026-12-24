@@ -110,3 +110,26 @@ func TestMissingExitPolicyDoesNotRelaxSavedStaticRule(t *testing.T) {
 		t.Fatal("legacy form silently relaxed static IP")
 	}
 }
+
+func TestTimezoneDisagreementRequiresSameExitAndConfirmedSetting(t *testing.T) {
+	const west, east = "America/Los_Angeles", "America/New_York"
+	previous := Location{IP: "192.0.2.1", CountryCode: "US", Timezone: west}
+	s := &Server{location: &previous}
+	live := Location{IP: previous.IP, CountryCode: "US", Timezone: east}
+	for _, tc := range []struct {
+		ip, country, applied, want string
+	}{
+		{previous.IP, "US", west, west},
+		{previous.IP, "US", "Asia/Tokyo", east},
+		{previous.IP, "CA", west, east},
+		{"192.0.2.2", "US", west, east},
+		{"", "US", west, east},
+		{previous.IP, "", west, east},
+	} {
+		live.IP, live.CountryCode = tc.ip, tc.country
+		got := s.timezoneAdviceLocked(live, tc.applied)
+		if got.automaticTimezone() != tc.want || got.Timezone != east || got.exitLocation() != live.exitLocation() {
+			t.Errorf("%+v: got %+v", tc, got)
+		}
+	}
+}

@@ -788,7 +788,8 @@ func (s *Server) probe(w http.ResponseWriter, r *http.Request) {
 	// location cache or let a late reply overwrite a more recent preview.
 	s.mu.Lock()
 	if s.lastSettingsProbe == nil || loc.CheckedAt.After(s.lastSettingsProbe.CheckedAt) {
-		s.lastSettingsProbe = &Location{IP: loc.IP, CountryCode: loc.CountryCode, Source: loc.Source, CheckedAt: loc.CheckedAt}
+		s.lastSettingsProbe = &Location{IP: loc.IP, CountryCode: loc.CountryCode, Source: loc.Source,
+			CheckedAt: loc.CheckedAt, Timezone: loc.Timezone, RetainedTimezone: loc.RetainedTimezone}
 	}
 	s.mu.Unlock()
 	loc.IPClassification = exitpolicy.LookupIPClassification(r.Context(), filepath.Join(s.profile, "IP2PROXY.BIN"), loc.IP)

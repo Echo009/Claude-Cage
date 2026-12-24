@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"regexp"
 	"strings"
 	"time"
@@ -29,9 +30,42 @@ func languageSuggestion(country string) (locale, browser string) {
 	return "", ""
 }
 
+// Preserve the provider's observation separately from the automatic setting.
+// Only a previous observation for this exact exit can confirm the applied
+// timezone. A settings draft is never a reference for a new IP or country.
+func (l Location) automaticTimezone() string {
+	if l.RetainedTimezone != "" {
+		return l.RetainedTimezone
+	}
+	return l.Timezone
+}
+
+func (s *Server) timezoneAdviceLocked(loc Location, applied string) Location {
+	if loc.IP == "" || loc.CountryCode == "" || loc.Timezone == "" || applied == "" || applied == loc.Timezone {
+		return loc
+	}
+	for _, previous := range []*Location{s.location, s.lastSettingsProbe} {
+		if previous != nil && previous.IP == loc.IP && previous.CountryCode == loc.CountryCode && previous.automaticTimezone() == applied {
+			loc.RetainedTimezone = applied
+			break
+		}
+	}
+	return loc
+}
+
+func (s *Server) probeRegion(ctx context.Context, cfg cage.Config, preferences Preferences, applied string) (Location, error) {
+	loc, err := probeEnvironmentLocation(ctx, cfg, preferences)
+	if err != nil || !preferences.AutoTimezone {
+		return loc, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.timezoneAdviceLocked(loc, applied), nil
+}
+
 func autoRegionSettings(cfg cage.Config, preferences Preferences, location Location) cage.Config {
 	if preferences.AutoTimezone && location.Timezone != "" {
-		cfg.Timezone = location.Timezone
+		cfg.Timezone = location.automaticTimezone()
 	}
 	if preferences.AutoLanguage {
 		if locale, browser := languageSuggestion(location.CountryCode); locale != "" {

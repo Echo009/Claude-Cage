@@ -2819,7 +2819,7 @@ function App() {
             <button onClick={() => openSettings("region")}>
               <Clock3 size={12} />
               {settings.timezone}
-              {settings.auto_timezone ? " " + tr("· 自动") : ""}
+              {settings.auto_timezone && (" " + (status.location?.retained_timezone ? tr("· 时区分歧") : tr("· 自动")))}
             </button>
             <span className="status-divider" />
             <NetworkLatency

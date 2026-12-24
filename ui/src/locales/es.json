@@ -2059,6 +2059,8 @@
   "资源统计说明": "Acerca de las estadísticas de recursos",
   "资源配置": "Configuración de recursos",
   "资源限制核验": "Verificación de límites de recursos",
+  "时区检测结果不一致。本次检测为 {0}，继续使用 {1}。": "Las zonas horarias no coinciden. Se detectó {0} y se mantiene {1}.",
+  "· 时区分歧": "· Diferencia horaria",
   "跟随出口 IP 的时区": "Zona horaria según la IP de salida",
   "跟随出口地区的语言建议": "Idioma sugerido según la región de salida",
   "跟随实际安装的浏览器，保持 UA 与 Client Hints 一致": "Seguir el navegador instalado realmente y mantener coherentes el UA y los Client Hints",

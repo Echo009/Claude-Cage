@@ -2059,6 +2059,8 @@
   "资源统计说明": "Explication des statistiques de ressources",
   "资源配置": "Configuration des ressources",
   "资源限制核验": "Vérification des limites de ressources",
+  "时区检测结果不一致。本次检测为 {0}，继续使用 {1}。": "Les fuseaux ne concordent pas. Fuseau détecté {0}, fuseau conservé {1}.",
+  "· 时区分歧": "· Fuseaux différents",
   "跟随出口 IP 的时区": "Suivre le fuseau horaire de l'IP de sortie",
   "跟随出口地区的语言建议": "Suivre la langue suggérée pour la région de sortie",
   "跟随实际安装的浏览器，保持 UA 与 Client Hints 一致": "Suivre le navigateur réellement installé, en gardant UA et Client Hints cohérents",

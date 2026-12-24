@@ -225,7 +225,7 @@ export function SettingsPanel({
       const result = await api("/settings/probe", draft);
       setProbe(result);
       if (draft.auto_timezone && result.timezone)
-        setDraft((previous) => ({ ...previous, timezone: result.timezone }));
+        setDraft((previous) => ({ ...previous, timezone: result.retained_timezone || result.timezone }));
       if (draft.auto_language && result.suggested_locale)
         setDraft((previous) => ({
           ...previous,
@@ -291,6 +291,11 @@ export function SettingsPanel({
   }, [section]);
   const sameInterface = (draft.egress_interface || "") === (current.egress_interface || "");
   const currentLoc = probe || (sameInterface ? status.location : null);
+  const timezoneNotice = draft.auto_timezone && currentLoc?.retained_timezone && (
+    <small role="status" className="timezone-notice">
+      {tr("时区检测结果不一致。本次检测为 {0}，继续使用 {1}。", currentLoc.timezone, currentLoc.retained_timezone)}
+    </small>
+  );
   const closeRef = useRef(close);
   closeRef.current = close;
   useEffect(() => {
@@ -404,6 +409,7 @@ export function SettingsPanel({
                           </>
                         ) : tr("通过当前节点查询 IP 和位置")}
                       </small>
+                      {timezoneNotice}
                       {currentLoc && (
                         <ExitIPDetails
                           location={currentLoc}
@@ -571,15 +577,16 @@ export function SettingsPanel({
                 <div className="settings-card">
                   <label
                     className="settings-row settings-switch-row"
+                    htmlFor="settings-auto-timezone"
                     title={tr("在启动或应用设置时重新查询，不会静默重启正在运行的任务。")}
                   >
                     <span className="settings-row-copy">
                       <strong>{tr("跟随出口 IP 的时区")}</strong>
-                      {draft.auto_timezone && (
+                      {draft.auto_timezone && (timezoneNotice || (
                         <small className="settings-inline-value">
-                          {probe?.timezone || currentLoc?.timezone || draft.timezone}
+                          {currentLoc?.timezone || draft.timezone}
                         </small>
-                      )}
+                      ))}
                     </span>
                     <span className="settings-row-inline">
                       {draft.auto_timezone && (
@@ -598,6 +605,8 @@ export function SettingsPanel({
                       <input
                         role="switch"
                         type="checkbox"
+                        id="settings-auto-timezone"
+                        aria-label={tr("跟随出口 IP 的时区")}
                         checked={draft.auto_timezone}
                         onChange={(e) => update("auto_timezone", e.target.checked)}
                       />
