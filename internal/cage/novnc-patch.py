@@ -47,6 +47,8 @@ replace_once('''    focus(options) {
         // ISO_Level3_Shift. Release the exact key noVNC pressed, once.
         const keyboard = this._keyboard;
         return code => {
+            // A local focus change can redirect keyup without blurring the window.
+            if (code === undefined) return keyboard._allKeysUp();
             const sym = keyboard._keyDownList[code];
             if (sym == null) return;
             keyboard._sendKeyEvent(sym, code, false);

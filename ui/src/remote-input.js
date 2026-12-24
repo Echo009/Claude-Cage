@@ -110,6 +110,7 @@ export function installRemoteInput(
     nativeOwner = "";
     nativeTarget = "";
     if (!owner) return;
+    releaseKeys();
     if (composing) {
       queueComposition({ mode: "cancel" });
       resetComposition();
@@ -446,6 +447,7 @@ export function installRemoteInput(
     flushText();
     cancelSymbols();
     if (nativeOwned) return;
+    releaseKeys();
     if (composing && compositionSession) queueComposition({ mode: "cancel", text: "", selectionStart: 0, selectionEnd: 0 });
     resetComposition();
   });
@@ -461,6 +463,7 @@ export function installRemoteInput(
     const value = event.detail;
     if (disposed || !value || value.owner !== nativeOwner) return;
     if (value.kind === "deactivated") {
+      releaseKeys();
       nativeOwned = false;
       nativeOwner = "";
       if (composing && compositionSession) queueComposition({ mode: "cancel" });
@@ -705,18 +708,22 @@ export function installRemoteInput(
     }
     suspendedOption.clear();
   };
-  const release = () => {
-    clearTimeout(keyCaretTimer);
-    nativeCaret = null;
+  const releaseKeys = () => {
     pendingAlt = null;
     suspendedOption.clear();
-    flushText();
-    cancelCopy();
-    cancelSymbols();
+    releaseKeyboardKey?.();
     for (const [code, keysym] of remote) transport.sendKey(keysym, code, false);
     remote.clear();
     physical.clear();
     handled.clear();
+  };
+  const release = () => {
+    clearTimeout(keyCaretTimer);
+    nativeCaret = null;
+    flushText();
+    cancelCopy();
+    cancelSymbols();
+    releaseKeys();
   };
   on(window, "cage-input-interrupted", () => { focusHandoff = null; });
   const deactivateWindow = () => { focusHandoff = null; release(); };
@@ -766,6 +773,15 @@ export function installRemoteInput(
         // composition text through the authenticated browser IME endpoint.
         event.stopImmediatePropagation();
         return;
+      }
+      // Shift is sent directly, outside noVNC. A native input handoff can
+      // consume its release while the next key still reports the real state.
+      if (event.key !== "Shift" && event.shiftKey === false) {
+        for (const code of ["ShiftLeft", "ShiftRight"]) {
+          if (!physical.delete(code) || !remote.has(code)) continue;
+          transport.sendKey(remote.get(code), code, false);
+          remote.delete(code);
+        }
       }
       const code = getKeycode(event),
         mapping = mode() === "mac",

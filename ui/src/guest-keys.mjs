@@ -5,6 +5,8 @@
 // guest behaves otherwise, and so did the screen-scraping server used before,
 // so the three differences are settled here, before the events are sent.
 
+import { isWindows } from "./platform.mjs";
+
 // X11 defaults of the guest display.
 const REPEAT_DELAY = 660;
 const REPEAT_INTERVAL = 40;
@@ -36,7 +38,7 @@ function shortcutKeysym(keysym, code, shift) {
   return keysym;
 }
 
-export function guestKeys(send, timers = globalThis) {
+export function guestKeys(send, { timers = globalThis, hostRepeat = isWindows } = {}) {
   // Sent keysym of every key that is down, by physical key where one is known.
   const down = new Map();
   let repeating = null, timer = null;
@@ -87,8 +89,13 @@ export function guestKeys(send, timers = globalThis) {
       send(pressed ?? keysym, code, false);
       return;
     }
-    // The host repeats a held key at its own pace, or not at all.
-    if (down.has(id)) return;
+    // Windows delivers repeated keydowns in both WebView2 and the native
+    // editor. A delayed or missing keyup must never start a second stream.
+    if (down.has(id)) {
+      const pressed = down.get(id);
+      if (hostRepeat && pressed && !quiet(pressed)) send(pressed, code, true);
+      return;
+    }
     const control = held(CONTROL), other = held(OTHER_MODIFIERS);
     // On a non-Latin layout Ctrl+A can arrive as Ctrl+ф. Preserve literal
     // ASCII (including QWERTZ) and X11 function, dead and composition keys.
@@ -99,7 +106,7 @@ export function guestKeys(send, timers = globalThis) {
     const sent = keysym && (control || other) ? shortcutKeysym(keysym, code, held(SHIFT)) : keysym;
     down.set(id, sent);
     send(sent, code, true);
-    if (!keysym || quiet(keysym)) return;
+    if (hostRepeat || !keysym || quiet(keysym)) return;
     // As on a keyboard, only the key pressed last repeats.
     quietNow();
     repeat(id, sent, code, REPEAT_DELAY);
