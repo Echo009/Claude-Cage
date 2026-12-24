@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
@@ -390,6 +391,285 @@ proxy-groups:
 	n := view.Sources[1].Nodes[0]
 	if n.Name != "residential" || !n.RelayRequired || strings.Contains(w.Body.String(), "private-filter") {
 		t.Fatal("incorrect pending status", n)
+	}
+}
+
+func TestProxyEditManualNodeDNSKeepCurrentRefreshAndPausedHotReload(t *testing.T) {
+	s, gate := interfaceMonitorServer(t)
+	serveSubscriptionCore(t, s)
+	pauseProxyNetwork(t, s)
+
+	oldValidate, oldStart, oldFetch, oldRunning := validateProxyCore, startProxyCore, fetchProxySource, proxyInterfaceCoreRunning
+	t.Cleanup(func() {
+		validateProxyCore, startProxyCore, fetchProxySource, proxyInterfaceCoreRunning = oldValidate, oldStart, oldFetch, oldRunning
+	})
+	validateProxyCore = func(_ context.Context, profile string, candidate managedproxy.Store) error {
+		_, err := candidate.Runtime(profile)
+		return err
+	}
+	starts := 0
+	startProxyCore = func(_ context.Context, _ string, _ managedproxy.Store) error {
+		starts++
+		return nil
+	}
+	coreRunning := true
+	proxyInterfaceCoreRunning = func(context.Context, string, managedproxy.Store) bool {
+		return coreRunning
+	}
+
+	// Import a pure ss:// share-link source.
+	ssLink := "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-128-gcm:pass")) + "@node.ss.example.test:8388#SSNode"
+	if err := s.changeProxy("import", proxyInput{Name: "ss-sub", Content: ssLink}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// interfaceMonitorServer starts with an applied route, so import triggers applyProxy once.
+	starts = 0
+	p, err := managedproxy.Load(s.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssSrc := p.Sources[len(p.Sources)-1]
+	// Editing metadata only must not restart the running core.
+	if err := s.changeProxy("edit", proxyInput{
+		ID:       ssSrc.ID,
+		Name:     "ss-sub-meta-only",
+		Interval: 1,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if starts != 0 {
+		t.Fatalf("metadata-only edit must not restart core, got starts=%d", starts)
+	}
+	const secretDoH = "https://private-resolver.example.test/custom-path?token=super-secret-dns-token#DIRECT"
+	edit, _ := json.Marshal(proxyInput{
+		ID: ssSrc.ID, Name: "ss-sub-renamed", Interval: 1,
+		NodeDNSMode: "custom", NodeDNS: []string{secretDoH},
+	})
+	if w := request(s, "POST", "/api/proxy/edit", s.origin, string(edit), true); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	awaitJobIdle(t, &s.jobs)
+	assertProxyStayedPaused(t, s, gate)
+	if starts != 1 {
+		t.Fatalf("changing effective DNS policy on a running core should hot-reload once, got starts=%d", starts)
+	}
+	w := request(s, "GET", "/api/proxy", s.origin, "", true)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "super-secret-dns-token") || strings.Contains(w.Body.String(), "custom-path") {
+		t.Fatalf("status leaked DoH token or failed: %d %s", w.Code, w.Body.String())
+	}
+	var status struct {
+		Sources []struct {
+			ID           string   `json:"id"`
+			NodeDNSMode  string   `json:"node_dns_mode"`
+			NodeDNSHosts []string `json:"node_dns_hosts"`
+			CanKeepDNS   bool     `json:"can_keep_node_dns"`
+		} `json:"sources"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, item := range status.Sources {
+		if item.ID == ssSrc.ID {
+			found = true
+			if item.NodeDNSMode != "custom" || item.CanKeepDNS || !reflect.DeepEqual(item.NodeDNSHosts, []string{"private-resolver.example.test"}) {
+				t.Fatalf("unexpected source DNS status: %+v", item)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("ss source missing from status")
+	}
+
+	// Omitting node_dns while already custom preserves the existing list.
+	if err := s.changeProxy("edit", proxyInput{ID: ssSrc.ID, Name: "ss-sub-renamed", Interval: 1, NodeDNSMode: "custom"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = managedproxy.Load(s.profile)
+	if !reflect.DeepEqual(p.Sources[len(p.Sources)-1].ManualNodeDNS, []string{"https://private-resolver.example.test/custom-path?token=super-secret-dns-token"}) {
+		t.Fatal("empty custom edit lost existing manual DoH")
+	}
+
+	// Attach a remote URL and verify manual & automatic refresh preserve manual DNS.
+	p.Sources[len(p.Sources)-1].URL = "https://sub.example.test/list"
+	p.Sources[len(p.Sources)-1].Updated = time.Now().Add(-2 * time.Hour)
+	p.Sources[len(p.Sources)-1].Attempted = p.Sources[len(p.Sources)-1].Updated
+	if err := p.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	ssLink2 := "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-128-gcm:pass")) + "@node2.ss.example.test:8388#SSNode2"
+	downloads := 0
+	fetchProxySource = func(context.Context, *http.Client, string) ([]byte, string, error) {
+		downloads++
+		return []byte(ssLink + "\n" + ssLink2), "", nil
+	}
+	if err := s.changeProxy("refresh", proxyInput{ID: ssSrc.ID, HostDownload: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	p, _ = managedproxy.Load(s.profile)
+	policies, err := p.SourceDNSPolicies()
+	if err != nil || !reflect.DeepEqual(policies["node2.ss.example.test"], []string{"https://private-resolver.example.test/custom-path?token=super-secret-dns-token"}) {
+		t.Fatalf("refresh dropped manual DNS for new node: %#v %v", policies, err)
+	}
+
+	// Exercise auto-refresh preserving manual pause & manual DNS.
+	p.Sources[len(p.Sources)-1].Updated = time.Now().Add(-2 * time.Hour)
+	p.Sources[len(p.Sources)-1].Attempted = p.Sources[len(p.Sources)-1].Updated
+	if err := p.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	s.op.Lock()
+	s.refreshProxySubscriptions()
+	s.op.Unlock()
+	if job := awaitJobIdle(t, &s.jobs); job.Error != "" {
+		t.Fatalf("auto refresh failed: %+v", job)
+	}
+	p, _ = managedproxy.Load(s.profile)
+	if downloads != 2 {
+		t.Fatalf("expected manual and automatic refresh, got %d downloads", downloads)
+	}
+	assertProxyStayedPaused(t, s, gate)
+	if len(p.Sources[len(p.Sources)-1].ManualNodeDNS) != 1 {
+		t.Fatal("auto refresh lost ManualNodeDNS")
+	}
+
+	// Legacy upgrade via keep_current on the active source: does not restart core.
+	activeSrc := &p.Sources[0]
+	activeSrc.Nodes[0].Config["server"] = "active-node.example.test"
+	activeSrc.NodeDNS = []string{"https://legacy.example.test/legacy-secret-token"}
+	if err := p.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	startsBefore := starts
+	if err := s.changeProxy("edit", proxyInput{ID: activeSrc.ID, Name: activeSrc.Name, Interval: activeSrc.Interval, NodeDNSMode: "keep_current"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if starts != startsBefore {
+		t.Fatalf("keep_current with identical effective policy restarted core: %d -> %d", startsBefore, starts)
+	}
+	p, _ = managedproxy.Load(s.profile)
+	if !reflect.DeepEqual(p.Sources[0].ManualNodeDNS, []string{"https://legacy.example.test/legacy-secret-token"}) {
+		t.Fatal("keep_current did not copy legacy node_dns")
+	}
+
+	// Changing effective DNS on the applied, running source hot-reloads core while keeping manual pause!
+	if err := s.changeProxy("edit", proxyInput{
+		ID:          activeSrc.ID,
+		Name:        activeSrc.Name,
+		Interval:    activeSrc.Interval,
+		NodeDNSMode: "custom",
+		NodeDNS:     []string{"https://new-active.example.test/dns-query"},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if starts != startsBefore+1 {
+		t.Fatalf("effective DNS change on running core should restart core once: %d -> %d", startsBefore, starts)
+	}
+	s.mu.Lock()
+	paused := s.networkPaused
+	s.mu.Unlock()
+	if !paused || gate.Status().Mode != cage.GateClosed {
+		t.Fatal("hot-reload via edit revoked manual network pause")
+	}
+
+	// When the core is stopped, changing effective DNS saves without starting the core.
+	coreRunning = false
+	startsBefore = starts
+	if err := s.changeProxy("edit", proxyInput{
+		ID:          activeSrc.ID,
+		Name:        activeSrc.Name,
+		Interval:    activeSrc.Interval,
+		NodeDNSMode: "source",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if starts != startsBefore {
+		t.Fatalf("edit started a stopped core: %d -> %d", startsBefore, starts)
+	}
+
+	// Cross-source DNS conflict is rejected before saving or restarting.
+	p, _ = managedproxy.Load(s.profile)
+	p.Sources[len(p.Sources)-1].Nodes[0].Config["server"] = "active-node.example.test"
+	if err := p.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.changeProxy("edit", proxyInput{
+		ID:          ssSrc.ID,
+		Name:        "ss-sub-renamed",
+		Interval:    1,
+		NodeDNSMode: "custom",
+		NodeDNS:     []string{"https://conflict.example.test/dns-query"},
+	}, nil); err == nil || !strings.Contains(err.Error(), "不同 DNS") {
+		t.Fatalf("expected conflict error, got %v", err)
+	}
+
+	stored, err := managedproxy.Load(s.profile)
+	if err != nil || !reflect.DeepEqual(stored.Sources[len(stored.Sources)-1].ManualNodeDNS, p.Sources[len(p.Sources)-1].ManualNodeDNS) || starts != startsBefore {
+		t.Fatal("conflicting resolvers changed running or saved state", err)
+	}
+
+	// When core starts but gate sync/egress check fails, job reports settings saved and outer network not restored.
+	coreRunning = true
+	p, _ = managedproxy.Load(s.profile)
+	p.Sources[len(p.Sources)-1].Nodes[0].Config["server"] = "unique-ss.example.test"
+	if err := p.Save(s.profile); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := loadConfig(s.configPath)
+	cfg.Timezone = "Asia/Tokyo"
+	if err := writePrivate(s.configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(proxyInput{
+		ID:          activeSrc.ID,
+		Name:        activeSrc.Name,
+		Interval:    activeSrc.Interval,
+		NodeDNSMode: "custom",
+		NodeDNS:     []string{"https://sync-fail.example.test/dns-query"},
+	})
+	if w := request(s, "POST", "/api/proxy/edit", s.origin, string(body), true); w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	job := awaitJobIdle(t, &s.jobs)
+	if !job.SettingsSaved || !strings.Contains(job.Error, "设置已保存，外网尚未恢复") {
+		t.Fatalf("unexpected sync-failure job result: %+v", job)
+	}
+
+	// Unapplied profile: importing a pure ss:// source and editing manual DoH saves without starting the core.
+	unapplied := testServer(t)
+	cfg2, _ := loadConfig(unapplied.configPath)
+	cfg2.ProxyRevision = ""
+	if err := writePrivate(unapplied.configPath, cfg2); err != nil {
+		t.Fatal(err)
+	}
+	unappliedStarts := 0
+	startProxyCore = func(_ context.Context, _ string, _ managedproxy.Store) error {
+		unappliedStarts++
+		return nil
+	}
+	if err := unapplied.changeProxy("import", proxyInput{Name: "ss-unapplied", Content: ssLink}, nil); err != nil {
+		t.Fatal(err)
+	}
+	p2, err := managedproxy.Load(unapplied.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unappliedSrc := p2.Sources[len(p2.Sources)-1]
+	if err := unapplied.changeProxy("edit", proxyInput{
+		ID:          unappliedSrc.ID,
+		Name:        "ss-unapplied",
+		Interval:    0,
+		NodeDNSMode: "custom",
+		NodeDNS:     []string{secretDoH},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if unappliedStarts != 0 {
+		t.Fatalf("editing DNS on an unapplied profile must not start core, got starts=%d", unappliedStarts)
+	}
+	p2, _ = managedproxy.Load(unapplied.profile)
+	if !reflect.DeepEqual(p2.Sources[len(p2.Sources)-1].ManualNodeDNS, []string{"https://private-resolver.example.test/custom-path?token=super-secret-dns-token"}) {
+		t.Fatal("unapplied edit did not persist ManualNodeDNS")
 	}
 }
 

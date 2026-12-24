@@ -32,8 +32,10 @@ import { isLocalListener } from "./proxy-server.mjs";
 import { groupNodesByRegion } from "./proxy-region.mjs";
 import {
   appliedRouteTestKey,
+  buildSourceEditDNS,
   emptyFormDefaults as emptyForm,
   emptyManualDefaults as emptyManual,
+  hasSourceDNSEdit,
   isSourceFormDirty,
   setupGuideProgress,
   visibleRouteTestResult,
@@ -486,9 +488,13 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
         interval_hours: 0,
       };
     }
+    if (form.id) {
+      Object.assign(value, buildSourceEditDNS(form, editedSource));
+    }
     if (form.id && !form.remote && form.content.trim()) {
       // A local source is updated in place from new YAML; node IDs, the
       // selection and exit rules follow unchanged node names (#507).
+      if (dnsEdited) return;
       const id = form.id, content = form.content;
       if (await mutate("edit", value)) await refreshSource({ id, content });
       return;
@@ -497,6 +503,14 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
   };
   const sources = proxy?.sources || [];
   const editedSource = form?.id && sources.find((s) => s.id === form.id);
+  const dnsEdited = hasSourceDNSEdit(form, editedSource);
+  const localYAMLAndDNSConflict = Boolean(form?.id && !form.remote && form.content.trim() !== "" && dnsEdited);
+  const customDNSEmpty = Boolean(
+    form?.id &&
+    form.node_dns_mode === "custom" &&
+    editedSource?.node_dns_mode !== "custom" &&
+    !form.node_dns_text?.trim(),
+  );
   const editableNodes = editedSource
     ? editedSource.nodes.filter((node) => editedSource.remote ? node.reality_mlkem : !node.multiple_endpoints)
     : [];
@@ -2069,6 +2083,8 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                       name: s.name,
                       interval_hours: s.interval_hours,
                       remote: s.remote,
+                      node_dns_mode: s.node_dns_mode || "source",
+                      node_dns_text: "",
                     });
                     setNodeEdit({});
                     setMode("url");
@@ -2266,6 +2282,60 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                   </button>
                 </div>
               )}
+              {form.id && (
+                <div className="proxy-source-dns">
+                  <label>
+                    {tr("节点 DNS")}
+                    <InlineSelect
+                      aria-label={tr("节点 DNS")}
+                      value={form.node_dns_mode === "keep_current" ? "custom" : form.node_dns_mode}
+                      disabled={busy}
+                      onValueChange={(next) => setForm({ ...form, node_dns_mode: next })}
+                    >
+                      <option value="source">{tr("跟随来源")}</option>
+                      <option value="custom">{tr("手动指定")}</option>
+                    </InlineSelect>
+                  </label>
+                  {form.node_dns_mode === "source" && (
+                    <p className="field-help">
+                      {editedSource?.source_node_dns_hosts?.length
+                        ? tr("当前使用来源提供的节点 DNS（{0}）；订阅更新时同步替换或清除。", editedSource.source_node_dns_hosts.join("、"))
+                        : tr("来源未提供节点 DNS 时，使用 Cage 的全局节点引导 DNS。")}
+                    </p>
+                  )}
+                  {form.node_dns_mode !== "source" && editedSource?.can_keep_node_dns && (
+                    <label className="check-line">
+                      <input type="checkbox" checked={form.node_dns_mode === "keep_current"} disabled={busy}
+                        onChange={(e) => setForm({ ...form, node_dns_mode: e.target.checked ? "keep_current" : "custom" })} />
+                      {tr("将当前地址保留为手动设置")} ({editedSource.source_node_dns_hosts.join("、")})
+                    </label>
+                  )}
+                  {form.node_dns_mode === "custom" && (
+                    <>
+                      <label>
+                        {editedSource?.node_dns_mode === "custom"
+                          ? tr("HTTPS DoH 地址（每行一个，最多 4 个；留空保留现值）")
+                          : tr("HTTPS DoH 地址（每行一个，最多 4 个）")}
+                        <textarea
+                          rows={3}
+                          value={form.node_dns_text}
+                          disabled={busy}
+                          spellCheck={false}
+                          autoComplete="off"
+                          autoCapitalize="none"
+                          placeholder="https://dns.example.com/dns-query"
+                          onChange={(e) => setForm({ ...form, node_dns_text: e.target.value })}
+                        />
+                      </label>
+                      <p className="field-help">
+                        {editedSource?.node_dns_mode === "custom" && editedSource?.node_dns_hosts?.length
+                          ? tr("当前已保存：{0}。留空保留现有地址，填写新地址将整组替换；更新订阅时保留。", editedSource.node_dns_hosts.join("、"))
+                          : tr("仅用于解析此来源的节点服务器域名，支持带路径或参数的远程 HTTPS DoH，更新订阅时保留。")}
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
               {form.id && !form.remote && (
                 <>
                   <p className="field-help">{tr("可粘贴或选择新的 YAML 更新此来源；名称不变的节点保留选择与出口规则。留空则只修改名称。")}</p>
@@ -2276,6 +2346,11 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                     onContentChange={(content) => setForm((old) => ({ ...old, content }))}
                     onFileRead={(_, content) => setForm((old) => ({ ...old, content }))}
                   />
+                  {localYAMLAndDNSConflict && (
+                    <p role="alert" className="proxy-source-error">
+                      {tr("请分别保存节点 DNS 设置与新的节点 YAML 配置，避免部分生效。")}
+                    </p>
+                  )}
                 </>
               )}
               {mode === "file" && !form.id && (
@@ -2454,6 +2529,8 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                     busy ||
                     readingFile ||
                     nodeChanged ||
+                    localYAMLAndDNSConflict ||
+                    customDNSEmpty ||
                     (!form.id &&
                       (mode === "url"
                         ? !form.url || !form.name

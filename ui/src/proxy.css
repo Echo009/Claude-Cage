@@ -1806,12 +1806,17 @@ button.proxy-flow-chip.is-empty:hover:not(:disabled) {
     transition: none;
   }
 }
-.proxy-node-edit {
+.proxy-node-edit,
+.proxy-source-dns {
   display: grid;
   gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
+}
+.proxy-source-dns {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .proxy-node-edit > button {
   justify-self: start;

@@ -328,7 +328,7 @@ func TestAgentProxyCapabilitiesMatchRequests(t *testing.T) {
 	}{
 		{"import", "content host_download interval_hours name url", "name"},
 		{"refresh", "confirm_refresh content host_download id", "id"},
-		{"edit", "id interval_hours name url", "id name"},
+		{"edit", "id interval_hours name node_dns node_dns_mode url", "id name"},
 		{"edit-node", "id node_id reality_mlkem server server_port", "id node_id"},
 		{"delete", "id", "id"},
 		{"select", "node_id port", "node_id"},
