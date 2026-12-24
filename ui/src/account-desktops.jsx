@@ -355,8 +355,6 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
   const defaultEntry = original || { id: "default", label: tr("默认 Desktop") };
   const isDefaultRunning = Boolean(defaultEntry.running || defaultRunning);
   const defaultSelected = selected && (!panes.length || panes.some((p) => p.id === "default"));
-  const showDefaultBeside = Boolean(catalog?.supported && panes.length > 0 && !panes.some((p) => p.id === "default"));
-  const hasDefaultActions = showDefaultBeside || (isDefaultRunning && Boolean(onDefaultStop));
   const otherInstances = catalog?.supported ? instances.filter((a) => a.id !== "default") : [];
   const focusRowActions = (event) => {
     event.preventDefault();
@@ -415,6 +413,12 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
       </div>
     );
   }
+  // The original display has its own actions, but once bound it belongs
+  // beside the same accounts as its browser. Leave the registry untouched.
+  const rows = showDefault ? [defaultEntry, ...otherInstances] : otherInstances;
+  const accountOrder = new Map(catalog?.accounts?.map((account, index) => [account.id, index]));
+  const position = (item) => accountOrder.get(item.account_id) ?? (item.id === "default" ? -1 : accountOrder.size);
+  rows.sort((a, b) => position(a) - position(b));
   const anyChildActive =
     (showDefault && defaultSelected) ||
     otherInstances.some((a) => selected && panes.some((p) => p.id === a.id));
@@ -425,90 +429,57 @@ export function DesktopList({ model, disabled, selected, defaultRunning = false,
         onToggle={model.toggle} />
       {expanded && (
         <div className="account-desktop-list">
-          {showDefault && (
-            <div className={`account-desktop-row ${defaultSelected ? "active" : ""}`}>
-              <button
-                type="button"
-                className="sidebar-link"
-                title={title(defaultEntry)}
-                aria-pressed={defaultSelected}
-                disabled={Boolean(pending) || disabled}
-                onClick={onDefault}
-                onContextMenu={focusRowActions}
-                onKeyDown={(event) => {
-                  if (event.key === "F10" && event.shiftKey) focusRowActions(event);
-                }}
-              >
-                <DesktopAccountLabel account={defaultEntry} />
-                {pending === "default" || isDefaultRunning ? <span className="account-desktop-status" aria-hidden="true">{pending === "default" ? "…" : "●"}</span> : null}
-              </button>
-              {hasDefaultActions && (
-                <div className="terminal-row-actions" role="group" aria-label={tr("{0} 的操作", title(defaultEntry))}>
-                  {showDefaultBeside && (
-                    <DesktopRowAction
-                      label={tr("并排打开")}
-                      icon={Columns2}
-                      disabled={Boolean(pending) || disabled}
-                      onClick={() => model.act(defaultEntry, "start", true)}
-                    />
-                  )}
-                  {isDefaultRunning && onDefaultStop && (
-                    <DesktopRowAction
-                      label={tr("关闭")}
-                      icon={Power}
-                      disabled={Boolean(pending) || disabled}
-                      onClick={(event) => onDefaultStop(defaultEntry, event.currentTarget)}
-                    />
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-          {otherInstances.map((a) => {
-              const active = selected && panes.some((p) => p.id === a.id);
-              const showBeside = (panes.length > 0 || showDefault) && !panes.some((p) => p.id === a.id);
-              const hasRowActions = showBeside || a.running;
-              return (
-                <div className={`account-desktop-row ${active ? "active" : ""}`} key={a.id}>
-                  <button
-                    type="button"
-                    title={title(a) + (a.running ? " " + tr("· 运行中") : " " + tr("· 未启动"))}
-                    aria-label={title(a) + (pending === a.id ? " " + tr("· 处理中") : a.running ? " " + tr("· 运行中") : " " + tr("· 未启动"))}
-                    aria-pressed={active}
-                    className="sidebar-link"
-                    disabled={Boolean(pending) || disabled}
-                    onClick={() => model.act(a, "start")}
-                    onContextMenu={focusRowActions}
-                    onKeyDown={(event) => {
-                      if (event.key === "F10" && event.shiftKey) focusRowActions(event);
-                    }}
-                  >
-                    <DesktopAccountLabel account={a} />
-                    {pending === a.id || a.running ? <span className="account-desktop-status" aria-hidden="true">{pending === a.id ? "…" : "●"}</span> : null}
-                  </button>
-                  {hasRowActions && (
-                    <div className="terminal-row-actions" role="group" aria-label={tr("{0} 的操作", title(a))}>
-                      {showBeside && (
-                        <DesktopRowAction
-                          label={tr("并排打开")}
-                          icon={Columns2}
-                          disabled={Boolean(pending) || disabled}
-                          onClick={() => model.act(a, "start", true)}
-                        />
-                      )}
-                      {a.running && (
-                        <DesktopRowAction
-                          label={tr("关闭")}
-                          icon={Power}
-                          disabled={Boolean(pending) || disabled}
-                          onClick={(event) => model.act(a, "stop", false, false, event.currentTarget)}
-                        />
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+          {rows.map((a) => {
+            const isDefault = a.id === "default";
+            const opened = panes.some((p) => p.id === a.id);
+            const active = isDefault ? defaultSelected : selected && opened;
+            const running = isDefault ? isDefaultRunning : a.running;
+            const showBeside = catalog?.supported && !opened && (panes.length > 0 || (!isDefault && showDefault));
+            const canStop = running && (!isDefault || Boolean(onDefaultStop));
+            const status = running ? tr("· 运行中") : tr("· 未启动");
+            return (
+              <div className={`account-desktop-row ${active ? "active" : ""}`} key={a.id}>
+                <button
+                  type="button"
+                  title={isDefault ? title(a) : `${title(a)} ${status}`}
+                  aria-label={isDefault ? undefined : `${title(a)} ${pending === a.id ? tr("· 处理中") : status}`}
+                  aria-pressed={active}
+                  className="sidebar-link"
+                  disabled={Boolean(pending) || disabled}
+                  onClick={isDefault ? onDefault : () => model.act(a, "start")}
+                  onContextMenu={focusRowActions}
+                  onKeyDown={(event) => {
+                    if (event.key === "F10" && event.shiftKey) focusRowActions(event);
+                  }}
+                >
+                  <DesktopAccountLabel account={a} />
+                  {pending === a.id || running ? <span className="account-desktop-status" aria-hidden="true">{pending === a.id ? "…" : "●"}</span> : null}
+                </button>
+                {(showBeside || canStop) && (
+                  <div className="terminal-row-actions" role="group" aria-label={tr("{0} 的操作", title(a))}>
+                    {showBeside && (
+                      <DesktopRowAction
+                        label={tr("并排打开")}
+                        icon={Columns2}
+                        disabled={Boolean(pending) || disabled}
+                        onClick={() => model.act(a, "start", true)}
+                      />
+                    )}
+                    {canStop && (
+                      <DesktopRowAction
+                        label={tr("关闭")}
+                        icon={Power}
+                        disabled={Boolean(pending) || disabled}
+                        onClick={(event) => isDefault
+                          ? onDefaultStop(a, event.currentTarget)
+                          : model.act(a, "stop", false, false, event.currentTarget)}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
