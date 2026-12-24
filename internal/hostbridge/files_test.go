@@ -298,3 +298,34 @@ func TestHostModeProtectsProfileDirectoriesAndSymlinks(t *testing.T) {
 		t.Fatal("symlink escape write into protected dir succeeded")
 	}
 }
+
+func TestReadLocalFileReturnsContiguousWholeLines(t *testing.T) {
+	bridge, dir := startHostModeBridge(t)
+	for _, tc := range []struct {
+		name, body         string
+		start, end, budget int
+		want               string
+		last, total        int
+		truncated          bool
+	}{
+		{"long middle line", "one\ntoo long\nx\n\n", 1, 0, 5, "one", 1, 4, true},
+		{"first line too long", "too long\nx\n", 1, 0, 2, "", 0, 2, true},
+		{"leading blanks", "\n\nhello\n", 1, 0, 7, "\n\nhello", 3, 3, false},
+		{"blank range", "skip\n\n\nend", 2, 3, 1, "\n", 3, 4, false},
+		{"newline fits", "skip\r\n\r\n文\r\nend", 2, 3, 4, "\n文", 3, 4, false},
+		{"newline exceeds budget", "skip\r\n\r\n文\r\nend", 2, 3, 3, "", 2, 4, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(dir, "lines.txt")
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, result := callToolJSON[readLocalFileOutput](t, bridge, "read_local_file", readLocalFileInput{
+				Path: path, StartLine: tc.start, EndLine: tc.end, MaxBytes: tc.budget,
+			})
+			if result.IsError || got.Content != tc.want || got.StartLine != tc.start || got.EndLine != tc.last || got.TotalLines != tc.total || got.Truncated != tc.truncated {
+				t.Fatalf("got %+v (error=%v), want %q lines %d..%d of %d, truncated=%v", got, result.IsError, tc.want, tc.start, tc.last, tc.total, tc.truncated)
+			}
+		})
+	}
+}
