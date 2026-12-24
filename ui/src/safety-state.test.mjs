@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  canRepairShare,
   networkState,
   networkLabel,
   exitStatusLabel,
@@ -105,4 +106,18 @@ test("a DNS outage warns while keeping a valid lease and clears after recovery",
   delete gate.dns_unavailable;
   assert.equal(networkState(status, now).healthy, true);
   assert.equal(networkState(status, now).label, "外网已放行");
+});
+
+test("only offer online share recovery for a confirmed lost mount", () => {
+  const check = { id: "filesystem_boundary", state: "failed", can_repair_share: true };
+  const status = { vm_running: true, ready: true, safety: { gate: { mode: "closed" }, report: { checks: [check] } } };
+  assert.equal(canRepairShare(status), true);
+  assert.equal(canRepairShare({ ...status, network_paused: true }), false);
+  assert.equal(canRepairShare({ ...status, vm_running: false }), false);
+  assert.equal(canRepairShare({ ...status, ready: false }), false);
+  check.state = "passed";
+  assert.equal(canRepairShare(status), false);
+  check.state = "failed";
+  delete check.can_repair_share;
+  assert.equal(canRepairShare(status), false);
 });

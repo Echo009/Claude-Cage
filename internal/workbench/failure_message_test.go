@@ -81,7 +81,7 @@ func TestUnmountedShareFailureStaysActionable(t *testing.T) {
 		"Error: the project share is not mounted in VM 'proj'. The VM is still running. Pass --repair to stop it and remount the share.",
 	} {
 		message := executionFailure("启动环境", errors.New("exit status 1"), output).Error()
-		if !strings.Contains(message, "基础共享已脱挂") || !strings.Contains(message, "不会自动重启") || !strings.Contains(message, "share.unmounted") || strings.Contains(message, "Pass --repair") {
+		if !strings.Contains(message, "基础共享已脱挂") || !strings.Contains(message, "在线恢复共享并重检") || !strings.Contains(message, "不会自动重启") || !strings.Contains(message, "share.unmounted") || strings.Contains(message, "Pass --repair") {
 			t.Fatalf("%q", message)
 		}
 	}

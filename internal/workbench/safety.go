@@ -1082,7 +1082,9 @@ func (s *Server) finishSafetyCheck(client *cage.GateClient, owned cage.GateStatu
 	return returned
 }
 
-func (s *Server) runSafetyCheck() (returned error) {
+func (s *Server) runSafetyCheck() error { return s.checkNetwork(false) }
+
+func (s *Server) checkNetwork(repair bool) (returned error) {
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -1248,6 +1250,15 @@ func (s *Server) runSafetyCheck() (returned error) {
 		boundaryInput["proxy_host"], boundaryInput["proxy_port"] = host, port
 	}
 	boundary, boundaryErr = s.guestObservation(ctx, boundaryInput)
+	var repairErr error
+	if repair && boundaryErr == nil && canRepairShare(shares, containerenv.Configured(s.profile), boundary) {
+		repairErr = s.recoverBaseShare(ctx, shareRoot, shared.Name(), challenge)
+		if repairErr == nil {
+			// Recheck the complete boundary, including private file isolation.
+			shares, networkLayout = s.inspectVMLayout()
+			boundary, boundaryErr = s.guestObservation(ctx, boundaryInput)
+		}
+	}
 	after, err = client.Status(ctx)
 	_ = diagnostics.New(s.profile).Record("info", "safety-probe", fmt.Sprintf("stage=boundary error=%v status_error=%v observation=%+v counters_before=%+v counters_after=%+v shares=%t network_layout=%t", boundaryErr, err, boundary, state.Counters, after.Counters, shares, networkLayout))
 	if err != nil {
@@ -1276,6 +1287,17 @@ func (s *Server) runSafetyCheck() (returned error) {
 			set("filesystem_boundary", cage.CheckPassed, "共享读写探针往返成功；宿主私有目录探针不可读；环境基础共享目录与明确打开的项目使用受目录约束的传输，项目内允许 Git 读写", "")
 		} else {
 			evidence, remedy := filesystemBoundaryFailure(shares, boundary, string(sharedData), challenge)
+			if canRepairShare(shares, containerenv.Configured(s.profile), boundary) {
+				for i := range report.Checks {
+					if report.Checks[i].ID == "filesystem_boundary" {
+						report.Checks[i].CanRepairShare = true
+					}
+				}
+				remedy = "可在线恢复基础共享并重新检测，现有终端会保留"
+				if repairErr != nil {
+					remedy = repairErr.Error()
+				}
+			}
 			set("filesystem_boundary", cage.CheckFailed, evidence, remedy)
 		}
 		if after.PolicyVerified && networkLayout && after.Configuration == cfg.Fingerprint() && !boundary.PublicConnected && after.Counters.TCPDenied > state.Counters.TCPDenied {

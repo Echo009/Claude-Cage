@@ -103,6 +103,7 @@ func (target AgentTarget) Operations() []AgentOperation {
 	get("storage.get", "Read storage location and migration prerequisites", "/api/environment/storage")
 	post("storage.set", "Choose a new storage directory. Copy directory, has_environment and missing from storage.get into previous, migrate and missing. Migration stops running tasks.", "/api/environment/storage", from(controlapi.StorageChangeRequest{}))
 	post("network.check", "Run existing safety checks; may reopen networking when checks pass", "/api/safety/check", object(nil))
+	post("network.repair-share", "Recover a missing Lima base share without restarting, then recheck networking; may reopen networking on success", "/api/safety/repair-share", object(nil))
 	post("network.pause", "Close external networking and persist pause intent", "/api/safety/close", object(nil))
 	post("project.open", "Grant access only to a user-authorized directory; add=true remembers the grant", "/api/projects/open", object(map[string]string{"workspace": "string", "add": "boolean", "activate": "boolean"}))
 	post("project.save", "Save a named project with user-authorized folders. For a new project, omit workspace; the first folder becomes its stable default directory. To edit, provide its existing workspace and keep that folder. Returns approval if macOS authorization is needed; retry the same request after approval", "/api/projects/save", from(controlapi.ProjectGroup{}))

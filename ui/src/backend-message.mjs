@@ -73,6 +73,13 @@ export const backendMessageKeys = [
   ...browserSSHFailureCodes,
   ...browserControlFailureCodes,
   // A running VM whose base share unmounted. Restart is not implied.
+  "基础共享已脱挂：客机看不到宿主刚写入的共享探针，期间写入会落在环境自己的磁盘上",
+  "可在线恢复基础共享并重新检测，现有终端会保留",
+  "基础共享路径已变化，请核对原目录后重试",
+  "基础共享连接仍在运行，请检查挂载状态后重试",
+  "无法确认客机共享目录为空且未被占用，请先检查并导出目录中的文件，再重试",
+  "无法建立基础共享连接，请检查环境控制通道",
+  "基础共享连接已结束，请检查目录和挂载状态",
   "share.unmounted",
   "容器文件共享连接失败",
   "请重试启动。若仍失败，请管理员检查服务器的 FUSE 挂载和 AppArmor 拒绝记录。",
