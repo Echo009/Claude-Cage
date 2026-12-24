@@ -28,6 +28,7 @@ export function ClaudeDesktop({
   onDetails,
   refreshSignal = 0,
   autoStart = true,
+  startAccount,
   onRunningChange,
 }) {
   const tr = useTranslation();
@@ -70,6 +71,7 @@ export function ClaudeDesktop({
     }
   };
   const run = async (action) => {
+    if (action === "start" && startAccount) return visible && startAccount();
     if (action === "start") opened.current = true;
     statusRevision.current++;
     statusRequest.current = null;
@@ -120,6 +122,9 @@ export function ClaudeDesktop({
     };
   }, [screenVisible, status.vm_running, pollBlocked, status.job?.running]);
   useEffect(() => {
+    // An account may only follow the install it submitted. Another account
+    // can be opened while that install is still running.
+    if (startAccount) return;
     // Adopt a job that started between two status polls. Without this, a
     // fast job can finish before its id is observed and jobID stays set.
     const adopted = adoptRunningJob(jobID, ownJob ? status.job : null);
@@ -127,7 +132,7 @@ export function ClaudeDesktop({
       seenJob.current = false;
       setJobID(adopted);
     }
-  }, [ownJob, status.job?.id, status.job?.running, jobID]);
+  }, [ownJob, status.job?.id, status.job?.running, jobID, startAccount]);
   useEffect(() => {
     const next = resolveTrackedJob(jobID, status.job, seenJob.current);
     seenJob.current = next.seenJob;
@@ -163,7 +168,7 @@ export function ClaudeDesktop({
           {error && <button onClick={() => setError("")}>{tr("关闭")}</button>}
         </div>
       )}
-      {desktop?.running && desktop.managed === false && !desktop.native_user_session && <div className="connection-banner" role="status">{tr("当前应用尚未接入 Cage 账户解锁。请先保存并关闭应用，再重新打开。")}</div>}
+      {!startAccount && desktop?.running && desktop.managed === false && !desktop.native_user_session && <div className="connection-banner" role="status">{tr("当前应用尚未接入 Cage 账户解锁。请先保存并关闭应用，再重新打开。")}</div>}
       {busy && ownJob && (
         <div className="desktop-progress" role="status">
           <RefreshCw size={16} className="spin" />
@@ -174,7 +179,7 @@ export function ClaudeDesktop({
         </div>
       )}
       <div className="desktop-screen">
-        {desktop?.running && status.vm_running ? (
+        {!startAccount && desktop?.running && status.vm_running ? (
           <RemoteView
             ref={remoteRef}
             desktop
