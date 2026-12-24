@@ -6,6 +6,7 @@ import React, {
   useState,
 } from "react";
 import { api, native, nativeAvailable } from "./api";
+import { useAccount } from "./account";
 import { isMac } from "./platform.mjs";
 import {
   appearanceSurface,
@@ -17,6 +18,7 @@ import {
 const AppearanceContext = createContext(null);
 export const useAppearance = () => useContext(AppearanceContext);
 export function AppearanceProvider({ children }) {
+  const unlocked = useAccount().account?.unlocked;
   const [appearance, setAppearance] = useState(() => {
     try {
       return normalizeAppearance(
@@ -124,7 +126,8 @@ export function AppearanceProvider({ children }) {
       );
   }, [appearance, variant, systemReduced]);
   useEffect(() => {
-    if (loading || !appearance.syncGuestTheme) return;
+    // The lock screen can read appearance, but guest writes require unlock.
+    if (loading || !unlocked || !appearance.syncGuestTheme) return;
     let cancelled = false;
     queue.current.catch(() => {}).then(() => {
       if (!cancelled && current.current.syncGuestTheme)
@@ -133,7 +136,7 @@ export function AppearanceProvider({ children }) {
     return () => {
       cancelled = true;
     };
-  }, [loading, appearance.syncGuestTheme, variant]);
+  }, [loading, unlocked, appearance.syncGuestTheme, variant]);
   const update = (next) => {
     next = normalizeAppearance(
       typeof next === "function" ? next(current.current) : next,

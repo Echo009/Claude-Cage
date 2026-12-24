@@ -1,4 +1,5 @@
 import { isMac, terminalModifier, shortcutKey } from "./platform.mjs";
+import { installTerminalIme } from "./terminal-ime.mjs";
 import { macTerminalEditingInput, terminalZoomAction } from "./workbench-shortcuts.mjs";
 import React, {
   useEffect,
@@ -390,6 +391,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
     terminal.loadAddon(fitter);
     terminal.loadAddon(new WebLinksAddon(activateLogin, { urlRegex: claudeLoginLink }));
     terminal.open(box.current);
+    const disposeIme = installTerminalIme(terminal);
     instance.current = terminal;
     let startupPending = Boolean(session.cli_session_id && !session.closed);
     let startupVisible = !startupPending;
@@ -718,6 +720,7 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       ws.close();
       socket.current = null;
       resizeTerminal.current = null;
+      disposeIme?.();
       terminal.dispose();
       instance.current = null;
     };
