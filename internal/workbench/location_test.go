@@ -549,3 +549,63 @@ func TestExitCheckExplainsLocationDisagreement(t *testing.T) {
 		t.Fatalf("unrelated sample: %s %s", state, msg)
 	}
 }
+
+func TestSettingsProbeKeepsConfirmedTimezoneWithoutChangingGrant(t *testing.T) {
+	s, gate := grantedToolUpdateServer(t)
+	s.setJobForTest(Job{})
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := gate.Status()
+	prevPhysical, prevProbe := physicalProxyInterface, probeEnvironmentLocation
+	t.Cleanup(func() { physicalProxyInterface, probeEnvironmentLocation = prevPhysical, prevProbe })
+	physicalProxyInterface = func(context.Context) (string, error) { return "en0", nil }
+	calls := 0
+	live := Location{IP: "8.8.8.8", CountryCode: "US", Timezone: cfg.Timezone, Source: "ipwho.is"}
+	probeEnvironmentLocation = func(context.Context, cage.Config, Preferences) (Location, error) {
+		calls++
+		live.CheckedAt = time.Now()
+		return live, nil
+	}
+	preferences := s.preferences
+	preferences.AutoTimezone = true
+	body, err := json.Marshal(settingsView(cfg, preferences))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantRetained string) {
+		t.Helper()
+		w := request(s, "POST", "/api/settings/probe", s.origin, string(body), true)
+		var response struct {
+			Timezone string `json:"timezone"`
+			Retained string `json:"retained_timezone"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil ||
+			response.Timezone != live.Timezone || response.Retained != wantRetained {
+			t.Fatalf("probe %d: got %d %s, want observed %q and retained %q", calls, w.Code, w.Body, live.Timezone, wantRetained)
+		}
+		var suggestion Location
+		if err := json.Unmarshal(w.Body.Bytes(), &suggestion); err != nil {
+			t.Fatal(err)
+		}
+		draft := cfg
+		draft.Timezone = live.Timezone // a client might already have copied the new suggestion
+		if got := autoRegionSettings(draft, preferences, suggestion); got.Timezone != cfg.Timezone {
+			t.Fatalf("automatic timezone jumped from %s to %s", cfg.Timezone, got.Timezone)
+		}
+		if got := autoRegionSettings(draft, Preferences{}, suggestion); got != draft {
+			t.Fatal("a manual timezone must not change")
+		}
+	}
+	check("")
+	live.Timezone, live.Source = "America/New_York", "IP.SB"
+	check(cfg.Timezone)
+	check(cfg.Timezone)
+	live.Timezone = cfg.Timezone
+	check("")
+	after := gate.Status()
+	if calls != 4 || after.Mode != before.Mode || after.Epoch != before.Epoch || !after.Until.Equal(before.Until) {
+		t.Fatalf("zone conflict changed the grant or triggered extra requests: %d calls, %s -> %s", calls, before.Mode, after.Mode)
+	}
+}

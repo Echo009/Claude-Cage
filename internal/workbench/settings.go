@@ -132,6 +132,7 @@ type Location struct {
 	SuggestedBrowserLanguage string                       `json:"suggested_browser_language,omitempty"`
 	City                     string                       `json:"city"`
 	Timezone                 string                       `json:"timezone"`
+	RetainedTimezone         string                       `json:"retained_timezone,omitempty"`
 	CheckedAt                time.Time                    `json:"checked_at"`
 	Network                  *exitpolicy.NetworkDetails   `json:"network,omitempty"`
 	IPClassification         *exitpolicy.IPClassification `json:"ip_classification,omitempty"`

@@ -437,6 +437,9 @@
   gap: 5px;
   white-space: nowrap;
 }
+.settings-page .timezone-notice {
+  overflow-wrap: anywhere;
+}
 .settings-page .settings-inline-value {
   font-family: var(--code-font-family);
   color: var(--muted);

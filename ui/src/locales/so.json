@@ -2035,6 +2035,8 @@
   "资源统计说明": "Sharaxaadda tirakoobka ilaha",
   "资源配置": "Habaynta ilaha",
   "资源限制核验": "Xaqiijinta xadka ilaha",
+  "时区检测结果不一致。本次检测为 {0}，继续使用 {1}。": "Aagagga saacaddu way kala duwan yihiin. Waxaa la helay {0}, waxaana la sii adeegsanayaa {1}.",
+  "· 时区分歧": "· Kala duwanaanta saacadda",
   "跟随出口 IP 的时区": "Raac aagga wakhtiga ee IP-ga bixitaanka",
   "跟随出口地区的语言建议": "Raac talooyinka luqadda ee gobolka bixitaanka",
   "跟随实际安装的浏览器，保持 UA 与 Client Hints 一致": "Raac browserka dhabta ah ee rakiban oo ku hay UA mid waafaqsan Client Hints",
