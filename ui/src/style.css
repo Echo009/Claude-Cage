@@ -3443,6 +3443,18 @@ svg {
   padding: 2px;
   overscroll-behavior-x: contain;
 }
+.content-breadcrumb:has(.pane-tabs) > button { flex: none; }
+.content-breadcrumb:has(.pane-tabs) .terminal-detail { max-width: 25%; }
+.split-terminal-tabs {
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--workbench-header-height);
+  display: flex;
+  align-items: center;
+  padding-inline: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.split-terminal-tabs + .terminal-split-viewport { top: var(--workbench-header-height); }
 .pane-tabs::-webkit-scrollbar { display: none; }
 .pane-tabs button {
   display: block;

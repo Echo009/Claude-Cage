@@ -5,7 +5,7 @@ export const TERMINAL_LIMIT = 12;
 export const liveTerminalCount = tabs => tabs.filter(tab => tab.kind === "terminal" && !tab.closed).length;
 
 // Listed terminal tabs only; history rows and background logins are not terminals.
-const terminalTabs = tabs => tabs.filter(tab => tab.kind === "terminal" && tab.sessionId && !tab.historySession && !tab.background_login);
+export const terminalTabs = tabs => tabs.filter(tab => tab.kind === "terminal" && tab.sessionId && !tab.historySession && !tab.background_login);
 
 // Only host-started PTYs with an explicit disconnect can be recovered.
 export const detachedHostTerminals = tabs =>

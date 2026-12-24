@@ -661,7 +661,8 @@ export function WorkspaceSidebar({
                         if (row?.historySession) onSessionOpen(row.historySession);
                         else onSelect(id, ...args);
                       }}
-                      onClose={(row, anchor) => row.historySession ? onSessionArchive(row.historySession, anchor) : onClose(row, anchor)}
+                      onClose={onClose}
+                      onArchive={onSessionArchive}
                       onRename={row => row.historySession ? onSessionRename(row.historySession) : onRename(row)}
                       onPin={id => {
                         const row = rows.find(row => row.id === id);
@@ -712,6 +713,7 @@ export function WorkspaceSidebar({
               ready={ready}
               onSelect={onSelect}
               onClose={onClose}
+              onArchive={onSessionArchive}
               onRename={onRename}
               onPin={onPin}
               splitDrag={splitDrag}
