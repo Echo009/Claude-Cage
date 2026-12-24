@@ -111,14 +111,16 @@ func TestClaudeDesktopSessionStopMarkerDistinguishesCleanStopFromCrash(t *testin
 	cases := []struct {
 		name           string
 		staleMarker    bool
+		withSettings   bool
+		withAccount    bool
 		appBehavior    string
 		action         string
 		wantExit       int
 		wantStopMarker bool
 	}{
 		{name: "clean-stop-via-marker", staleMarker: true, appBehavior: "wait", action: "stop-app-with-marker", wantExit: 0, wantStopMarker: false},
-		{name: "crash-sigterm-without-marker", staleMarker: true, appBehavior: "wait", action: "sigterm-app-no-marker", wantExit: 143, wantStopMarker: false},
-		{name: "crash-nonzero-clears-stale-marker", staleMarker: true, appBehavior: "exit42", action: "none", wantExit: 42, wantStopMarker: false},
+		{name: "crash-sigterm-without-marker", withAccount: true, staleMarker: true, appBehavior: "wait", action: "sigterm-app-no-marker", wantExit: 143, wantStopMarker: false},
+		{name: "crash-nonzero-clears-stale-marker", withSettings: true, staleMarker: true, appBehavior: "exit42", action: "none", wantExit: 42, wantStopMarker: false},
 		{name: "sigterm-session-with-marker", staleMarker: false, appBehavior: "wait", action: "sigterm-session-with-marker", wantExit: 0, wantStopMarker: false},
 	}
 	for _, tc := range cases {
@@ -161,7 +163,15 @@ xprop() { printf '_NET_CLIENT_LIST(WINDOW): window id # 0x200001\n'; }
 systemd-notify() { touch "$TEST_READY"; }
 stub_desktop_files() { exec >/dev/null 2>&1; exec sleep 30; }
 stub_app() { ` + appBody + `; }
-stub_python() { cat >/dev/null; }
+stub_python() {
+  if [ "${2:-}" = /usr/local/lib/desktop-identity.py ]; then
+    shift 2
+    printf '%s\n' "$@" > "$XDG_RUNTIME_DIR/identity-args"
+  fi
+  cat >/dev/null
+}
+stub_account() { :; }
+xsettingsd() { :; }
 `
 			script := claudeDesktopSession
 			script = strings.ReplaceAll(script, "/run/desktop-session", runtimeDir)
@@ -169,7 +179,19 @@ stub_python() { cat >/dev/null; }
 			script = strings.ReplaceAll(script, "/usr/local/libexec/desktop-files", "stub_desktop_files")
 			script = strings.ReplaceAll(script, "/usr/local/libexec/input-session", "stub_app")
 			script = strings.ReplaceAll(script, "/usr/bin/python3", "stub_python")
-			script = strings.ReplaceAll(script, "command -v xsettingsd", "false")
+			if !tc.withSettings {
+				script = strings.ReplaceAll(script, "command -v xsettingsd", "false")
+			}
+			wantIdentity := filepath.Join(runtimeDir, "account.json") + "\n"
+			if tc.withAccount {
+				code, subject := strings.Repeat("a", 24), strings.Repeat("b", 64)
+				scope := "test test " + code + " " + subject + "\n"
+				if err := os.WriteFile(filepath.Join(runtimeDir, "account-scope"), []byte(scope), 0600); err != nil {
+					t.Fatal(err)
+				}
+				script = strings.ReplaceAll(script, "/usr/local/libexec/claude-account", "stub_account")
+				wantIdentity += filepath.Join(home, ".local/share/workbench/claude-accounts", code, "config") + "\n" + subject + "\n"
+			}
 			helper := filepath.Join(dir, "desktop-start.sh")
 			if err := os.WriteFile(helper, []byte(desktopStart), 0644); err != nil {
 				t.Fatal(err)
@@ -274,6 +296,10 @@ stub_python() { cat >/dev/null; }
 			}
 			if gotCode != tc.wantExit {
 				t.Fatalf("exit code = %d, want %d (output: %s)", gotCode, tc.wantExit, out.String())
+			}
+			gotIdentity, err := os.ReadFile(filepath.Join(runtimeDir, "identity-args"))
+			if err != nil || string(gotIdentity) != wantIdentity {
+				t.Fatalf("identity reader arguments = %q (%v), want %q; output: %s", gotIdentity, err, wantIdentity, out.String())
 			}
 			_, markerErr := os.Stat(filepath.Join(runtimeDir, "stopping"))
 			if (markerErr == nil) != tc.wantStopMarker {
