@@ -228,3 +228,35 @@ func TestCoreLogStreamNamesOnlyTheConfirmedHop(t *testing.T) {
 		})
 	}
 }
+
+// #1985: creating a direct TCP session precedes any website lookup. Do not
+// guess the failing peer for a tunnel target, IP literal, or relay chain.
+func TestAnyTLSSessionDNSNeedsAnUnambiguousPeer(t *testing.T) {
+	const dial = "[TCP] dial CAGE (match InUser/cage) 127.0.0.1:50000 --> example.test:443 error: "
+	const missing = "failed to create session: dns resolve failed: couldn't find ip"
+	const direct = "proxies: [{name: exit, type: anytls, server: node.example.invalid, port: 443}]\nproxy-groups: [{name: CAGE, type: select, proxies: [exit]}]\n"
+	for _, tc := range []struct{ name, config, line, cause string }{
+		{"not found", direct, dial + missing, "not-found"},
+		{"timeout", direct, dial + "failed to create session: dns resolve failed: all DNS requests failed", "unavailable"},
+		{"plain target", direct, dial + "dns resolve failed: couldn't find ip", ""},
+		{"website wrapper", direct, dial + "failed to create session: lookup example.test: no such host", ""},
+		{"other group", direct, strings.Replace(dial, "CAGE", "other", 1) + missing, ""},
+		{"udp", direct, strings.Replace(dial, "TCP", "UDP", 1) + missing, ""},
+		{"ip", strings.Replace(direct, "node.example.invalid", "192.0.2.7", 1), dial + missing, ""},
+		{"relay", strings.Replace(direct, "port: 443", "port: 443, dialer-proxy: relay", 1), dial + missing, ""},
+		{"unrelated protocol", strings.Replace(direct, "anytls", "vless", 1), dial + missing, ""},
+		{"no route", "", dial + missing, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := readDialRoute(path).classify(tc.line)
+			want := DialFailure{Stage: DialStageResolve, Cause: tc.cause, Hop: RouteHopSingle, DomainServer: true}
+			if ok != (tc.cause != "") || ok && got != want {
+				t.Fatalf("classification %+v, ok=%v", got, ok)
+			}
+		})
+	}
+}

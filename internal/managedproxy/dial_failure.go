@@ -190,10 +190,16 @@ func (route dialRoute) classify(line string) (DialFailure, bool) {
 		// name to the server. A UDP lookup can also be for the target.
 		if match[1] == "TCP" {
 			tcpPeer = route.hysteriaTCP[match[2]]
-			// A TCP read while creating an AnyTLS session is from the
-			// peer, before the target request. With a relay we cannot
-			// attribute it to a particular hop.
-			readingSession = endpoint == "" && match[2] == Group && strings.HasPrefix(cause, "failed to create session: read tcp ")
+			// A direct AnyTLS session is established before the target
+			// request. Its initial DNS lookup can only be for the peer.
+			// Preserve explicit endpoints and never guess a relay hop.
+			if session, creating := strings.CutPrefix(cause, "failed to create session: "); creating &&
+				endpoint == "" && match[2] == Group && route.directAnyTLS != "" {
+				readingSession = strings.HasPrefix(session, "read tcp ")
+				if strings.HasPrefix(session, "dns resolve failed:") {
+					tcpPeer = route.directAnyTLS
+				}
+			}
 		}
 	} else if !realityFailureLine.MatchString(line) {
 		// A REALITY failure is also recognized on its own, as older cores and

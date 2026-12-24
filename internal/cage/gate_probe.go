@@ -471,7 +471,7 @@ func dialFailureError(failure *managedproxy.DialFailure, reported []string, clos
 		action, cause = "解析代理节点地址", ErrProxyResolveFailed
 		if failure.Cause == "not-found" {
 			reason = node + "的域名没有解析到地址"
-			next = "请核对该节点的服务器域名是否仍然有效，订阅可能已更换地址，可先更新订阅；若该域名只能由服务商指定的 DNS 解析，请为该订阅填写节点 DNS。" + closed
+			next = "请核对节点域名并更新订阅。若单独导入节点，请检查原配置所需的 hosts 映射是否一并导入。若域名需要服务商指定的 DNS，请为该订阅填写节点 DNS。" + closed
 		} else {
 			reason = "代理核心解析" + node + "域名时未收到 DNS 应答"
 			next = "请检查网络连接和节点 DNS 地址。若本机能访问这些 DNS，请检查 VPN 或内容过滤器是否拦截了绑定物理网卡的连接。Cage 不会改用系统 DNS。" + closed
