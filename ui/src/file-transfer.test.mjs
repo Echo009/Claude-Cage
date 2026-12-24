@@ -58,11 +58,13 @@ test("attachment paths preserve apostrophes in both PowerShell and POSIX shells"
 test("desktop instance id is forwarded on start and omitted when absent", async () => {
   const f = fixture();
   const instance = "a".repeat(24);
-  await f.sendFiles({ files: [{ name: "doc.pdf", size: 42 }], kind: "drop" }, "desktop", undefined, { desktop: instance });
+  await f.sendFiles({ files: [{ name: "doc.pdf", size: 42 }], kind: "drop", x: 0, y: 0.75 }, "desktop", undefined, { desktop: instance });
   assert.equal(f.calls[0][0], "/input/files/start");
   assert.equal(f.calls[0][1].desktop, instance);
+  assert.equal(f.calls[0][1].x, 0);
+  assert.equal(f.calls[0][1].y, 0.75);
 
   const g = fixture();
-  await g.sendFiles({ files: [{ name: "doc.pdf", size: 42 }], kind: "drop" }, "desktop", undefined);
+  await g.sendFiles({ files: [{ name: "doc.pdf", size: 42 }], kind: "drop", x: 0, y: 0.75 }, "desktop", undefined);
   assert.equal("desktop" in g.calls[0][1], false);
 });

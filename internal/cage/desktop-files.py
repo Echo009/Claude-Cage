@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 """Private FileChooser portal and host file ingress for one desktop session."""
+from contextlib import closing
 import ctypes as C
 from ctypes.util import find_library
 from http.server import BaseHTTPRequestHandler
@@ -75,6 +76,8 @@ class Broker:
     def start(self, kind='paste', multiple=True, **metadata):
         if kind not in ('paste', 'drop', 'image', 'chooser', 'save', 'open'):
             raise ValueError('文件传递方式无效')
+        if kind == 'drop':
+            metadata['drop_site'] = desktop_drop(metadata)
         if kind == 'image':
             metadata['image_context'] = image_context()
             multiple = False
@@ -228,6 +231,8 @@ class Broker:
     def cancel(self, key, respond=True):
         with self.lock:
             request = self.requests.pop(key, None)
+            if request and request['kind'] == 'drop':
+                request['cancelled'] = True
         # A completed request no longer owns the files the application may read.
         if request is None:
             return {'ok': True}
@@ -343,7 +348,9 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('文件请求过大')
                 value = json.loads(data or b'{}')
                 if route.path == '/start':
-                    result = broker.start(value.get('kind', 'paste'))
+                    kind = value.get('kind', 'paste')
+                    position = dict(x=value.get('x'), y=value.get('y')) if kind == 'drop' else {}
+                    result = broker.start(kind, **position)
                 elif route.path == '/appearance' and getattr(self.server, 'portal', None):
                     result = self.server.portal.set_appearance(value.get('variant', ''))
                 elif route.path == '/finish':
@@ -659,6 +666,8 @@ class Portal:
             self.unregister(self.connection, object_id)
 
     def deliver(self, request, paths):
+        if request['kind'] == 'drop':
+            return desktop_drop(request, paths)
         if request['kind'] not in ('chooser', 'save', 'open'):
             paste_files(paths)
             return
@@ -674,6 +683,159 @@ class Portal:
 
     def run(self):
         bind(self.glib, 'g_main_loop_run', None, C.c_void_p)(self.loop)
+
+
+def file_targets(paths):
+    uris = [Path(path).as_uri() for path in paths]
+    return {
+        b'text/uri-list': ('\r\n'.join(uris) + '\r\n').encode(),
+        b'x-special/gnome-copied-files': ('copy\n' + '\n'.join(uris)).encode(),
+    }
+
+
+DROP_REFUSED = '目标没有接收文件，请点击支持附件的输入框后重试'
+DROP_CHANGED = '文件接收目标已切换，请返回原位置重试'
+
+
+def drop_target(display, x, y):
+    """Follow the visible window at the pointer. Never look behind an overlay."""
+    from Xlib import Xatom
+
+    def number(window, name, kind):
+        prop = window.get_property(display.intern_atom(name), kind, 0, 1)
+        return prop.value[0] if prop and prop.format == 32 and len(prop.value) else 0
+
+    root = display.screen().root
+    size = root.get_geometry()
+    px, py = min(int(size.width * x), size.width - 1), min(int(size.height * y), size.height - 1)
+    window = root.translate_coords(root, px, py).child
+    while window:
+        pos = window.translate_coords(root, px, py)
+        destination = window
+        proxy = number(window, 'XdndProxy', Xatom.WINDOW)
+        if proxy:
+            candidate = display.create_resource_object('window', proxy)
+            if number(candidate, 'XdndProxy', Xatom.WINDOW) == proxy:
+                destination = candidate
+        version = number(destination, 'XdndAware', Xatom.ATOM)
+        if version >= 3:
+            return window.id, destination.id, min(version, 5), px, py, pos.x, pos.y
+        window = pos.child
+    raise ValueError(DROP_REFUSED)
+
+
+def desktop_drop(request, paths=None):
+    """Remember the drop site before any upload, then verify it before delivery."""
+    x, y = request.get('x'), request.get('y')
+    if not all(type(n) in (int, float) and 0 <= n <= 1 for n in (x, y)):
+        raise ValueError('拖入位置无效')
+    try:
+        from Xlib.display import Display
+    except ImportError:
+        # Older installations can lack the optional display package. Keep
+        # chooser and explicit paste available without taking the clipboard.
+        raise ValueError('桌面文件拖放组件不可用') from None
+    with closing(Display()) as display:
+        site = drop_target(display, x, y)
+        if paths is None:
+            return site
+        if site != request['drop_site']:
+            raise ValueError(DROP_CHANGED)
+        send_drop(display, request, paths)
+
+
+def send_drop(display, request, paths):
+    """Offer file URIs via XdndSelection only. Reading them is not an acknowledgement."""
+    from Xlib import X, Xatom
+    from Xlib.protocol import event
+
+    window, dest, version, px, py, _, _ = request['drop_site']
+    receiver = display.create_resource_object('window', dest)
+    atom = display.intern_atom
+    selection = atom('XdndSelection')
+    if display.get_selection_owner(selection):
+        raise ValueError(DROP_REFUSED)
+    # Closing this short-lived display also destroys the source and releases
+    # the selection on timeout, cancellation or a disappearing target.
+    root = display.screen().root
+    source = root.create_window(0, 0, 1, 1, 0, 0, X.InputOnly, event_mask=X.PropertyChangeMask)
+    payloads = {atom(name): data for name, data in file_targets(paths).items()}
+    targets = atom('TARGETS')
+    copy = atom('XdndActionCopy')
+
+    def next_event(deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or (not display.pending_events() and not select.select([display], [], [], remaining)[0]):
+            raise ValueError(DROP_REFUSED)
+        return display.next_event()
+
+    # XdndPosition and XdndDrop need the X server's timestamp.
+    source.change_property(selection, Xatom.STRING, 8, b'')
+    display.flush()
+    deadline = time.monotonic() + 2
+    while True:
+        message = next_event(deadline)
+        if message.type == X.PropertyNotify:
+            timestamp = message.time
+            break
+    source.set_selection_owner(selection, timestamp)
+    if display.get_selection_owner(selection) != source:
+        raise ValueError(DROP_REFUSED)
+
+    def send(name, *args):
+        data = [source.id, *args]
+        receiver.send_event(event.ClientMessage(window=window, client_type=atom(name),
+                                                data=(32, data + [0] * (5 - len(data)))))
+        display.flush()
+
+    served = False
+    def wait_for(name, seconds):
+        nonlocal served
+        expected = atom(name)
+        deadline = time.monotonic() + seconds
+        while True:
+            msg = next_event(deadline)
+            if msg.type == X.ClientMessage and msg.client_type == expected and msg.window == source:
+                if msg.data[0] == 32 and msg.data[1][0] == window:
+                    return msg.data[1]
+            elif msg.type == X.SelectionClear:
+                raise ValueError(DROP_REFUSED)
+            elif msg.type == X.SelectionRequest and msg.selection == selection:
+                prop = msg.property or msg.target
+                if msg.target in payloads:
+                    msg.requestor.change_property(prop, msg.target, 8, payloads[msg.target])
+                    served = True
+                elif msg.target == targets:
+                    msg.requestor.change_property(prop, Xatom.ATOM, 32, [targets, *payloads])
+                else:
+                    prop = X.NONE
+                msg.requestor.send_event(event.SelectionNotify(time=msg.time, requestor=msg.requestor,
+                                                               selection=selection, target=msg.target, property=prop))
+                display.flush()
+
+    send('XdndEnter', version << 24, *payloads)
+    try:
+        position = (px << 16) | py
+        send('XdndPosition', 0, position, timestamp, copy)
+        status = wait_for('XdndStatus', 2)
+        # Chromium can ask for the URIs before its renderer has processed
+        # dragover. Recheck this exact point once after the preview, without
+        # ever sending a second drop or moving onto an adjacent control.
+        if not status[1] & 1 and served:
+            time.sleep(0.06)
+            send('XdndPosition', 0, position, timestamp, copy)
+            status = wait_for('XdndStatus', 2)
+        if not status[1] & 1 or status[4] != copy:
+            raise ValueError(DROP_REFUSED)
+        if request.get('cancelled') or drop_target(display, request['x'], request['y']) != request['drop_site']:
+            raise ValueError(DROP_CHANGED)
+    except Exception:
+        send('XdndLeave')
+        raise
+    send('XdndDrop', 0, timestamp)
+    finished = wait_for('XdndFinished', 5)
+    if not served or (version >= 5 and not finished[1] & 1):
+        raise ValueError(DROP_REFUSED)
 
 
 def paste_files(paths, expected_context=None):
@@ -717,9 +879,7 @@ def clipboard(paths, expected_context=None):
             raise ValueError('PNG 图片无效')
         names, payloads = [b'image/png'], [data]
     else:
-        names = [b'text/uri-list', b'x-special/gnome-copied-files']
-        uris = [Path(path).as_uri() for path in paths]
-        payloads = [('\r\n'.join(uris) + '\r\n').encode(), ('copy\n' + '\n'.join(uris)).encode()]
+        names, payloads = zip(*file_targets(paths).items())
     buffers = [C.create_string_buffer(data) for data in payloads]
     acknowledged = False
     @stop_type
