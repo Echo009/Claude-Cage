@@ -45,17 +45,17 @@ func (s *Server) cliPinnedAccount() (string, error) {
 }
 
 // The first confirmed login stays selected across reordering, expiry
-// and additional subscriptions. Lower numbers still indicate earlier accounts after deletion.
+// and additional subscriptions. Use list order only when there is no choice yet.
 func (list *claudeAccountList) chooseFirstLogin() {
 	if list.DefaultAccount != "" {
 		return
 	}
-	var number uint32
 	for _, a := range list.Accounts {
 		_, err := a.codeSelection()
-		if (err == nil || a.DesktopStatus == "ready" && a.subject() != "") && (number == 0 || a.Number < number) {
-			list.DefaultAccount, number = a.ID, a.Number
+		if err == nil || a.DesktopStatus == "ready" && a.subject() != "" {
+			list.DefaultAccount = a.ID
 			list.DefaultFromLogin = true
+			return
 		}
 	}
 }

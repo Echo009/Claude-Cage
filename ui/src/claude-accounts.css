@@ -307,36 +307,13 @@
 .claude-profile-heading.has-reorder {
   grid-template-columns: auto auto minmax(0, 1fr) auto;
 }
-.claude-drag-handle {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 28px;
-  min-height: 28px;
-  width: auto;
-  padding: 0 5px 0 3px;
-  border-radius: 7px;
+.claude-profile .claude-drag-handle {
+  width: 24px;
+  margin-inline: -9px -6px;
   color: var(--muted);
   cursor: grab;
 }
-.claude-drag-handle:hover:enabled {
-  background: var(--hover);
-  color: var(--strong);
-}
-.claude-rank-badge {
-  display: inline-grid;
-  place-items: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--chrome);
-  border: 1px solid var(--line-subtle);
-  color: var(--ink);
-  font-size: 0.72rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
+.claude-drag-handle:active { cursor: grabbing; }
 .claude-profile-avatar {
   display: grid;
   place-items: center;
@@ -620,6 +597,10 @@
 @container (max-width: 370px) {
   .claude-profile { padding: 11px 10px 8px; }
   .claude-profile-heading { column-gap: 6px; }
+  .claude-profile-heading.has-reorder { grid-template-columns: 28px minmax(0, 1fr) auto; }
+  .claude-profile-heading.has-reorder .claude-profile-avatar,
+  .claude-profile-heading:has(.claude-profile-rename) .claude-drag-handle { display: none; }
+  .claude-profile .claude-drag-handle { margin-inline: 0; }
   .claude-profile-avatar { width: 32px; height: 32px; border-radius: 9px; }
   .claude-profile-avatar img { width: 28px; }
   .claude-quota-grid { column-gap: 6px; }

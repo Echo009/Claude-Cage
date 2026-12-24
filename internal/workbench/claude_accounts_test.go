@@ -276,7 +276,7 @@ func TestClaudeDraftCancellationRespectsAdmissionsAndBoundIdentities(t *testing.
 	}
 }
 
-func TestClaudeAccountNumbersSurviveReorderAndCloseGaps(t *testing.T) {
+func TestClaudeAccountNumbersFollowOrderAndCloseGaps(t *testing.T) {
 	s := testServer(t)
 	a, b, c := strings.Repeat("a", 24), strings.Repeat("b", 24), strings.Repeat("c", 24)
 	original := claudeAccountList{Accounts: []claudeAccount{{ID: a}, {ID: b}}}
@@ -298,8 +298,8 @@ func TestClaudeAccountNumbersSurviveReorderAndCloseGaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list.Accounts[0].Number != 2 || list.Accounts[1].Number != 1 {
-		t.Fatal("reorder changed an account number")
+	if list.find(b).Number != 1 || list.find(a).Number != 2 || list.find(b).Name != "account-2" {
+		t.Fatal("reordering must update the number and preserve the command name")
 	}
 	list.Accounts = list.Accounts[1:]
 	if err := s.saveClaudeAccounts(list); err != nil {

@@ -1,7 +1,6 @@
 package workbench
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -251,7 +250,7 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 	}
 	// Older registries could discover the first identity before opening its browser.
 	list.claimFirstBrowser()
-	// Assign legacy records in their saved order before a caller can reorder them.
+	// Resolve command names and display numbers without rewriting the registry.
 	if err = list.prepareCLIAccounts(); err != nil {
 		return list, err
 	}
@@ -291,25 +290,6 @@ func (list *claudeAccountList) assignNumbers() error {
 		}
 	}
 	return nil
-}
-
-// Numbers follow creation order, independently of the scheduling order.
-// LastNumber remains the high-water mark for generating new command names.
-func (list *claudeAccountList) compactNumbers() {
-	// assignNumbers already guarantees unique, positive numbers.
-	if !slices.ContainsFunc(list.Accounts, func(a claudeAccount) bool {
-		return a.Number > uint32(len(list.Accounts))
-	}) {
-		return
-	}
-	ordered := make([]*claudeAccount, len(list.Accounts))
-	for i := range list.Accounts {
-		ordered[i] = &list.Accounts[i]
-	}
-	slices.SortFunc(ordered, func(a, b *claudeAccount) int { return cmp.Compare(a.Number, b.Number) })
-	for i, a := range ordered {
-		a.Number = uint32(i + 1)
-	}
 }
 
 func (s *Server) saveClaudeAccounts(list claudeAccountList) error {

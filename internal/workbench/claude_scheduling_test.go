@@ -103,6 +103,9 @@ func TestClaudeSchedulingModesAndPersistence(t *testing.T) {
 	if err != nil || loaded.Scheduling.Mode != "sequential" || loaded.Accounts[0].ID != b {
 		t.Fatal(loaded, err)
 	}
+	if id, err := resolveCLIAccount(loaded, "#01"); err != nil || id != b || loaded.DefaultAccount != a || loaded.find(a).Name != "A" {
+		t.Fatalf("reordered #01 = %q (%v), default = %q, accounts = %+v", id, err, loaded.DefaultAccount, loaded.Accounts)
+	}
 	if id := pickClaudeAccount(loaded, map[string]int{b: 3}, nil, "", "", time.Now()); id != b {
 		t.Fatal("sequential did not keep priority", id)
 	}
@@ -126,6 +129,9 @@ func TestClaudeSchedulingModesAndPersistence(t *testing.T) {
 	loaded, err = s.loadClaudeAccounts()
 	if err != nil || loaded.Scheduling.Mode != "balanced" || loaded.Scheduling.SwitchPolicy != "wait" || !loaded.Scheduling.ManualUsageOnly || loaded.Accounts[0].ID != a {
 		t.Fatal("independent scheduling updates overwrote each other", loaded, err)
+	}
+	if loaded.find(a).Number != 1 || loaded.find(b).Number != 2 || loaded.DefaultAccount != a {
+		t.Fatal("balanced reorder changed the default or left the old numbers", loaded)
 	}
 	response = request(s, "POST", "/api/claude-accounts", s.origin, `{"action":"scheduling","scheduling":{"mode":"sequential","switch_policy":"allow"},"order":["`+b+`","`+b+`"]}`, true)
 	if response.Code == 200 {

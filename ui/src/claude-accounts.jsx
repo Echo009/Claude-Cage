@@ -363,10 +363,12 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
         <button
           type="button"
           className="icon-button claude-drag-handle"
-          disabled={busy}
-          aria-label={`${tr("账号优先顺序")} · ${displayName}`}
-          title={tr("拖动调整优先顺序（支持上下方向键）")}
+          aria-disabled={!canDrag}
+          aria-keyshortcuts="ArrowUp ArrowDown"
+          aria-label={`${tr("账号顺序")} · ${displayName}`}
+          title={tr("拖动或按上下方向键调整顺序")}
           onKeyDown={(e) => {
+            if (!canDrag) return;
             if (e.key === "ArrowUp" && index > 0) {
               e.preventDefault();
               onMove?.(index, index - 1);
@@ -376,11 +378,10 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
             }
           }}
         >
-          <GripVertical size={14} />
-          <span className="claude-rank-badge">{index + 1}</span>
+          <GripVertical size={17} />
         </button>
       )}
-      <span className="claude-profile-avatar" aria-hidden="true"><img src={crabIcon} alt="" /></span>
+      <span className="claude-profile-avatar" aria-hidden="true"><img src={crabIcon} draggable={false} alt="" /></span>
       <div className="claude-profile-identity">
         {renaming && !hideNames ? <form className="claude-profile-rename" onSubmit={(e) => {
           e.preventDefault();
@@ -511,24 +512,21 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
   const [dragState, setDragState] = useState(null);
   const redact = useMemo(() => store.hideNames ? accountRedactor({ accounts, detected,
     values: [[accountLabel, tr("Claude 账号")]] }, tr) : showText, [store.hideNames, accounts, detected, accountLabel, tr]);
-  const reorderable = store.scheduling.mode === "sequential" && (accounts?.length || 0) > 1;
+  const reorderable = accounts?.length > 1;
   const codeAccounts = accounts?.filter(a => a.email) || [];
   const selectedDefault = store.defaultAccount === "auto" || codeAccounts.some(a => a.id === store.defaultAccount)
     ? store.defaultAccount : "";
   const changeScheduling = (scheduling) => perform(() => load({ action: "scheduling", scheduling }));
-  const applyOrder = (order) => {
-    perform(() => load({ action: "scheduling", order }));
-  };
   const moveAccount = (fromIndex, toIndex) => {
     if (!accounts || fromIndex === toIndex || toIndex < 0 || toIndex >= accounts.length) return;
     const order = accounts.map((a) => a.id);
     const [moved] = order.splice(fromIndex, 1);
     order.splice(toIndex, 0, moved);
-    applyOrder(order);
+    perform(() => load({ action: "scheduling", order }));
   };
   const onDragStart = (event, id) => {
     event.dataTransfer.effectAllowed = "move";
-    try { event.dataTransfer.setData("text/plain", id); } catch {}
+    event.dataTransfer.setData("text/plain", "");
     setDragState({ fromId: id, overId: id, position: "before" });
   };
   const onDragOver = (event, id) => {
@@ -547,15 +545,11 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
     const { fromId, position } = dragState;
     setDragState(null);
     if (fromId === targetId) return;
-    const order = accounts.map((a) => a.id);
-    const fromIdx = order.indexOf(fromId);
-    if (fromIdx < 0) return;
-    order.splice(fromIdx, 1);
-    let toIdx = order.indexOf(targetId);
-    if (toIdx < 0) return;
-    if (position === "after") toIdx += 1;
-    order.splice(toIdx, 0, fromId);
-    applyOrder(order);
+    const from = accounts.findIndex(a => a.id === fromId);
+    const target = accounts.findIndex(a => a.id === targetId);
+    if (from < 0 || target < 0) return;
+    const insertion = target + (position === "after" ? 1 : 0);
+    moveAccount(from, from < insertion ? insertion - 1 : insertion);
   };
   const onDragEnd = () => setDragState(null);
   const visibleProfiles = useMemo(() => detected ? [detected, ...(accounts || [])] : accounts, [accounts, detected]);
@@ -789,7 +783,6 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
           {tr("仅手动查询额度")}
         </label>
         {manualUsageOnly && <p className="claude-order-hint">{tr("点击“检查状态”更新额度。没有有效读数时，自动接续会等待。")}</p>}
-        {reorderable && <p className="claude-order-hint">{tr("直接拖动下方账号卡片调整优先顺序。")}</p>}
       </div>
     )}
     {adding && <form className="claude-add-form" onSubmit={event => {

@@ -66,10 +66,10 @@ func TestDesktopCatalogClosesNumberGapsWithoutReorderingOrStartingGuest(t *testi
 	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &view) != nil || !view.Supported || len(view.Accounts) != 2 {
 		t.Fatalf("catalog: %d %s", resp.Code, resp.Body.String())
 	}
-	if a := view.Accounts[0]; a.Number != 2 || a.ID != accounts[0].ID || a.Running || a.Dedicated {
+	if a := view.Accounts[0]; a.Number != 1 || a.ID != accounts[0].ID || a.Running || a.Dedicated {
 		t.Fatalf("incorrect account state: %+v", a)
 	}
-	if a := view.Accounts[1]; a.Number != 1 || a.ID != accounts[1].ID || a.Dedicated {
+	if a := view.Accounts[1]; a.Number != 2 || a.ID != accounts[1].ID || a.Dedicated {
 		t.Fatalf("second entry: %+v", a)
 	}
 }

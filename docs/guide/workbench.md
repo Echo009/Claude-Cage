@@ -125,7 +125,7 @@ env CLAUDE_CAGE_CONFIG="$HOME/.claude-cage-second/config.json" cage-desktop
 
 ### 选择 Claude 账号
 
-`cage account list` 显示已登记账号的编号、固定 ID、命令行名称、Claude 邮箱和登录状态。删除账号后，后面的编号会依次前移，命令行名称和固定 ID 保持不变。使用编号前先核对邮箱。下面假设编号 `03` 对应 `sarah@example.com`。
+`cage account list` 显示已登记账号的编号、固定 ID、命令行名称、Claude 邮箱和登录状态。拖动排序或删除账号后，编号随列表位置更新，命令行名称和固定 ID 保持不变。使用编号前先核对邮箱。下面假设编号 `03` 对应 `sarah@example.com`。
 
 ```sh
 cage account list

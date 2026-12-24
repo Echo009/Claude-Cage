@@ -44,9 +44,14 @@ func TestClaudeCLINamesMigrateWithoutWritingOrChoosingAnAmbiguousLabel(t *testin
 	want := []string{"account-1-3", "account-2", "研究组", "personal", "memo", "account-6", "ACCOUNT-1", "account-1-2", "amy"}
 	check := func(list claudeAccountList) {
 		t.Helper()
+		for i, account := range list.Accounts {
+			if account.Number != uint32(i+1) {
+				t.Fatalf("position %d: wrong display number %d", i+1, account.Number)
+			}
+		}
 		for i, name := range want {
 			a := list.find(id(i + 1))
-			if a == nil || a.Name != name || a.Number != uint32(i+1) {
+			if a == nil || a.Name != name {
 				t.Fatalf("record %d: got %+v, want name %s", i+1, a, name)
 			}
 			selected, err := list.byCLIName(strings.ToUpper(name))

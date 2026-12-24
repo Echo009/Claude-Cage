@@ -49,6 +49,18 @@ try{
   });
 
   await page.getByRole("button",{name:"Claude 账号管理",exact:true}).click();
+  const handleB = page.getByRole("button",{name:"账号顺序 · 账号 B",exact:true});
+  const firstCard = page.getByRole("article").first();
+  await firstCard.waitFor();
+  assert.equal(await handleB.count(),1,"balanced mode must allow reordering");
+  await handleB.dragTo(firstCard,{targetPosition:{x:25,y:12}});
+  await firstCard.getByRole("button",{name:"账号顺序 · 账号 B"}).waitFor();
+  assert.deepEqual(profiles.map(a=>a.id),["b","a"]);
+  assert.equal(defaultAccount,"a");
+  assert.equal(scheduling.mode,"balanced");
+  await handleB.press("ArrowDown");
+  await firstCard.getByRole("button",{name:"账号顺序 · 账号 A"}).waitFor();
+  assert.ok(await handleB.evaluate(node=>node===document.activeElement),"moving an account lost focus");
   await page.getByRole("button",{name:"均衡分配",exact:true}).click();
   const select=page.getByRole("combobox",{name:"新会话分配",exact:true});
   const policy=page.getByRole("combobox",{name:"新会话切换授权",exact:true});
@@ -76,9 +88,8 @@ try{
   await page.getByRole("button",{name:"顺序优先",exact:true}).waitFor();
   assert.equal(scheduling.mode,"sequential");
   assert.ok(await select.evaluate(node=>node===document.activeElement),"saving the assignment lost keyboard focus");
-  const priorityHandle = {name:"账号优先顺序 · 账号 B", exact:true};
-  await page.getByRole("button",priorityHandle).press("ArrowUp");
-  await page.getByRole("article").first().getByRole("button",priorityHandle).waitFor();
+  await handleB.press("ArrowUp");
+  await firstCard.getByRole("button",{name:"账号顺序 · 账号 B"}).waitFor();
   assert.equal(profiles[0].id,"b");
   await policy.click();await page.getByRole("option",{name:"额度耗尽后自动接续",exact:true}).click();
   assert.equal(scheduling.switch_policy,"allow");
