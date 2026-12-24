@@ -231,7 +231,7 @@ if (OperatingSystem.IsWindows())
     }
     using (new Mutex(false, UpdateInstaller.FolderInstallationMutex(Path.Combine(updateTarget, "resources", ".."))))
         Check(UpdateInstaller.InstallationInProgress(updateTarget, false), "a lock named through '..' did not block its folder");
-    // NSIS is x86 and runs the helper with SysWOW64 Windows PowerShell 5.1.
+    // Match the native Windows PowerShell 5.1 used by NSIS and UpdateInstaller.
     var lockScript = Path.Combine(Path.GetTempPath(), "cage-lock-key-" + Guid.NewGuid().ToString("N") + ".ps1");
     using (var resource = typeof(UpdateInstaller).Assembly.GetManifestResourceStream("Cage.InstallationFiles.ps1")!)
     using (var output = File.Create(lockScript)) resource.CopyTo(output);
@@ -239,7 +239,7 @@ if (OperatingSystem.IsWindows())
     {
         Func<string, string> nsisLockName = target =>
         {
-            var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.SystemX86), "WindowsPowerShell", "v1.0", "powershell.exe"))
+            var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
                 { UseShellExecute = false, RedirectStandardOutput = true };
             foreach (var argument in new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", lockScript, "-Operation", "lock-key", "-Target", target })
                 start.ArgumentList.Add(argument);
