@@ -246,3 +246,64 @@
   background: transparent;
   padding: 0;
 }
+
+.message-images { display: flex; flex-wrap: wrap; gap: 8px; }
+.message-body + .message-images { margin-top: 8px; }
+.message-image {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  padding: 0;
+  width: min(152px, calc(50% - 4px));
+  aspect-ratio: 4/3;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  border-radius: 10px;
+  color: var(--muted);
+}
+.message-image:only-of-type { width: min(224px, 100%); }
+.message-image [role="status"] { padding: 4px; font-size: 12px; overflow-wrap: anywhere; }
+.message-image img { display: block; width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.message-image-dialog {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  border: 0;
+  background: #171917;
+  color: #e6e7e3;
+  --focus: #95bc98;
+  --soft: #292d29;
+}
+.message-image-dialog[open] { display: flex; flex-direction: column; }
+.image-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; padding: 4px; gap: 4px; }
+.image-controls span { font-size: 13px; text-align: center; font-variant-numeric: tabular-nums; }
+.image-controls .action { justify-self: start; min-width: 44px; padding: 0 8px; }
+.image-controls .action:last-child { justify-self: end; }
+@media (max-width: 560px) {
+  .image-controls:lang(ru) .action { font-size: 0; gap: 0; }
+}
+@media (max-width: 310px) {
+  .image-controls .action { font-size: 0; gap: 0; }
+}
+.image-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.image-stage img { display: block; max-width: 100%; max-height: 100%; }
+.image-stage [role="alert"] { padding: 20px; text-align: center; }
+.image-stage [role="alert"] button { margin-inline: auto; border-color: currentColor; }

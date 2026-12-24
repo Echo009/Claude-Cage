@@ -20,6 +20,8 @@ const mobileMediaLimit = 48 << 20
 const mobileMediaChunk = 512 << 10
 
 type mediaChunkRequest struct {
+	Image     string `json:"image,omitempty"`
+	Thumbnail bool   `json:"thumbnail,omitempty"`
 	Reference string `json:"reference"`
 	Offset    int64  `json:"offset"`
 	Version   string `json:"version"`
@@ -75,12 +77,18 @@ func (s *Server) mobileSessionMedia(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if view.Archived || isClientMountPath(view.Workspace) {
+	if view.Archived || (in.Image == "" && isClientMountPath(view.Workspace)) {
 		http.Error(w, "此项目当前无法预览文件。", 409)
 		return
 	}
-	if in.Reference == "" || len(in.Reference) > 8192 || in.Offset < 0 || in.Offset >= mobileMediaLimit || (in.Offset != 0 && in.Version == "") {
+	if (in.Reference == "") == (in.Image == "") || len(in.Reference) > 8192 || len(in.Image) > 128 ||
+		(in.Thumbnail && (in.Image == "" || in.Offset != 0)) ||
+		in.Offset < 0 || in.Offset >= mobileMediaLimit || (in.Offset != 0 && in.Version == "") {
 		http.Error(w, "预览请求无效。", 400)
+		return
+	}
+	if in.Image != "" {
+		s.mobileMessageImage(w, r, view, in)
 		return
 	}
 	// Use the transcript snapshot already sent to this device. Asset chunks

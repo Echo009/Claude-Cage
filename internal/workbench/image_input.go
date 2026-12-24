@@ -17,6 +17,7 @@ import (
 )
 
 const maxImageBytes = 20 << 20
+const maxImagePixels = 40_000_000
 
 type imageInputRequest struct {
 	PNG      string  `json:"png"`
@@ -177,7 +178,7 @@ func validateInputImage(data []byte) ([]byte, error) {
 		return nil, errors.New("图片数据无效")
 	}
 	config, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil || config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > 40_000_000 {
+	if err != nil || config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > maxImagePixels {
 		return nil, errors.New("需要有效的 PNG 图片，且不能超过 4000 万像素")
 	}
 	if _, err := png.Decode(bytes.NewReader(data)); err != nil {

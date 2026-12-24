@@ -57,6 +57,9 @@ type mobileTurn struct {
 	DeniedTools []string                       `json:"denied_tools,omitempty"`
 	Truncated   bool                           `json:"truncated,omitempty"`
 	Approval    *mobileApproval                `json:"approval,omitempty"`
+
+	PromptImages []string `json:"prompt_images,omitempty"`
+	Images       []string `json:"images,omitempty"`
 }
 type mobileApproval struct {
 	ID      string          `json:"id"`
@@ -73,6 +76,8 @@ type mobileSession struct {
 	AccountFailure  string            `json:"account_failure,omitempty"`
 	AccountSwitch   *claudeSwitchView `json:"account_switch,omitempty"`
 	mediaWorkingDir string
+	mediaCLI        string
+	mediaConfig     string
 	mobileSummary
 	Turns                 []mobileTurn `json:"turns"`
 	SingleTurn            bool         `json:"single_turn,omitempty"`
@@ -136,6 +141,8 @@ type mobileRun struct {
 	pending      *mobileDecision
 }
 type mobileCLIStore struct {
+	thumbnailMu sync.Mutex // Decode at most one full-size screenshot at a time.
+
 	mu         sync.Mutex
 	active     map[string]*mobileRun
 	catalog    map[string]mobileSummary
@@ -181,6 +188,7 @@ func (record *mobileRecord) snapshot() mobileSession {
 		view.Active = record.turnActive()
 	}
 	view.mediaWorkingDir = record.GuestWorkspace
+	view.mediaCLI, view.mediaConfig = record.CLIID, record.GuestConfig
 	view.TerminalAvailable = record.Terminal
 	if record.Terminal {
 		view.Running = record.TerminalRunning

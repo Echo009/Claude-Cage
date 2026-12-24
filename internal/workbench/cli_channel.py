@@ -1,4 +1,5 @@
 # Guest-side Claude terminal discovery and authenticated local channel bridge.
+import base64
 import contextlib
 import hashlib
 import json
@@ -92,6 +93,9 @@ ROOT = Path(_controller_context["CAGE_CLI_STATE_ROOT"]) if os.name == "nt" else 
 PROMPT_LIMIT = 32 << 10
 REPLY_LIMIT = 128 << 10
 HISTORY_LIMIT = 448 << 10
+# A JSONL row can contain several base64 screenshots. The row itself is
+# bounded independently of the text retained for the mobile conversation.
+HISTORY_ROW_LIMIT = 32 << 20
 
 
 def identifier(value):
@@ -235,11 +239,19 @@ def workspace_within(path, root):
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
-def text_content(message):
-    content = message.get("content", [])
-    if isinstance(content, str):
-        return content
-    return "\n".join(item.get("text", "") for item in content if isinstance(item, dict) and item.get("type") == "text")
+def message_content(message):
+    content = message.get("content")
+    if not isinstance(content, list):
+        return (content if isinstance(content, str) else ""), []
+    text, images = [], []
+    for i, block in enumerate(content):
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text":
+            text.append(block.get("text", ""))
+        elif data := message_image(block):
+            images.append((i, data))
+    return "\n".join(text), images
 
 
 def clip_text(text, limit):
@@ -265,7 +277,7 @@ COMMAND_RECORD_TAGS = (
     "local-command-stderr",
     "local-command-caveat",
 )
-SUMMARY_CACHE_VERSION = 3
+SUMMARY_CACHE_VERSION = 4
 
 
 def is_command_record(text):
@@ -296,7 +308,7 @@ def is_command_record(text):
 def auto_title_from_row(row):
     if row.get("isSidechain") or row.get("isCompactSummary") or row.get("type") != "user":
         return ""
-    text = text_content(row.get("message") or {})
+    text, _ = message_content(row.get("message") or {})
     if not text:
         return ""
     channel = channel_message(text) if row.get("isMeta") else None
@@ -376,11 +388,18 @@ def session_transcript(config, session_id):
     return None
 
 
-def read_history_line(stream, limit=-1, *, display):
+def read_history_line(stream, *, display):
     # A writer can pause mid-character at EOF. Skipping a broken line in
     # the middle could attach a later reply to the wrong user message.
     try:
-        return stream.readline(limit)
+        line = stream.readline(HISTORY_ROW_LIMIT + 1)
+        if len(line) > HISTORY_ROW_LIMIT:
+            if not display:
+                raise ValueError("会话记录过大")
+            while line and not line.endswith(b"\n"):
+                line = stream.readline(64 << 10)
+            return None  # Lost a possible user/assistant boundary.
+        return line.decode("utf-8")
     except UnicodeDecodeError as error:
         if display and error.reason == "unexpected end of data" and error.end == len(error.object):
             return ""
@@ -395,13 +414,70 @@ def history_row(line):
     return row if isinstance(row, dict) and not row.get("isSidechain") else None
 
 
-def transcript(path):
+def message_image(block):
+    if not isinstance(block, dict) or block.get("type") != "image":
+        return None
+    source = block.get("source")
+    if not isinstance(source, dict) or source.get("type") != "base64":
+        return None
+    data = source.get("data")
+    if not isinstance(data, str) or not data or not data.isascii() or len(data) % 4:
+        return None
+    return data
+
+
+def image_reference(origin, offset, index, data):
+    # Position is only a seek hint within this session. Check the content
+    # again on every read so a rewritten transcript cannot swap in other bytes.
+    return f"{origin}.{offset}.{index}." + hashlib.sha256(data.encode("ascii")).hexdigest()
+
+
+def frozen_transcript(state):
+    if state.get("resume_transcript"):
+        frozen = Path(state["resume_transcript"])
+        if frozen.parent.parent == ROOT.parent / "cli-account-switches" and frozen.name == "history.jsonl":
+            return frozen
+    return None
+
+
+def read_message_image(config, session_id, reference, offset, length):
+    # Only the host can select the transcript, never a path from the phone.
+    try:
+        origin, position, index, _ = reference.split(".")
+        position, index = int(position), int(index)
+        path = frozen_transcript(connection_for(session_id, config)[1]) if origin == "f" else session_transcript(config, session_id)
+        if not path or path.is_symlink() or not path.is_file():
+            return {}
+        with path.open("rb") as stream:
+            stream.seek(position)
+            row = history_row(read_history_line(stream, display=True))
+        if not row or not conversation_turn(row):
+            return {}
+        data = message_image(row["message"]["content"][index])
+        if not data or image_reference(origin, position, index, data) != reference:
+            return {}
+        # Decode just the requested base64 groups. The payload is never
+        # returned with the polling snapshot or written to a separate file.
+        size = len(data) // 4 * 3 - (2 if data.endswith("==") else int(data.endswith("=")))
+        if not 0 <= offset < size:
+            return {}
+        end = min(offset + length, size)
+        part = base64.b64decode(data[offset // 3 * 4 : (end + 2) // 3 * 4], validate=True)
+        chunk = part[offset % 3:offset % 3 + end - offset]
+        return {"size": size, "data": base64.b64encode(chunk).decode("ascii"), "head": data[:684]}
+    except (OSError, KeyError, ValueError, IndexError, TypeError, OverflowError):
+        return {}
+
+
+def transcript(path, *, origin="t"):
     turns, seen, workspace, custom_title, auto_title = [], set(), "", "", ""
     if not path or not path.is_file() or path.is_symlink():
-        return turns, workspace, "", seen
-    with path.open(encoding="utf-8") as stream:
-        while line := read_history_line(stream, display=True):
-            if len(line) > 4 * 1024 * 1024:
+        return turns, workspace, "", seen, False
+    turn, shortened = None, False
+    with path.open("rb") as stream:
+        while (line := read_history_line(stream, display=True)) != "":
+            if line is None:
+                turn, shortened = None, True
                 continue
             row = history_row(line)
             if not row:
@@ -418,10 +494,15 @@ def transcript(path):
             if not conversation_turn(row):
                 continue
             message = row.get("message") or {}
-            if turns:
-                update_tools(turns[-1], row.get("type"), message.get("content"))
-            text = text_content(message)
-            if not text:
+            if turn is not None:
+                update_tools(turn, row.get("type"), message.get("content"))
+            text, images = message_content(message)
+            if images:
+                # The binary reader preserves CRLF. Seek only for rows with
+                # images so text-only transcripts need no per-line syscall.
+                position = stream.tell() - len(line.encode("utf-8"))
+                images = [image_reference(origin, position, i, data) for i, data in images]
+            if not text and not images:
                 continue
             if row.get("type") == "assistant" and message.get("model") == "<synthetic>" and text == "No response requested.":
                 continue
@@ -432,13 +513,21 @@ def transcript(path):
                     seen.add(key)
                 elif row.get("isCompactSummary") or (row.get("isMeta") and not text.lstrip().startswith("<task-notification>")):
                     continue
-                turns.append({"id": key, "prompt": clip_text(text, PROMPT_LIMIT), "prompt_truncated": len(text.encode()) > PROMPT_LIMIT, "text": "", "status": "completed"})
-                turns = turns[-256:]
-            elif row.get("type") == "assistant" and turns:
-                turn = turns[-1]
+                turn = {"id": key, "prompt": clip_text(text, PROMPT_LIMIT), "prompt_truncated": len(text.encode()) > PROMPT_LIMIT, "text": "", "status": "completed"}
+                if images:
+                    turn["prompt_images"] = images
+                turns.append(turn)
+                if len(turns) > 256:
+                    turns.pop(0)
+                    shortened = True
+            elif row.get("type") == "assistant" and turn is not None:
+                if images:
+                    turn.setdefault("images", []).extend(images)
+                if not text:
+                    continue
                 value = turn["text"] + ("\n\n" if turn["text"] else "") + text
                 turn["text"], turn["truncated"] = clip_text(value, REPLY_LIMIT), len(value.encode()) > REPLY_LIMIT
-    return turns, workspace, custom_title or auto_title, seen
+    return turns, workspace, custom_title or auto_title, seen, shortened
 
 
 def connection_states():
@@ -476,15 +565,13 @@ def observed_status(config, session_id, status):
 def view(config, session_id, path=None):
     connection, state = connection_for(session_id, config)
     path = path or session_transcript(config, session_id)
-    turns, workspace, title, received = transcript(path)
+    turns, workspace, title, received, shortened = transcript(path)
     native_history = bool(turns)
     # The target creates a JSONL header before writing the resumed history.
     # Keep showing the frozen source until that first target turn is readable.
-    if not native_history and state.get("resume_transcript"):
-        frozen = Path(state["resume_transcript"])
-        if frozen.parent.parent == ROOT.parent / "cli-account-switches" and frozen.name == "history.jsonl":
-            path = frozen
-            turns, workspace, title, received = transcript(path)
+    if not native_history and (frozen := frozen_transcript(state)):
+        path = frozen
+        turns, workspace, title, received, shortened = transcript(path, origin="f")
     has_history = bool(turns)
     if connection and any(sent["id"] in received for sent in state.get("sent", [])):
         # The hook holding this lock may be stopped with the rest of the
@@ -526,7 +613,7 @@ def view(config, session_id, path=None):
         if managed and approvals:
             turns[-1]["status"] = "running"
             turns[-1]["approval"] = {key: value for key, value in approvals[0].items() if key != "relay_id"}
-    shortened = any(turn.get("prompt_truncated") for turn in turns)
+    shortened = shortened or any(turn.get("prompt_truncated") for turn in turns)
     while len(turns) > 1 and len(json.dumps(turns, ensure_ascii=False).encode()) > HISTORY_LIMIT:
         turns.pop(0)
         shortened = True
@@ -567,9 +654,11 @@ def view_token(config, session_id):
 
 def history_summary(path, *, display=False):
     workspace, title = "", ""
-    with path.open(encoding="utf-8") as stream:
+    with path.open("rb") as stream:
         for _ in range(256):
-            line = read_history_line(stream, 4 << 20, display=display)
+            line = read_history_line(stream, display=display)
+            if line is None:
+                continue
             if not line:
                 break
             row = history_row(line)
@@ -1628,6 +1717,9 @@ def main():
                 observe = client_runtime().get("changed_login")
                 if observe:
                     result["login_hint"] = observe(config, request["login_stamp"])
+        elif mode == "message-image":
+            result = read_message_image(Path(request["config"]), identifier(request["cli_id"]),
+                                        request["image"], request["offset"], request["length"])
         elif mode == "account-binding":
             with state_file(request["connection"]) as state:
                 ok = state.get("cli_id") == request["cli_id"] and re.fullmatch("[a-f0-9]{64}", request["subject"])

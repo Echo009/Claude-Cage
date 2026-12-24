@@ -1314,6 +1314,71 @@ class ChannelTests(unittest.TestCase):
         self.assertFalse((stored / "agent-hardlinked.jsonl").exists())
         self.assertEqual((stored / "agent-conflict.jsonl").read_text(), "agent-conflict.jsonl")
 
+    def test_transcript_keeps_inline_images_with_their_own_message(self):
+        def image(data):
+            return {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
+
+        first, second = image("Zmlyc3QtaW1hZ2U="), image("c2Vjb25kLWltYWdl")
+        remote = {"type": "image", "source": {"type": "url", "url": "https://example.invalid/private"}}
+        path = self.history(self.session, self.project, [
+            {"type": "user", "message": {"content": "之前的文字"}},
+            {"type": "user", "message": {"content": [first, remote, second]}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "两张"}, second]}},
+            {"type": "assistant", "message": {"content": [first]}},
+            {"type": "assistant", "isSidechain": True, "message": {"content": [second]}},
+            {"type": "api-request-blob", "message": {"role": "assistant", "content": [first]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "content": [first]}]}},
+            {"type": "user", "isMeta": True, "message": {"content": [second]}},
+        ])
+        path.write_bytes(path.read_text().replace("\\u4e4b", "之").replace("\n", "\r\n").encode())
+        config = self.home / ".claude"
+        turns = channel.view(config, self.session)["turns"]
+        self.assertEqual([(t["prompt"], t["text"]) for t in turns], [("之前的文字", ""), ("", "两张")])
+        self.assertNotIn("Zmlyc3QtaW1hZ2U=", json.dumps(turns))
+        self.assertNotIn("example.invalid", json.dumps(turns))
+        self.assertNotIn("images", turns[0])
+        def load(key):
+            return channel.read_message_image(config, self.session, key, 0, 64)
+        refs = turns[1]["prompt_images"] + turns[1]["images"]
+        self.assertEqual([load(ref)["data"] for ref in refs],
+                         [item["source"]["data"] for item in [first, second, second, first]])
+        with path.open("a") as f:
+            f.write('{"type":"system"}\n')
+        self.assertEqual(turns, channel.view(config, self.session)["turns"])
+        path.write_bytes(path.read_bytes().replace(b"Zmlyc3QtaW1hZ2U=", b"c2Vjb25kLWltYWdl"))
+        self.assertFalse(load(refs[0]), "a stale reference must not return a replacement image")
+
+    def test_large_message_images_do_not_consume_the_history_text_budget(self):
+        image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD" * (1100 << 10)}}
+        path = self.history(self.session, self.project, [
+            {"type": "user", "message": {"content": [image, {"type": "text", "text": "第一张"}]}},
+            {"type": "assistant", "message": {"content": "回答"}},
+            {"type": "user", "message": {"content": "再看一次"}},
+        ])
+        self.assertEqual(channel.history_summary(path, display=True), (self.project, "第一张"))
+        view = channel.view(self.home / ".claude", self.session)
+        self.assertLess(len(json.dumps(view)), 4096)
+        self.assertFalse(view["history_truncated"])
+        self.assertEqual([t["prompt"] for t in view["turns"]], ["第一张", "再看一次"])
+        ref = view["turns"][0]["prompt_images"][0]
+        piece = channel.read_message_image(self.home / ".claude", self.session, ref, 2, 5)
+        self.assertEqual(piece["data"], "Q0FCQ0E=")
+        self.assertEqual(piece["size"], 3 * (1100 << 10))
+
+    def test_oversized_image_cannot_attach_a_reply_to_the_previous_prompt(self):
+        self.history(self.session, self.project, [
+            {"type": "user", "message": {"content": "第一问"}},
+            {"type": "assistant", "message": {"content": "原回复"}},
+            {"type": "user", "message": {"content": [{"type": "image", "source": {"type": "base64", "data": "QUJD" * 400}}]}},
+            {"type": "assistant", "message": {"content": "不能接在第一问后面"}},
+            {"type": "user", "message": {"content": "最后一问"}},
+            {"type": "assistant", "message": {"content": "新回复"}},
+        ])
+        with patch.object(channel, "HISTORY_ROW_LIMIT", 1024):
+            view = channel.view(self.home / ".claude", self.session)
+        self.assertEqual([(t["prompt"], t["text"]) for t in view["turns"]], [("第一问", "原回复"), ("最后一问", "新回复")])
+        self.assertTrue(view["history_truncated"])
+
     def test_history_pairs_tool_only_rows_and_keeps_task_notice(self):
         self.history(self.session, self.project, [
             {"type": "user", "message": {"content": "run"}},

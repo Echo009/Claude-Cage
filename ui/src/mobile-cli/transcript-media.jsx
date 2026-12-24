@@ -1,7 +1,7 @@
 import { mobileText } from "./language.mjs";
 import React, { useEffect, useState } from "react";
 import { Film, Image as Picture } from "lucide-react";
-import { request, sessionPath } from "./transport.mjs";
+import { accessDenied, request, sessionPath } from "./transport.mjs";
 
 export function projectMediaKind(reference) {
   if (
@@ -23,15 +23,14 @@ export function webURL(reference) {
   }
 }
 
-export function ProjectMedia({ reference, label, sessionID }) {
-  const kind = projectMediaKind(reference);
-  const [attempt, setAttempt] = useState(0);
+export function useMedia({ sessionID, reference, image, thumbnail, attempt, onDenied }) {
   const [media, setMedia] = useState(null);
   const [error, setError] = useState("");
   const [progress, setProgress] = useState(0);
-  const Icon = kind === "video" ? Film : Picture;
-  const title = label || reference.split(/[\\/]/).pop();
   useEffect(() => {
+    setError("");
+    setMedia(null);
+    setProgress(0);
     if (!attempt) return;
     const controller = new AbortController();
     let objectURL;
@@ -44,7 +43,7 @@ export function ProjectMedia({ reference, label, sessionID }) {
         const chunks = [];
         do {
           const part = await request(sessionPath(sessionID) + "/media", {
-            body: { reference, offset, version },
+            body: image ? { image, thumbnail, offset, version } : { reference, offset, version },
             signal: controller.signal,
           });
           if (controller.signal.aborted) return;
@@ -53,6 +52,7 @@ export function ProjectMedia({ reference, label, sessionID }) {
             part.size <= 0 ||
             part.size > 48 * 1024 * 1024 ||
             !part.version ||
+            (image && (part.version !== image || !part.mime?.startsWith("image/"))) ||
             (offset &&
               (part.version !== version ||
                 part.mime !== mime ||
@@ -77,12 +77,13 @@ export function ProjectMedia({ reference, label, sessionID }) {
         objectURL = URL.createObjectURL(new Blob(chunks, { type: mime }));
         setMedia(objectURL);
       } catch (e) {
-        if (!controller.signal.aborted)
-          setError(
-            e.status === 404
-              ? mobileText("未找到媒体文件，或电脑端 Cage 需要更新。")
-              : e.message,
-          );
+        if (controller.signal.aborted) return;
+        if (onDenied && accessDenied(e)) return onDenied(e);
+        setError(
+          e.status === 404
+            ? mobileText("未找到媒体文件，或电脑端 Cage 需要更新。")
+            : e.message,
+        );
       }
     }
     void load();
@@ -90,13 +91,16 @@ export function ProjectMedia({ reference, label, sessionID }) {
       controller.abort();
       if (objectURL) URL.revokeObjectURL(objectURL);
     };
-  }, [attempt, reference, sessionID]);
-  function reset() {
-    setAttempt(0);
-    setMedia(null);
-    setError("");
-    setProgress(0);
-  }
+  }, [attempt, reference, sessionID, image, thumbnail, onDenied]);
+  return { media: attempt ? media : null, error: attempt ? error : "", progress, setError };
+}
+
+export function ProjectMedia({ reference, label, sessionID }) {
+  const kind = projectMediaKind(reference);
+  const [attempt, setAttempt] = useState(0);
+  const { media, error, progress, setError } = useMedia({ sessionID, reference, attempt });
+  const Icon = kind === "video" ? Film : Picture;
+  const title = label || reference.split(/[\\/]/).pop();
   const loading = attempt > 0 && !media && !error;
   return (
     <span className="project-media">
@@ -106,13 +110,7 @@ export function ProjectMedia({ reference, label, sessionID }) {
         aria-expanded={!!attempt}
         title={reference}
         onClick={() => {
-          if (attempt && !error) reset();
-          else {
-            setMedia(null);
-            setError("");
-            setProgress(0);
-            setAttempt((n) => n + 1);
-          }
+          setAttempt(n => n && !error ? 0 : n + 1);
         }}
       >
         <Icon size={18} />
