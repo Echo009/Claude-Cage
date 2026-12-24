@@ -11,6 +11,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -457,5 +458,81 @@ func TestProxyImportURLWithoutAppliedProxyAndBase64Subscription(t *testing.T) {
 	p, _ = managedproxy.Load(s.profile)
 	if len(p.Sources) != 2 || p.Sources[1].URL != input.URL || len(p.Sources[1].Nodes) != 4 {
 		t.Fatal("Base64 subscription was not imported from its url", len(p.Sources))
+	}
+}
+
+func TestProxyBasicAuthSubscriptionImportEditAndRefresh(t *testing.T) {
+	s := testServer(t)
+	cfg, _ := loadConfig(s.configPath)
+	cfg.ProxyRevision = "" // No running core in this isolated profile.
+	if err := writePrivate(s.configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempt := calls.Add(1)
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "private-user" || pass != map[int32]string{1: "private:one", 2: "private:two", 3: "private:two"}[attempt] {
+			t.Error("incorrect subscription login")
+		}
+		if attempt == 3 {
+			http.Error(w, "private-user", http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, "proxies: [{name: incoming, type: http, server: 203.0.113.18, port: 8080}]")
+	}))
+	t.Cleanup(srv.Close)
+	oldValidate, oldFetch := validateProxyCore, fetchProxySource
+	t.Cleanup(func() { validateProxyCore, fetchProxySource = oldValidate, oldFetch })
+	validateProxyCore = func(_ context.Context, profile string, p managedproxy.Store) error {
+		_, err := p.Runtime(profile)
+		return err
+	}
+	fetchProxySource = func(ctx context.Context, _ *http.Client, raw string) ([]byte, string, error) {
+		return managedproxy.Fetch(ctx, srv.Client(), raw)
+	}
+	urlFor := func(password string) string {
+		return strings.Replace(srv.URL, "https://", "https://private-user:private%3A"+password+"@", 1) + "/private-path"
+	}
+	check := func(b []byte) {
+		t.Helper()
+		if strings.Contains(string(b), "private-user") || strings.Contains(string(b), "private%3A") || strings.Contains(string(b), "private:") || strings.Contains(string(b), "private-path") {
+			t.Fatal("subscription credentials appeared in public API output")
+		}
+	}
+	mutate := func(action string, input proxyInput) Job {
+		t.Helper()
+		body, _ := json.Marshal(input)
+		w := request(s, "POST", "/api/proxy/"+action, s.origin, string(body), true)
+		check(w.Body.Bytes())
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s rejected: %d", action, w.Code)
+		}
+		job := awaitJobIdle(t, &s.jobs)
+		check(request(s, "GET", "/api/agent/jobs/"+job.ID, s.origin, "", true).Body.Bytes())
+		view := request(s, "GET", "/api/proxy", s.origin, "", true)
+		if view.Code != http.StatusOK {
+			t.Fatal("status unavailable")
+		}
+		check(view.Body.Bytes())
+		return job
+	}
+	if got := mutate("import", proxyInput{Name: urlFor("one"), HostDownload: true, URL: urlFor("one")}); got.Error != "" {
+		t.Fatal(got.Error)
+	}
+	p, err := managedproxy.Load(s.profile)
+	if err != nil || len(p.Sources) != 2 {
+		t.Fatal("missing imported source")
+	}
+	id := p.Sources[1].ID
+	if got := mutate("edit", proxyInput{ID: id, Name: urlFor("two"), URL: urlFor("two")}); got.Error != "" {
+		t.Fatal(got.Error)
+	}
+	refresh := proxyInput{ID: id, HostDownload: true}
+	if got := mutate("refresh", refresh); got.Error != "" {
+		t.Fatal(got.Error)
+	}
+	if got := mutate("refresh", refresh); !strings.Contains(got.Error, "401") || calls.Load() != 3 {
+		t.Fatal("failed refresh did not report the upstream status")
 	}
 }

@@ -207,11 +207,20 @@ func TestInfrastructureDNSLiveIntegration(t *testing.T) {
 }
 
 func TestHostSubscriptionUsesChosenProxyAndPinnedPublicIP(t *testing.T) {
-	resolver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeDNSAnswer(t, w, r, nil) }))
+	resolver := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("resolver received subscription login")
+		}
+		writeDNSAnswer(t, w, r, nil)
+	}))
 	defer resolver.Close()
 	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != "example.com" || r.TLS.ServerName != "example.com" {
 			t.Error("subscription authority or TLS name changed")
+		}
+		user, password, auth := r.BasicAuth()
+		if auth != (r.URL.Path == "/with-login") || auth && (user != "reader" || password != "test-only") {
+			t.Error("unexpected authorization at the subscription server")
 		}
 		io.WriteString(w, "proxies: []")
 	}))
@@ -219,6 +228,9 @@ func TestHostSubscriptionUsesChosenProxyAndPinnedPublicIP(t *testing.T) {
 	for _, encrypted := range []bool{false, true} {
 		var dnsCalls, sourceCalls atomic.Int32
 		proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "" {
+				t.Error("CONNECT received subscription login")
+			}
 			if r.Method != "CONNECT" {
 				http.Error(w, "unexpected proxy method", 400)
 				return
@@ -262,14 +274,86 @@ func TestHostSubscriptionUsesChosenProxyAndPinnedPublicIP(t *testing.T) {
 		addr, _ := url.Parse(proxy.URL)
 		host := origin.Client().Transport.(*http.Transport).Clone()
 		host.ForceAttemptHTTP2 = true
-		host.Proxy = http.ProxyURL(addr)
-		client := &http.Client{Transport: subscriptionHostTransport{host, []string{resolver.URL}}}
+		host.Proxy = func(r *http.Request) (*url.URL, error) {
+			if r.URL.User != nil || r.Header.Get("Authorization") != "" || r.URL.Path != "" {
+				t.Error("proxy routing received private subscription data")
+			}
+			return addr, nil
+		}
+		client := SubscriptionClient(subscriptionHostTransport{host, []string{resolver.URL}})
 		data, _, err := Fetch(t.Context(), client, "https://example.com/test-token")
 		if err != nil || string(data) != "proxies: []" || dnsCalls.Load() != 1 || sourceCalls.Load() != 1 {
 			t.Fatalf("encrypted=%v data=%q err=%v dns=%d source=%d", encrypted, data, err, dnsCalls.Load(), sourceCalls.Load())
 		}
+		if _, _, err = Fetch(t.Context(), client, "https://reader:test-only@example.com/with-login"); err != nil || dnsCalls.Load() != 2 || sourceCalls.Load() != 2 {
+			t.Fatalf("authenticated subscription did not follow the pinned route: %v", err)
+		}
 		if _, _, err = Fetch(t.Context(), client, "https://127.0.0.1/private"); err == nil {
 			t.Fatal("private destination accepted")
+		}
+	}
+}
+
+type subscriptionRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f subscriptionRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSubscriptionBasicAuthScope(t *testing.T) {
+	const raw = "https://reader%40sample:token%3Aone%2Btwo@sub.example.com/a?private=query"
+	for _, tc := range []struct {
+		dest         string
+		auth, reject bool
+	}{
+		{"/same", true, false},
+		{"https://sub.example.com/path", true, false},
+		{"https://cdn.sub.example.com/file", false, false},
+		{"https://sub.example.com:444/file", false, false},
+		{"https://other.invalid/file", false, false},
+		{"http://sub.example.com/file", false, true},
+		{"https://fake:login@sub.example.com/file", false, true},
+	} {
+		t.Run(tc.dest, func(t *testing.T) {
+			calls := 0
+			client := &http.Client{Transport: subscriptionRoundTrip(func(r *http.Request) (*http.Response, error) {
+				calls++
+				user, pass, auth := r.BasicAuth()
+				if r.URL.User != nil || r.Header.Get("Referer") != "" {
+					t.Fatal("request exposed a subscription URL")
+				}
+				if auth != (calls == 1 || tc.auth) || auth && (user != "reader@sample" || pass != "token:one+two") {
+					t.Fatal("wrong authorization scope or decoded credentials")
+				}
+				resp := &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("nodes"))}
+				if calls == 1 || calls == 2 && !tc.auth {
+					resp.StatusCode = 302
+					if calls == 1 {
+						resp.Header.Set("Location", tc.dest)
+					} else {
+						resp.Header.Set("Location", "https://sub.example.com/back")
+					}
+				}
+				return resp, nil
+			})}
+			data, _, err := Fetch(t.Context(), client, raw)
+			if tc.reject {
+				if err == nil || calls != 1 || strings.Contains(err.Error(), "token") || strings.Contains(err.Error(), "reader") {
+					t.Fatal("unsafe redirect or unredacted error")
+				}
+			} else if err != nil || string(data) != "nodes" || calls < 2 {
+				t.Fatalf("download failed after %d requests: %v", calls, err)
+			}
+		})
+	}
+}
+
+func TestSubscriptionBasicAuthRejectsAmbiguousCredentials(t *testing.T) {
+	for _, raw := range []string{"http://reader:secret@sub.example.com", "https://reader%3Aextra:secret@sub.example.com", "https://reader:sec%0Aret@sub.example.com", "https://reader@sub.example.com", "https://reader:secret@sub.example.com/invalid#data"} {
+		client := &http.Client{Transport: subscriptionRoundTrip(func(*http.Request) (*http.Response, error) {
+			t.Fatal("invalid subscription sent a request")
+			return nil, nil
+		})}
+		if _, _, err := Fetch(t.Context(), client, raw); err == nil || strings.Contains(err.Error(), "reader") {
+			t.Fatal("invalid credentials accepted or displayed")
 		}
 	}
 }

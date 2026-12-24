@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -249,7 +248,7 @@ func scan(locations []Location, key []byte, readShared bool) []Config {
 					c.Skipped = len(preview.Sources[0].Skipped)
 				}
 			}
-			if u, err := url.Parse(remote); err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == "" {
+			if managedproxy.ValidSubscriptionURL(remote) {
 				c.URL = remote
 				c.Refreshable = true
 			}
@@ -782,7 +781,7 @@ func listWithin(root, subdir string) ([]os.DirEntry, error) {
 }
 
 func displayName(name string) string {
-	name = strings.TrimSpace(name)
+	name = managedproxy.SourceDisplayName(name)
 	for len(name) > 60 {
 		r := []rune(name)
 		name = string(r[:len(r)-1])

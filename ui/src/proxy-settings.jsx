@@ -74,6 +74,8 @@ import "./proxy.css";
 import { activeInterfaceLanguage, translate, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 
+const hasURLCredentials = (text) => /^\s*https?:\/\/[^/?#]*@/i.test(text);
+
 const bytes = (v) => {
   const n = Math.max(0, Number(v) || 0);
   if (n < 1024) return `${n.toFixed(0)} B`;
@@ -2139,6 +2141,8 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                 <input
                   autoFocus
                   value={form.name}
+                  type={hasURLCredentials(form.name) ? "password" : "text"}
+                  autoComplete="off"
                   maxLength={100}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
                   placeholder={tr("例如：日常代理")}
@@ -2150,7 +2154,8 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
                     {form.id ? tr("新订阅链接（留空保留）") : tr("订阅链接")}
                     <input
                       value={form.url}
-                      type="url"
+                      type={hasURLCredentials(form.url) ? "password" : "url"}
+                      inputMode="url"
                       autoComplete="off"
                       onChange={(e) =>
                         setForm({ ...form, url: e.target.value })
