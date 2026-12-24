@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -231,4 +232,53 @@ func TestLinuxPPPoEUnavailableBus(t *testing.T) {
 	if names := activePPPoEOnBus(ctx, lower, socket); len(names) != 0 {
 		t.Fatalf("accepted unresponsive bus: %v", names)
 	}
+}
+
+func TestLinuxContainerUplinkNeedsAnIndependentVethAndDefaultRoute(t *testing.T) {
+	root := t.TempDir()
+	const flags = net.FlagUp | net.FlagRunning
+	ifaces := []net.Interface{
+		{Name: "lan", Index: 1, Flags: flags},
+		{Name: "eth0", Index: 2, Flags: flags},
+		{Name: "tap", Index: 3, Flags: flags},
+		{Name: "bridge", Index: 4, Flags: flags},
+	}
+	addr := []net.Addr{ipv4(192, 0, 2, 5)}
+	addresses := map[string][]net.Addr{"lan": addr, "eth0": addr, "tap": addr, "bridge": addr}
+	stubHostNICs(t, ifaces, addresses)
+	for _, iface := range ifaces {
+		dir := filepath.Join(root, "sys/class/net", iface.Name)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "ifindex"), []byte(strconv.Itoa(iface.Index)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const routes = "eth0 00000000 00000000 0001 0 0 10 00000000\ntap 00000000 00000000 0001 0 0 1 00000000\nbridge 00000000 00000000 0001 0 0 2 00000000\n"
+	physical := map[string]bool{"lan": true}
+	check := func(route, want string) {
+		t.Helper()
+		got, err := linuxUplink(route, ifaces, physical, root, func(name string) bool { return name == "eth0" })
+		if got != want || (err == nil) != (want != "") {
+			t.Fatalf("wanted %q, got %q, %v", want, got, err)
+		}
+	}
+	check(routes, "")
+	if err := os.WriteFile(filepath.Join(root, ".dockerenv"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(routes, "eth0")
+	check(routes+"lan 00000000 00000000 0001 0 0 800 00000000\n", "lan")
+	check("eth0 00000000 00000000 0201 0 0 1 00000000\n", "")
+	addresses["eth0"] = []net.Addr{ipv4(169, 254, 1, 1)}
+	check(routes, "")
+	addresses["eth0"] = addr
+	ifaces[1].Flags |= net.FlagPointToPoint
+	check(routes, "")
+	ifaces[1].Flags = flags
+	if err := os.Symlink("../bridge", filepath.Join(root, "sys/class/net/eth0/master")); err != nil {
+		t.Fatal(err)
+	}
+	check(routes, "")
 }

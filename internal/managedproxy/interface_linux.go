@@ -30,23 +30,64 @@ func linuxPhysicalInterface(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return linuxUplink(string(routes), interfaces, physical, "/", linuxVeth)
+}
+
+// Keep the container fallback out of isPhysicalLink. A veth must never make
+// a bridge, a PPPoE lower link or a manual selection look like hardware.
+func linuxUplink(routes string, interfaces []net.Interface, physical map[string]bool, root string, isVeth func(string) bool) (string, error) {
 	usable := map[string]bool{}
 	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		if !physical[iface.Name] {
-			continue
-		}
-		addresses, _ := iface.Addrs()
-		for _, address := range addresses {
-			ip, _, err := net.ParseCIDR(address.String())
-			if err == nil && ip.To4() != nil && !ip.IsLinkLocalUnicast() && !ip.IsUnspecified() {
-				usable[iface.Name] = true
-			}
+		if physical[iface.Name] && iface.Flags&net.FlagUp != 0 && iface.Flags&net.FlagLoopback == 0 && routableIPv4(iface) != "" {
+			usable[iface.Name] = true
 		}
 	}
-	return selectLinuxPhysicalInterface(string(routes), usable)
+	name, err := selectLinuxPhysicalInterface(routes, usable)
+	if err == nil || !linuxContainer(root) {
+		return name, err
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagPointToPoint != 0 || !validEgressName(iface.Name) {
+			continue
+		}
+		if status, _ := classifyHostNIC(iface); status != egressNICOK {
+			continue
+		}
+		dir := filepath.Join(root, "sys/class/net", iface.Name)
+		index, err := os.ReadFile(filepath.Join(dir, "ifindex"))
+		if err != nil || strings.TrimSpace(string(index)) != strconv.Itoa(iface.Index) {
+			continue
+		}
+		// Require a standalone Ethernet pair, not a port of a bridge or bond.
+		if _, err := os.Lstat(filepath.Join(dir, "master")); os.IsNotExist(err) && isVeth(iface.Name) {
+			usable[iface.Name] = true
+		}
+	}
+	return selectLinuxPhysicalInterface(routes, usable)
+}
+
+func linuxContainer(root string) bool {
+	if data, err := os.ReadFile(filepath.Join(root, "run/systemd/container")); err == nil && strings.TrimSpace(string(data)) != "" {
+		return true
+	}
+	for _, marker := range []string{"dev/.lxc-boot-id", ".dockerenv", "run/.containerenv"} {
+		if info, err := os.Stat(filepath.Join(root, marker)); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+// The kernel driver distinguishes veth from TAP, dummy, bridge and tunnel
+// interfaces without relying on names or requiring a privileged helper.
+func linuxVeth(name string) bool {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer unix.Close(fd)
+	info, err := unix.IoctlGetEthtoolDrvinfo(fd, name)
+	return err == nil && unix.ByteSliceToString(info.Driver[:]) == "veth"
 }
 
 // 链路聚合与 VLAN 的最大嵌套层数，同时防止异常的 lower_* 链接成环。
