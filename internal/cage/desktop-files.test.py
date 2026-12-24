@@ -176,8 +176,114 @@ class FileBrokerTests(unittest.TestCase):
         self.assertFalse((Path(self.temp.name) / key).exists())
         with self.assertRaises(ValueError): self.broker.finish(key)
 
+    def test_old_display_still_allows_paste_without_drag_support(self):
+        with patch.dict(sys.modules, {'Xlib.display': None}):
+            with self.assertRaisesRegex(ValueError, '桌面文件拖放组件不可用'):
+                self.broker.start('drop', x=0, y=0)
+            key = self.broker.start('paste')['id']
+            self.broker.receive(key, 'one.md', [b'hello'])
+            self.broker.finish(key)
+            self.assertEqual(len(self.delivered), 1)
+            self.assertEqual(self.delivered[0][0]['kind'], 'paste')
+
+    def test_drop_requires_a_complete_position_before_upload(self):
+        for x, y in ((None, None), (0.2, None), (True, 0), (-0.1, 1), (0, 1.1), (0, float("nan"))):
+            with self.assertRaisesRegex(ValueError, '拖入位置无效'):
+                self.broker.start('drop', x=x, y=y)
+        self.assertFalse(self.broker.requests)
+
+    @unittest.skipUnless(shutil.which('Xvfb') and importlib.util.find_spec('Xlib'), 'needs Xvfb and python3-xlib')
+    def test_drop_reaches_only_the_original_window_and_requires_acceptance(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import select
+        from Xlib import X, Xatom, display
+        from Xlib.protocol import event
+
+        # Start a private display. Neither the user's clipboard nor any real
+        # application should see this test's selection or file names.
+        server = subprocess.Popen(['Xvfb', '-displayfd', '1', '-nolisten', 'tcp', '-screen', '0', '800x600x24'],
+                                  stdout=subprocess.PIPE, text=True)
+        self.addCleanup(server.wait, 5)
+        self.addCleanup(server.terminate)
+        self.addCleanup(server.stdout.close)
+        number = server.stdout.readline().strip()
+        self.assertTrue(number.isdigit())
+        env = patch.dict(os.environ, DISPLAY=':' + number)
+        env.start()
+        self.addCleanup(env.stop)
+        conn = display.Display()
+        self.addCleanup(conn.close)
+        root = conn.screen().root
+        target = root.create_window(200, 100, 400, 200, 0, X.CopyFromParent)
+        atom = conn.intern_atom
+        selection, uri, copy = map(atom, ('XdndSelection', 'text/uri-list', 'XdndActionCopy'))
+        target.change_property(atom('XdndAware'), Xatom.ATOM, 32, [5])
+        target.map()
+        target.set_selection_owner(atom('CLIPBOARD'), X.CurrentTime)
+        conn.sync()
+        self.broker.deliver = object.__new__(files.Portal).deliver
+
+        def start():
+            key = self.broker.start('drop', x=.5, y=.25)['id']
+            self.broker.receive(key, '文档 #+%.md', [b'hello'])
+            return key
+
+        def receive(name):
+            if not conn.pending_events():
+                self.assertTrue(select.select([conn], [], [], 3)[0], 'missing ' + name)
+            msg = conn.next_event()
+            self.assertEqual(msg.client_type, atom(name))
+            return msg.data[1]
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            for accepted in (True, False):
+                key = start()
+                path = Path(self.broker.get(key)['files'][0])
+                result = worker.submit(self.broker.finish, key)
+                source = conn.create_resource_object('window', receive('XdndEnter')[0])
+                position = receive('XdndPosition')
+                self.assertEqual(position[2], (400 << 16) | 150)
+                target.convert_selection(selection, uri, uri, position[3])
+                conn.flush()
+                self.assertTrue(conn.pending_events() or select.select([conn], [], [], 3)[0])
+                self.assertEqual(conn.next_event().type, X.SelectionNotify)
+                self.assertEqual(bytes(target.get_full_property(uri, uri).value), path.as_uri().encode() + b'\r\n')
+
+                def reply(name, flags):
+                    source.send_event(event.ClientMessage(window=source, client_type=atom(name),
+                                                           data=(32, [target.id, flags, 0, 0, copy])))
+                    conn.flush()
+
+                # Chromium reads the data before its first dragover completes.
+                reply('XdndStatus', 0)
+                self.assertEqual(receive('XdndPosition')[2], position[2])
+                reply('XdndStatus', 3)
+                receive('XdndDrop')
+                reply('XdndFinished', int(accepted))
+                if accepted:
+                    self.assertEqual(result.result(3), {'ok': True})
+                    self.assertEqual(path.read_bytes(), b'hello')
+                else:
+                    with self.assertRaisesRegex(ValueError, '目标没有接收文件'):
+                        result.result(3)
+                    self.assertFalse(path.exists())
+                self.assertEqual(conn.get_selection_owner(atom('CLIPBOARD')), target)
+                self.assertFalse(conn.get_selection_owner(selection))
+
+        # An unregistered window now covers the old target. Never deliver
+        # through the overlay or paste into whatever happens to have focus.
+        key = start()
+        overlay = root.create_window(350, 120, 100, 80, 0, X.CopyFromParent)
+        overlay.map()
+        conn.sync()
+        with self.assertRaises(ValueError):
+            self.broker.finish(key)
+        self.assertFalse((Path(self.temp.name) / key).exists())
+        self.assertEqual(conn.get_selection_owner(atom('CLIPBOARD')), target)
+        self.assertFalse(conn.pending_events())
+
     def test_failed_delivery_cleans_batch(self):
-        key = self.broker.start('drop')['id']
+        key = self.broker.start('paste')['id']
         self.broker.receive(key, 'video.mp4', [b'content'])
         def fail(*_): raise ValueError('target closed')
         self.broker.deliver = fail
