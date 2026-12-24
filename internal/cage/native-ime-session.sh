@@ -10,7 +10,14 @@ input_root="$HOME/.cache/input-method"
 if [ "${PHONE_INPUT:-}" = 1 ]; then input_root=/run/phone-desktop/input; fi
 mkdir -p "$input_root"
 chmod 700 "$input_root"
-bus_socket="$input_root/bus"
+# Each account or plugin desktop already has a private, short runtime
+# directory. D-Bus clients need a socket address that fits sun_path too.
+bus_root="$input_root"
+if [[ ${XDG_RUNTIME_DIR:-} == /run/desktop-* ]]; then
+  bus_root="$XDG_RUNTIME_DIR/input-method"
+  mkdir -p "$bus_root"
+fi
+bus_socket="$bus_root/bus"
 export IBUS_ADDRESS="unix:path=$bus_socket"
 export GTK_IM_MODULE=ibus QT_IM_MODULE=ibus XMODIFIERS=@im=ibus
 bus_pid='' bridge_pid='' app_pid='' session_pid=''
@@ -37,21 +44,21 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
   cat > "$input_root/session.conf" <<CONFIG
 <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
-  <type>session</type><listen>unix:path=$input_root/session-bus</listen><auth>EXTERNAL</auth>
+  <type>session</type><listen>unix:path=$bus_root/session-bus</listen><auth>EXTERNAL</auth>
   <servicedir>$input_root/services</servicedir>
   <policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy>
 </busconfig>
 CONFIG
-  rm -f "$input_root/session-bus"
+  rm -f "$bus_root/session-bus"
   dbus-daemon --nofork --config-file="$input_root/session.conf" >/dev/null 2>&1 &
   session_pid=$!
   for i in $(seq 1 100); do
     kill -0 "$session_pid"
-    if [ -S "$input_root/session-bus" ]; then break; fi
+    if [ -S "$bus_root/session-bus" ]; then break; fi
     sleep .05
   done
-  test -S "$input_root/session-bus"
-  export DBUS_SESSION_BUS_ADDRESS="unix:path=$input_root/session-bus"
+  test -S "$bus_root/session-bus"
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=$bus_root/session-bus"
 fi
 rm -f "$input_root/ready" "$bus_socket" "$input_root/input.sock"
 ibus-daemon --single --panel=disable --config=disable --emoji-extension=disable --cache=none --address="$IBUS_ADDRESS" &
