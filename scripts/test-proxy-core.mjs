@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { removeTestDirectory } from "./test-directory.mjs";
 import { isMainModule } from "./is-main-module.mjs";
 
 // Runs the proxy tests against the bundled core.
@@ -52,7 +53,7 @@ function run(command, args, options) {
   return result;
 }
 
-export function testProxyCore(core, { lifecycle = false, log = console.log } = {}) {
+export async function testProxyCore(core, { lifecycle = false, log = console.log } = {}) {
   const exe = process.platform === "win32" ? ".exe" : "";
   const folder = mkdtempSync(join(tmpdir(), "proxy-core-"));
   try {
@@ -79,7 +80,7 @@ export function testProxyCore(core, { lifecycle = false, log = console.log } = {
       log(`${suite.name}: ${(output.match(/^\s*--- PASS:/gm) ?? []).length} passed against the bundled core`);
     }
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    await removeTestDirectory(folder);
   }
 }
 
@@ -92,7 +93,7 @@ if (isMainModule(import.meta.url)) {
     process.exit(2);
   }
   try {
-    testProxyCore(resolve(core), { lifecycle: args.includes("--lifecycle") });
+    await testProxyCore(resolve(core), { lifecycle: args.includes("--lifecycle") });
   } catch (error) {
     console.error(error.message);
     process.exit(1);

@@ -1,7 +1,8 @@
 // Exercise the shipped entry point against a disposable profile, without a VM.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { removeTestDirectory } from './test-directory.mjs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
@@ -107,5 +108,5 @@ try {
     assert.ok(retired, 'Controller did not retire; preserve the isolated profile for inspection.');
   }
   // macOS can return ENOTEMPTY while a retiring controller releases files.
-  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  await removeTestDirectory(profile);
 }
