@@ -45,7 +45,7 @@ func (s *Server) cliPinnedAccount() (string, error) {
 }
 
 // The first confirmed login stays selected across reordering, expiry
-// and additional subscriptions. Older registries use stable account numbers.
+// and additional subscriptions. Lower numbers still indicate earlier accounts after deletion.
 func (list *claudeAccountList) chooseFirstLogin() {
 	if list.DefaultAccount != "" {
 		return
