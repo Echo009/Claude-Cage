@@ -72,6 +72,14 @@ export const browserControlFailureCodes = [
 export const backendMessageKeys = [
   ...browserSSHFailureCodes,
   ...browserControlFailureCodes,
+  "app.version.certificate",
+  "app.version.forbidden",
+  "app.version.timeout",
+  "app.version.interrupted",
+  "app.version.invalid",
+  "app.version.failed",
+  "app.download.forbidden",
+  "下载桌面应用安装包",
   // A running VM whose base share unmounted. Restart is not implied.
   "基础共享已脱挂：客机看不到宿主刚写入的共享探针，期间写入会落在环境自己的磁盘上",
   "可在线恢复基础共享并重新检测，现有终端会保留",

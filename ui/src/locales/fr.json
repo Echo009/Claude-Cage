@@ -1,4 +1,12 @@
 {
+  "app.version.certificate": "Impossible de vérifier la version de l’application. Le certificat du serveur est invalide. Vérifiez l’heure et le proxy sans désactiver la validation.",
+  "app.version.forbidden": "Impossible de vérifier la version de l’application. Le serveur a refusé l’accès (HTTP 403). Vérifiez le proxy.",
+  "app.version.timeout": "Impossible de vérifier la version de l’application. Le délai est dépassé. Le téléchargement du paquet n’a pas commencé. Réessayez plus tard.",
+  "app.version.interrupted": "Impossible de vérifier la version de l’application. La connexion a été interrompue. Le téléchargement du paquet n’a pas commencé. Réessayez plus tard.",
+  "app.version.invalid": "Impossible de vérifier la version de l’application. L’extension a fourni des informations de version incorrectes. Vérifiez si une mise à jour est disponible.",
+  "app.version.failed": "Impossible de vérifier la version de l’application. Le téléchargement du paquet n’a pas commencé. Réessayez plus tard.",
+  "app.download.forbidden": "Impossible de télécharger le paquet de l’application. Le site officiel a refusé l’accès (HTTP 403). Vérifiez le proxy.",
+  "下载桌面应用安装包": "Télécharger le paquet de l’application de bureau",
   "接回 {0}": "Reprendre {0}",
   "停止 {0}": "Arrêter {0}",
   "账号浏览器": "Navigateur du compte",

@@ -36,6 +36,21 @@ test("desktop app progress uses the selected locale and preserves app names", ()
   assert.equal(localizeBackendMessage(messages[0], formatMessage), messages[0]);
 });
 
+test("a denied version query and a denied package download remain distinct in every locale", () => {
+  const query = "查询桌面应用版本失败：服务器拒绝访问（HTTP 403）。请检查所选代理能否访问版本查询服务。（代码 app.version.forbidden）";
+  const download = "下载桌面应用安装包失败：服务器拒绝访问（HTTP 403）。请检查所选代理能否访问官方下载站点。（代码 app.download.forbidden）";
+  for (const { id } of languages) {
+    const catalog = JSON.parse(read(`./locales/${id}.json`));
+    const tr = (key, ...args) => formatMessage(catalog[key] ?? key, ...args);
+    const [a, b] = [query, download].map(message => localizeBackendMessage(message, tr));
+    assert.notEqual(a, query);
+    assert.notEqual(b, download);
+    assert.notEqual(a.split("HTTP 403")[0], b.split("HTTP 403")[0]);
+    assert.match(a, /HTTP 403.*app\.version\.forbidden/);
+    assert.match(b, /HTTP 403.*app\.download\.forbidden/);
+  }
+});
+
 test("the workbench translates manual update notices returned by the native launcher", () => {
   const catalog = JSON.parse(read("./locales/ru.json"));
   const localize = (source, ...values) => formatMessage(catalog[source] ?? source, ...values);

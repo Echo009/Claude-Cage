@@ -60,15 +60,35 @@ resolve() {
   [[ $app_resolver_kind == py ]] && runner=(/usr/bin/python3 -I)
   mapfile -d '' -t arguments < <(python3 -I -c 'import json,sys
 for value in json.loads(sys.argv[1]): sys.stdout.write(value + "\0")' "$app_resolver_args")
-  (cd "$temporary" && timeout 90 env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 \
-    http_proxy="${http_proxy:-}" https_proxy="${https_proxy:-}" HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" \
-    "${runner[@]}" "$temporary/resolve" "$arch" ${arguments[@]+"${arguments[@]}"}) | head -c 65536 > "$temporary/release.json"
-  python3 -I - "$temporary/release.json" "$app_hosts" > "$temporary/release" <<'CHECK'
+  # A resolver can include authenticated URLs in a traceback. Keep only a
+  # bounded tail in memory, separate from the JSON. Never replay the plugin.
+  local detail status reason
+  if detail=$(
+    exec 3>&1
+    (cd "$temporary" && timeout 90 env -i HOME="$HOME" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+      http_proxy="${http_proxy:-}" https_proxy="${https_proxy:-}" HTTP_PROXY="${HTTP_PROXY:-}" HTTPS_PROXY="${HTTPS_PROXY:-}" \
+      "${runner[@]}" "$temporary/resolve" "$arch" ${arguments[@]+"${arguments[@]}"}) 2> >(tail -c 4096 >&3) 3>&- |
+      head -c 65536 > "$temporary/release.json"
+  ); then
+    :
+  else
+    status=$?
+    case "$status:$detail" in
+      124:*|*TimeoutError*|*"timed out"*) reason='连接超时' ;;
+      *CERTIFICATE_VERIFY_FAILED*|*"certificate verify failed"*) reason='证书验证未通过' ;;
+      *"HTTP Error 403"*|*"403 Forbidden"*|*"returned error: 403"*) reason='服务器拒绝访问（HTTP 403）' ;;
+      *UNEXPECTED_EOF_WHILE_READING*|*"unexpected eof while reading"*|*"Connection reset"*) reason='连接中断' ;;
+      *) reason='未能获取版本信息' ;;
+    esac
+    printf '查询桌面应用版本失败：%s\n' "$reason" >&2
+    exit "$status"
+  fi
+  if ! python3 -I - "$temporary/release.json" "$app_hosts" > "$temporary/release" <<'CHECK'
 import json, re, sys
 from urllib.parse import urlsplit
 try:
     release = json.load(open(sys.argv[1]))
-except ValueError:
+except (ValueError, RecursionError):
     sys.exit("插件未能给出最新版本：返回内容不是 JSON")
 hosts = sys.argv[2].split()
 if not isinstance(release, dict):
@@ -78,8 +98,12 @@ if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_~-
     sys.exit("插件给出的版本号无效")
 if not isinstance(url, str) or len(url) > 2048 or any(c in url for c in " \t\r\n\\\"'"):
     sys.exit("插件给出的下载地址无效")
-parts = urlsplit(url)
-if parts.scheme != "https" or parts.username or parts.password or parts.port not in (None, 443) or parts.hostname not in hosts:
+try:
+    parts = urlsplit(url)
+    port = parts.port
+except ValueError:
+    sys.exit("插件给出的下载地址无效")
+if parts.scheme != "https" or parts.username or parts.password or port not in (None, 443) or parts.hostname not in hosts:
     sys.exit("下载地址不在插件声明的官方下载站点内")
 if not isinstance(digest, str) or digest and not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
     sys.exit("插件给出的校验值无效")
@@ -87,6 +111,10 @@ print(version)
 print(url)
 print(digest.lower())
 CHECK
+  then
+    echo '查询桌面应用版本失败：插件返回的版本信息无效' >&2
+    exit 1
+  fi
   { read -r release_version; read -r release_url; read -r release_digest || :; } < "$temporary/release"
 }
 
@@ -135,14 +163,19 @@ download() {
     case "$status" in
       33|36) rm -rf -- "$part" "$part.ranges" ;;
       5|6|7|18|28|35|52|55|56|92) ;;
-      22) case "$http" in 408|429|500|502|503|504) ;; *) exit "$status" ;; esac ;;
-      *) exit "$status" ;;
+      22) case "$http" in 408|429|500|502|503|504) ;; *) break ;; esac ;;
+      *) break ;;
     esac
     if (( attempt < attempts )); then
       sleep $((attempt * 2))
     fi
   done
-  exit "${status:-1}"
+  if [[ $http =~ ^[45][0-9]{2}$ ]]; then
+    printf '下载桌面应用安装包失败（HTTP %s）\n' "$http" >&2
+  else
+    echo '下载桌面应用安装包失败' >&2
+  fi
+  exit "$status"
 }
 
 package=
