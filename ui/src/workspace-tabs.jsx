@@ -32,13 +32,13 @@ export function TabIcon({ kind, favicon, agent, accountNumber, size = 16 }) {
   return <Globe2 size={size} />;
 }
 
-function TerminalRowActions({ tab, title, pinned, busy, opening, onPin, onRename, onClose, onSessionAccount }) {
+function TerminalRowActions({ tab, title, pinned, busy, opening, onPin, onRename, onClose, onArchive, onSessionAccount }) {
   const tr = useTranslation();
   const [menu, setMenu] = useState(null);
   const id = React.useId();
   const label = tr("{0} 的操作", title);
   const PinIcon = pinned ? PinOff : Pin;
-  const archive = tab.cli_session_id && !tab.closed;
+  const archive = tab.historySession || (tab.cli_session_id && !tab.closed && { id: tab.cli_session_id, title });
   const canSwitch = tab.historySession?.account_id && !tab.sessionRunningElsewhere && onSessionAccount;
   return (
     <div className="terminal-row-actions" role="group" aria-label={label}>
@@ -59,10 +59,13 @@ function TerminalRowActions({ tab, title, pinned, busy, opening, onPin, onRename
           <Pencil size={15} />{tr("重命名")}
         </button>
         <div className="menu-separator" role="separator" />
-        <button role="menuitem" className={archive ? undefined : "menu-item-danger"} disabled={busy}
+        {archive && <button role="menuitem" disabled={busy} onClick={() => onArchive(archive, menu.anchor)}>
+          <Archive size={15} />{tr("归档")}
+        </button>}
+        {!tab.historySession && <button role="menuitem" className="menu-item-danger" disabled={busy}
           onClick={() => onClose(tab, menu.anchor)}>
-          {archive ? <Archive size={15} /> : <X size={15} />}{archive ? tr("归档") : tr("关闭终端")}
-        </button>
+          <X size={15} />{tr("关闭终端")}
+        </button>}
       </SidebarActionMenu>}
     </div>
   );
@@ -81,7 +84,19 @@ export function PaneTabs({ tabs, active, label, title, onSelect }) {
     reveal();
     const observer = new ResizeObserver(reveal);
     observer.observe(list);
-    return () => observer.disconnect();
+    // A vertical mouse wheel should reach offscreen tabs without selecting
+    // one. Keep trackpad horizontal gestures and zoom with the browser.
+    const wheel = event => {
+      if (event.deltaX || !event.deltaY || event.ctrlKey || event.metaKey || event.shiftKey || list.scrollWidth <= list.clientWidth) return;
+      const unit = event.deltaMode === 1 ? list.clientHeight : event.deltaMode === 2 ? list.clientWidth : 1;
+      list.scrollLeft += (document.dir === "rtl" ? -1 : 1) * event.deltaY * unit;
+      event.preventDefault();
+    };
+    list.addEventListener("wheel", wheel, { passive: false });
+    return () => {
+      list.removeEventListener("wheel", wheel);
+      observer.disconnect();
+    };
   }, [active, tabs.length]);
   if (tabs.length < 2) return null;
   const keydown = (event, index) => {
@@ -95,11 +110,14 @@ export function PaneTabs({ tabs, active, label, title, onSelect }) {
     onSelect(tabs[next].id, false);
   };
   return <div className="pane-tabs" role="tablist" aria-label={label} ref={strip}>
-    {tabs.map((tab,index) => <button key={tab.id} role="tab" type="button"
-      aria-selected={active === tab.id} tabIndex={active === tab.id ? 0 : -1}
-      title={tab.workspace} onKeyDown={event => keydown(event,index)} onClick={() => onSelect(tab.id)}>
-      {title(tab)}
-    </button>)}
+    {tabs.map((tab,index) => {
+      const name = title(tab);
+      return <button key={tab.id} role="tab" type="button"
+        aria-selected={active === tab.id} tabIndex={active === tab.id ? 0 : -1}
+        title={[name, tab.workspace].filter(Boolean).join("\n")} onKeyDown={event => keydown(event,index)} onClick={() => onSelect(tab.id)}>
+        {name}
+      </button>;
+    })}
   </div>;
 }
 
@@ -112,6 +130,7 @@ export function WorkspaceTabs({
   ready,
   onSelect,
   onClose,
+  onArchive,
   onRename,
   onPin,
   onSidebarReorder,
@@ -319,7 +338,7 @@ export function WorkspaceTabs({
                 </span>}
                 <TerminalRowActions tab={tab} title={title} pinned={saved[tab.id]?.pinned}
                   busy={busy} opening={opening} onPin={onPin} onRename={onRename}
-                  onClose={onClose} onSessionAccount={onSessionAccount} />
+                  onClose={onClose} onArchive={onArchive} onSessionAccount={onSessionAccount} />
             </div>
             {openError && <p id={errorID} className="sidebar-session-open-error" role="alert">{openError}</p>}
             </React.Fragment>

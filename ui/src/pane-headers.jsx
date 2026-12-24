@@ -1,6 +1,6 @@
 import { menuAnchor } from "./anchored-menu.mjs";
 import React from "react";
-import { Columns2, Rows2, Archive, ChevronRight, FolderOpen,
+import { Columns2, Rows2, ChevronRight, FolderOpen,
   Maximize2, PanelLeftOpen, X } from "lucide-react";
 import { tabName } from "./workspace-state.mjs";
 import { isMac, shortcut } from "./platform.mjs";
@@ -16,11 +16,9 @@ export const ExpandSidebar = ({ onClick }) => { const tr = useTranslation(); ret
 export const ExpandPane = ({ onClick }) => { const tr = useTranslation(); return  <button className="icon-button expand-pane"
   aria-label={tr("退出分屏")} title={tr("在整个工作区显示此页")} onClick={onClick}><Maximize2 size={14} /></button>; };
 
-export function TerminalHeader({ tab, contentWorkspace, project, metadata, terminalDetail, terminalDetailHint,
+export function TerminalHeader({ tab, tabs, contentWorkspace, project, metadata, terminalDetail, terminalDetailHint,
   accountControl, onHome, canSplit, onSplit, busy, onClose, sidebarButton, exitButton, location, triggerRef, menu }) {
   const tr = useTranslation();
-  // Matches closeTab: only a running conversation terminal is archived; an ended one is just closed.
-  const archives = tab?.cli_session_id && !tab.closed;
   return <header className="chrome terminal-chrome">
     <div className="content-heading">
       {sidebarButton}
@@ -32,17 +30,15 @@ export function TerminalHeader({ tab, contentWorkspace, project, metadata, termi
           ref={triggerRef}
         >
           <FolderOpen size={15} />
-          <span>{project}</span>
+          <span className={tabs ? "sr-only" : undefined}>{project}</span>
         </button>
-        {tab && (
-          <>
-            <ChevronRight size={13} />
-            <span className="current-title" title={tabName(tab, metadata, project, tr)}>
-              {tabName(tab, metadata, project, tr)}
-            </span>
-            {terminalDetail && <span className="terminal-detail" title={terminalDetailHint}>{terminalDetail}</span>}
-          </>
-        )}
+        {tabs || (tab && <>
+          <ChevronRight size={13} />
+          <span className="current-title" title={tabName(tab, metadata, project, tr)}>
+            {tabName(tab, metadata, project, tr)}
+          </span>
+        </>)}
+        {terminalDetail && <span className="terminal-detail" title={terminalDetailHint}>{terminalDetail}</span>}
       </div>
       <div className="heading-actions">
         {accountControl}
@@ -57,12 +53,12 @@ export function TerminalHeader({ tab, contentWorkspace, project, metadata, termi
         {tab && (
           <button
             className="icon-button"
-            aria-label={archives ? tr("归档当前会话") : tr("关闭当前标签")}
-            title={`${tr(archives ? "归档当前会话" : "关闭当前标签")} ${shortcut(isMac ? "⌘W" : "⌘⇧W")}`}
+            aria-label={tr("关闭当前标签")}
+            title={`${tr("关闭当前标签")} ${shortcut(isMac ? "⌘W" : "⌘⇧W")}`}
             onClick={onClose}
             disabled={busy}
           >
-            {archives ? <Archive size={16} /> : <X size={16} />}
+            <X size={16} />
           </button>
         )}
         {exitButton}

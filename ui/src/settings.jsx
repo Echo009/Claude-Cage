@@ -918,6 +918,7 @@ export function SettingsPanel({
                     ["新建终端", "⌘⇧↵"],
                     ["地址栏", "⌘L"],
                     ["关闭当前标签", "⌘W"],
+                    ...(usesControl ? [["关闭终端", "⌘⇧W"]] : []),
                     ["切换标签", "⌘1–9"],
                     ["设置", "⌘,"],
                     ["终端复制粘贴", usesControl ? "Ctrl+Shift+C / V" : "⌘C / ⌘V"],

@@ -194,12 +194,15 @@ try {
       await page.getByRole("button", { name: "收起侧栏" }).click();
       await page.keyboard.press(`${modifier}+Shift+Enter`);
       await page.getByRole("menuitem", { name: "普通终端" }).click();
-      await page.waitForFunction(() => document.querySelector("header.terminal-chrome .current-title")?.textContent === "终端 2");
+      await header.getByRole("tab", { name: "beta · 终端 2", selected: true }).waitFor();
       assert.equal(state.terminals[1].workspace, projectB);
       await page.evaluate(() => window.cageNativeAction("newTerminal"));
       await page.getByRole("menuitem", { name: "Claude 终端" }).waitFor();
       await page.keyboard.press("Escape");
-      assert.equal(await page.locator(":focus").getAttribute("title"), projectB);
+      // The icon hint temporarily moves the title into an accessible label.
+      const anchor = header.locator(".content-breadcrumb > button");
+      assert.ok(await anchor.evaluate(node => node === document.activeElement));
+      assert.equal(await page.getByRole("tooltip").textContent(), projectB);
       // Rename works even when the environment is stopped.
       Object.assign(state.status, { ready: false, vm_running: false });
       await page.reload();
