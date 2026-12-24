@@ -7,7 +7,7 @@ const display = await startDisplay(process.env.CAGE_UI_URL || "http://127.0.0.1:
 const plugin = { name: "qa", supported: true, enabled: true,
   contributes: { desktop_apps: [{ id: "editor", title: "QA Editor" }] } };
 let sessions = 0, reconnects = 0, polls = 0;
-const { page, browser, errors } = await createWorkbench({
+const { page, browser, errors, state } = await createWorkbench({
   url: display.url + "/#test-only", mockWebSockets: false, waitForReady: false,
   nativeRequest({ action }) {
     if (action === "reconnect") { reconnects++; throw new Error("bridge offline"); }
@@ -98,6 +98,24 @@ try {
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   if (polls < 2) await page.waitForResponse(response => response.url().endsWith("/api/client/context"));
   assert.ok(polls >= 2, "context polling must restart");
+  // Desktop apps open authorization as an ordinary browser tab.
+  const app = page.locator(".plugin-desktop-app canvas");
+  await app.waitFor();
+  const tab = { id: "auth", title: "Sign in", url: "https://example.test/sign-in" };
+  state.tabs = [tab];
+  state.active = tab.id;
+  const notify = (focus, active = tab.id) => page.evaluate(async snapshot => {
+    window.events.onmessage({ data: JSON.stringify(snapshot) });
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  }, { tabs: state.tabs, downloads: [], uploads: [], active, focus });
+  await notify(false);
+  assert.ok(await app.isVisible(), "a background tab must leave the app visible");
+  await notify(true, "closed");
+  assert.ok(await app.isVisible(), "a closed popup must not steal focus");
+  await notify(true);
+  await page.locator(".browser-lane:not([hidden]) .remote-canvas canvas").waitFor();
+  assert.ok((await page.title()).startsWith(tab.title), "focus must reveal the requested browser tab");
+  assert.equal(await app.isVisible(), false);
   assert.deepEqual(errors, []);
   console.log("PASS: session retry and polling, plugin editing and transfer, prompt replacement, visible quit error.");
 } finally {

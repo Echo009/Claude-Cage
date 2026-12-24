@@ -1463,6 +1463,7 @@ function App() {
     managementPage,
     desktopOpen,
     viewingAccountDesktop,
+    pluginDesktopOpen,
     showHome,
     safetyOpen,
     dialog,
@@ -1628,8 +1629,11 @@ function App() {
       });
       setTabs((previous) => mergeBrowserTabs(previous, b.tabs));
       const focusLogin = b.focus && b.tabs.some(tab => tab.id === b.active && tab.login);
-      if (focusLogin) {
-        if (accountLogin.current) tabsBeforeLogin.current = b.active;
+      // Desktop apps request focus for ordinary web pages too. A stale
+      // active tab already lost its focus flag in liveBrowserSnapshot.
+      const focusFromApp = b.focus && b.active && notificationViewRef.current.pluginDesktopOpen;
+      if (focusLogin || focusFromApp) {
+        if (focusLogin && accountLogin.current) tabsBeforeLogin.current = b.active;
         browserDismissed.current = false;
         setManagementPage("");
       }
