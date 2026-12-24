@@ -1379,6 +1379,26 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual([(t["prompt"], t["text"]) for t in view["turns"]], [("第一问", "原回复"), ("最后一问", "新回复")])
         self.assertTrue(view["history_truncated"])
 
+    def test_history_budget_keeps_complete_recent_turns_at_utf8_boundary(self):
+        messages = []
+        for prompt in ["first", "第二行\n\"测试\"🫖", "newest"]:
+            messages += [
+                {"type": "user", "message": {"content": prompt}},
+                {"type": "assistant", "message": {"content": "回答\\路径\t途中"}},
+            ]
+        path = self.history(self.session, self.project, messages)
+        config = self.home / ".claude"
+        full = channel.view(config, self.session, path)
+        self.assertFalse(full["history_truncated"])
+        turns = full["turns"]
+        self.assertEqual(len(turns), 3)
+        recent = len(json.dumps(turns[-2:], ensure_ascii=False).encode("utf-8"))
+        for limit, count in [(recent, 2), (recent - 1, 1), (1, 1)]:
+            with self.subTest(limit=limit), patch.object(channel, "HISTORY_LIMIT", limit):
+                result = channel.view(config, self.session, path)
+                self.assertEqual(result["turns"], turns[-count:])
+                self.assertTrue(result["history_truncated"])
+
     def test_history_pairs_tool_only_rows_and_keeps_task_notice(self):
         self.history(self.session, self.project, [
             {"type": "user", "message": {"content": "run"}},
