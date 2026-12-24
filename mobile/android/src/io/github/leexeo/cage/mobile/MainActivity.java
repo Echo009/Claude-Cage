@@ -40,6 +40,7 @@ import java.util.concurrent.Executors;
 import org.json.JSONObject;
 import org.json.JSONArray;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -441,7 +442,21 @@ public final class MainActivity extends Activity {
                 entry.setOnLongClickListener(v -> {confirmDisconnect(connected); return true;});
             }
         }
-        if (credentials.saved() && !code) button(form, getString(R.string.reconnect_paired), false, v -> connect());
+        if (!code) {
+            List<HostCredentials.NamedHost> hosts = credentials.namedHosts();
+            boolean showLast = credentials.saved();
+            for (HostCredentials.NamedHost host : hosts) {
+                if (credentials.matches(host.relay, host.pin)) showLast = false;
+                if (connections.containsKey(host.relay + "\n" + host.pin)) continue;
+                boolean duplicate = hosts.stream().anyMatch(h -> h != host && h.name.equals(host.name));
+                String name = host.name.isEmpty() ? host.pin.substring(7, 15)
+                    : duplicate ? host.name + " · " + host.pin.substring(7, 15) : host.name;
+                Button row = button(form, getString(R.string.reconnect) + " · " + name, false,
+                    v -> connectTo(host.relay, host.pin, name, false, null, null));
+                row.setOnLongClickListener(v -> { confirmForget(host.relay, host.pin, name); return true; });
+            }
+            if (showLast) button(form, getString(R.string.reconnect_paired), false, v -> connect());
+        }
         statusView();
         form.setFocusableInTouchMode(true);
         form.requestFocus();
@@ -709,9 +724,8 @@ public final class MainActivity extends Activity {
         pinField.addTextChangedListener(changed);
         relayField.addTextChangedListener(changed);
         button(form, getString(R.string.save_verified_host), true, v -> saveVerified());
-        forgetHost = button(form, getString(R.string.forget_host), false, v -> new AlertDialog.Builder(this)
-            .setMessage(getString(R.string.forget_host_confirm))
-            .setNegativeButton(getString(R.string.cancel), null).setPositiveButton(getString(R.string.forget_host), (dialog, which) -> forget()).show());
+        forgetHost = button(form, getString(R.string.forget_host), false, v ->
+            confirmForget(trust.getString("relay", ""), trust.getString("pin", ""), getString(R.string.forget_host)));
         forgetHost.setVisibility(trust.contains("pin") ? View.VISIBLE : View.GONE);
         inviteStatus = label(imported != null ? getString(R.string.verify_before_saving) :
             invitation != null ? getString(R.string.invitation_imported) :
@@ -745,16 +759,23 @@ public final class MainActivity extends Activity {
             } catch (Exception e) { runOnUiThread(() -> { if (generation == attempt) { setConnecting(false); status.setText(getString(R.string.save_host_failed)); } }); }
         });
     }
-    private void forget() {
-        String key = trust.getString("relay", "") + "\n" + trust.getString("pin", "");
+    private void confirmForget(String relay, String pin, String title) {
+        new AlertDialog.Builder(this).setTitle(title).setMessage(getString(R.string.forget_host_confirm))
+            .setNegativeButton(getString(R.string.cancel), null)
+            .setPositiveButton(getString(R.string.forget_host), (dialog, which) -> forget(relay, pin)).show();
+    }
+    private void forget(String relay, String pin) {
+        String key = relay + "\n" + pin;
         int attempt = ++generation; setConnecting(true);
         worker.execute(() -> {
             try {
-                credentials.forget();
+                credentials.forget(relay, pin);
                 runOnUiThread(() -> { if (generation == attempt) {
                     alerts.clear(key, null);
                     syncNotifications();
-                    invitation=null; imported=null; setConnecting(false); showAdvanced(Page.HOST);
+                    setConnecting(false);
+                    if (page == Page.PAIR) showPair(false);
+                    else { invitation = null; imported = null; showAdvanced(Page.HOST); }
                     status.setText(getString(R.string.host_forgotten));
                 } });
             } catch (Exception e) { runOnUiThread(() -> { if (generation == attempt) { setConnecting(false); status.setText(getString(R.string.forget_host_failed)); } }); }
@@ -819,7 +840,6 @@ public final class MainActivity extends Activity {
     }
     private void connect(boolean archivedEntry, ConnectedDevice restoring, TaskNotifications.Target notification) {
         if (busy) return;
-        openArchivedAfterConnect = archivedEntry;
         final String relay, pin;
         if (notification != null) {
             relay = notification.relay;
@@ -834,6 +854,11 @@ public final class MainActivity extends Activity {
             } catch (Exception e) { status.setText(getString(R.string.save_fingerprint_in_settings)); return; }
             if ((page == Page.HOST && imported != null) || !credentials.matches(relay,pin)) { status.setText(getString(R.string.verify_and_save_host)); return; }
         }
+        connectTo(relay, pin, restoring == null ? null : restoring.name, archivedEntry, restoring, notification);
+    }
+    private void connectTo(String relay, String pin, String savedName, boolean archivedEntry, ConnectedDevice restoring, TaskNotifications.Target notification) {
+        if (busy) return;
+        openArchivedAfterConnect = archivedEntry;
         ConnectedDevice existing = connections.get(relay + "\n" + pin);
         if (existing != null) {
             if (notification != null) existing.pendingSession = notification.session;
@@ -877,7 +902,7 @@ public final class MainActivity extends Activity {
                     }
                     if (didBackground) worker.execute(connected::suspend);
                     ConnectedDevice next = new ConnectedDevice(relay, pin, connected, url,
-                        getString(R.string.computer_numbered, connections.size() + 1));
+                        savedName != null ? savedName : getString(R.string.computer_numbered, connections.size() + 1));
                     if (notification != null) next.pendingSession = notification.session;
                     connections.put(next.hostKey, next);
                     createBrowser(next);
@@ -974,7 +999,9 @@ public final class MainActivity extends Activity {
             if ("name".equals(action)) {
                 String name = command.optString("name").trim();
                 if (!name.isEmpty() && name.length() <= 120 && !name.equals(source.name)) {
-                    source.name = name; broadcastDevices();
+                    source.name = name;
+                    credentials.rememberName(source.relay, source.pin, name);
+                    broadcastDevices();
                 }
                 return;
             }

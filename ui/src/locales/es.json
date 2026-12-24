@@ -1726,6 +1726,8 @@
   "现在检测": "Comprobar ahora",
   "生成密钥前验证账户密码": "Verifique la contraseña de la cuenta antes de generar la clave",
   "生成恢复密钥": "Generar clave de recuperación",
+  "手机与这台云端主机单独配对。断开 SSH 后，只要主机在线且已解锁，手机仍可访问。": "El teléfono se vincula por separado con este servidor en la nube. Tras desconectar SSH, podrás seguir accediendo desde el teléfono mientras el servidor esté en línea y desbloqueado.",
+  "生成配对码时，云端主机通过自己的网络连接中继。中继能看到连接地址、时间和流量大小，手机与主机之间的内容经过加密。": "Al generar el código, el servidor en la nube se conecta al repetidor por su propia red. El repetidor puede ver las direcciones, la hora y el volumen de tráfico. El contenido entre el teléfono y el servidor está cifrado.",
   "生成配对二维码": "Generar código QR de vinculación",
   "用到时启动": "Iniciar cuando se necesite",
   "用户名": "Nombre de usuario",

@@ -44,6 +44,25 @@ func resumeRememberedPhoneHost(t *testing.T, s *Server) {
 	t.Cleanup(s.account.lock)
 }
 
+func connectTestPhone(t *testing.T, ctx context.Context, phone *remotelink.Identity, record mobilelink.PairedHost) *mobilelink.Client {
+	t.Helper()
+	for {
+		room, err := mobilelink.LookupRoom(ctx, record.Relay, record.Lookup)
+		if err == nil {
+			client, err := mobilelink.ConnectClient(ctx, record.Relay, room.ID, room.ClientToken, phone, record.HostPin)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { client.Close() })
+			return client
+		}
+		if !errors.Is(err, mobilelink.ErrNoInvitation) || ctx.Err() != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // Drive the same management routes as the desktop settings page. Separate
 // workbench instances must recover the same on-disk pairing after a restart.
 func TestDesktopPhonePairingLifecycle(t *testing.T) {
@@ -94,24 +113,8 @@ func TestDesktopPhonePairingLifecycle(t *testing.T) {
 	if err := json.Unmarshal([]byte(credentials), &record); err != nil {
 		t.Fatal(err)
 	}
-	connect := func() *mobilelink.Client {
-		t.Helper()
-		for {
-			room, err := mobilelink.LookupRoom(ctx, origin, record.Lookup)
-			if err == nil {
-				client, err := mobilelink.ConnectClient(ctx, origin, room.ID, room.ClientToken, phone, record.HostPin)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { client.Close() })
-				return client
-			}
-			if !errors.Is(err, mobilelink.ErrNoInvitation) || ctx.Err() != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-	}
+	connect := func() *mobilelink.Client { return connectTestPhone(t, ctx, phone, record) }
+
 	read := func(client *mobilelink.Client, status int) {
 		t.Helper()
 		reply, err := client.Do(ctx, "GET", "/api/mobile/cli/projects", nil)
@@ -321,22 +324,7 @@ func TestDesktopMultiplePhonePairingLifecycle(t *testing.T) {
 		return rec
 	}
 	connect := func(phone *remotelink.Identity, rec mobilelink.PairedHost) *mobilelink.Client {
-		t.Helper()
-		for {
-			room, err := mobilelink.LookupRoom(ctx, origin, rec.Lookup)
-			if err == nil {
-				client, err := mobilelink.ConnectClient(ctx, origin, room.ID, room.ClientToken, phone, rec.HostPin)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { client.Close() })
-				return client
-			}
-			if !errors.Is(err, mobilelink.ErrNoInvitation) || ctx.Err() != nil {
-				t.Fatal(err)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		return connectTestPhone(t, ctx, phone, rec)
 	}
 
 	phone1, err := remotelink.NewIdentity()
@@ -527,5 +515,138 @@ func TestRestoreLegacySinglePhoneRecord(t *testing.T) {
 	records2, err := parsePhoneRecords(raw)
 	if err != nil || records2[0].ID != records[0].ID {
 		t.Fatalf("legacy ID not deterministic: %+v vs %+v", records, records2)
+	}
+}
+
+// The SSH session carries desktop management only. The enrolled phone gets
+// its own direct room with the selected workload, independent of that session.
+func TestRemotePhonePairingUsesSelectedHostOnly(t *testing.T) {
+	relayServer, err := relay.New(relay.Config{PublicRooms: true, AdminToken: strings.Repeat("x", 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edge := httptest.NewServer(relayServer)
+	t.Cleanup(func() { relayServer.Close(); edge.Close() })
+	cloud, _ := grantedToolUpdateServer(t)
+	cloud.token = strings.Repeat("c", 64)
+	cloud.session = strings.Repeat("d", 64)
+	cloud.preferences.MobileRelay = edge.URL
+	session, disconnect := startTestRemoteSession(t, cloud, true)
+	t.Cleanup(cloud.stopPhone)
+	gateway, local := gatewayFixture(t)
+	gateway.desktopEntry = true
+	d := gateway.remote.Desktop
+	d.Mu.Lock()
+	d.Generation = "active-cloud"
+	d.Active = &desktopclient.DesktopTarget{Id: d.Generation, Mode: "remote", Ctx: session.Context, Cancel: disconnect, Session: session}
+	d.Mu.Unlock()
+	cookies := launchWindowSession(t, gateway, `{"token":"`+gateway.token+`","trusted_view":true}`)
+	send := func(method, path, connection, initiator, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, gateway.origin+path, strings.NewReader(body))
+		for _, c := range cookies {
+			r.AddCookie(c)
+		}
+		r.Header.Set("Origin", gateway.origin)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set(desktopclient.ConnectionHeader, connection)
+		r.Header.Set(desktopclient.JobInitiatorHeader, initiator)
+		w := httptest.NewRecorder()
+		gateway.handler().ServeHTTP(w, r)
+		return w
+	}
+	const path = "/api/mobile-pair"
+	manage := func(method, body string) *httptest.ResponseRecorder {
+		return send(method, path, "active-cloud", "", body)
+	}
+	for _, method := range []string{"GET", "POST", "DELETE"} {
+		if w := send(method, path, "active-cloud", desktopclient.JobInitiatorAgent, "{}"); w.Code != 403 {
+			t.Fatalf("agent %s: HTTP %d", method, w.Code)
+		}
+		if w := send(method, path, "stale", "", "{}"); w.Code != 409 {
+			t.Fatalf("stale selection %s: HTTP %d", method, w.Code)
+		}
+	}
+	for _, path := range []string{"/api/mobile/cli/projects", "/api/mobile-pair/new", "/api/mobile-pair?connection=active-cloud"} {
+		id := "active-cloud"
+		if strings.Contains(path, "?") {
+			id = ""
+		}
+		if w := send("GET", path, id, "", ""); w.Code != 403 {
+			t.Fatalf("unexpected delegation for %s: HTTP %d", path, w.Code)
+		}
+	}
+	w := manage("POST", "{}")
+	var code struct{ Manual string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &code) != nil || code.Manual == "" {
+		t.Fatalf("cannot issue cloud invitation: HTTP %d", w.Code)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	phone, err := remotelink.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := mobilelink.RedeemPair(ctx, code.Manual, edge.URL, phone.Pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record mobilelink.PairedHost
+	if json.Unmarshal([]byte(raw), &record) != nil || record.Relay != edge.URL {
+		t.Fatal("wrong pairing relay")
+	}
+	var status struct {
+		Host    string
+		Devices []pairedPhoneView
+	}
+	w = manage("GET", "")
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &status) != nil || len(status.Devices) != 1 || status.Devices[0].ID == "" {
+		t.Fatal("cloud enrollment missing")
+	}
+	if w := manage("DELETE", `{"id":"local-only-id"}`); w.Code != http.StatusNotFound {
+		t.Fatalf("unexpected result removing unknown phone on the selected host: %d", w.Code)
+	}
+	if _, err := os.Stat(gateway.phoneFile()); !os.IsNotExist(err) || local.commands.Load() != 0 {
+		t.Fatal("cloud pairing accessed local workload")
+	}
+	client := connectTestPhone(t, ctx, phone, record)
+	read := func(want int) {
+		t.Helper()
+		reply, err := client.Do(ctx, "GET", "/api/mobile/cli/projects", nil)
+		if err != nil || reply.Status != want {
+			t.Fatalf("phone could not read cloud projects, want %d: %v", want, err)
+		}
+		var projects struct{ Host string }
+		if want == 200 && (json.Unmarshal(reply.Body, &projects) != nil || projects.Host == "" || projects.Host != status.Host) {
+			t.Fatal("phone and desktop identify different hosts")
+		}
+	}
+	read(200)
+	if reply, err := client.Do(ctx, "GET", path, nil); err == nil && reply.Status == 200 {
+		t.Fatal("phone gained pairing administration")
+	}
+	cloud.account.lock()
+	read(423)
+	for _, method := range []string{"GET", "POST", "DELETE"} {
+		if w := manage(method, "{}"); w.Code != 423 {
+			t.Fatalf("locked host allowed %s: %d", method, w.Code)
+		}
+	}
+	cloud.account.mu.Lock()
+	cloud.account.setKey(make([]byte, 32))
+	cloud.account.mu.Unlock()
+	disconnect()
+	if w := manage("DELETE", "{}"); w.Code != 409 {
+		t.Fatalf("disconnected desktop changed enrollment: %d", w.Code)
+	}
+	read(200)
+	client.Close()
+	client = connectTestPhone(t, ctx, phone, record)
+	read(200)
+	if w := request(cloud, "DELETE", path, cloud.origin, `{"id":"`+status.Devices[0].ID+`"}`, true); w.Code != 200 {
+		t.Fatal("host could not revoke enrollment", w.Code)
+	}
+	if reply, err := client.Do(ctx, "GET", "/api/mobile/cli/projects", nil); err == nil && reply.Status == 200 {
+		t.Fatal("revoked room remained usable")
 	}
 }

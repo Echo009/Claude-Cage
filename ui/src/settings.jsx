@@ -360,9 +360,17 @@ export function SettingsPanel({
           {section === "vault" && <PasswordVaultSettings onConfirm={onConfirm} onDirty={setAccountDirty} />}
           {section === "account" && <AccountSettings busy={busy} onDirty={setAccountDirty} onConfirm={onConfirm} />}
           <fieldset className="settings-fields" disabled={busy && !(section === "project" && status.storage_recovery?.required)}>
-            {section === "mobile" && (isRemoteClient()
-              ? <section className="section-title"><h3>{tr("连接这台电脑")}</h3><p>{tr("请先切换到这台电脑的本机环境，再生成或管理手机配对码。")}</p></section>
-              : <MobilePairSettings onOpenWakeSettings={localMacVM ? () => setSection("project") : undefined} relay={draft.mobile_relay ?? ""} savedRelay={current.mobile_relay ?? ""} onChange={value => update("mobile_relay",value)} onConfirm={onConfirm} />)}
+            {section === "mobile" && (
+              <MobilePairSettings
+                key={getClientContext().connection_id}
+                target={getClientContext()}
+                onOpenWakeSettings={localMacVM ? () => setSection("project") : undefined}
+                relay={draft.mobile_relay ?? ""}
+                savedRelay={current.mobile_relay ?? ""}
+                onChange={value => update("mobile_relay", value)}
+                onConfirm={onConfirm}
+              />
+            )}
             {section === "network" && (
               <>
                 <ProxySettings

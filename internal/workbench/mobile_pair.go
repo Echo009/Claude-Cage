@@ -376,6 +376,13 @@ func (p *mobilePairing) viewsLocked() []pairedPhoneView {
 	return devices
 }
 
+// The desktop and the paired phone must identify the same host even when
+// the SSH entry has a different local nickname.
+func mobileHostName() string {
+	name, _ := os.Hostname()
+	return name
+}
+
 func (s *Server) phoneStatus(w http.ResponseWriter, r *http.Request) {
 	p := &s.phones
 	p.mu.Lock()
@@ -398,6 +405,9 @@ func (s *Server) phoneStatus(w http.ResponseWriter, r *http.Request) {
 		"max_devices":     maxPairedPhones,
 		"keep_awake":      power,
 		"keep_awake_mode": mode,
+	}
+	if s.endpoint().HasRemoteDesktopView(r) {
+		reply["host"] = mobileHostName()
 	}
 	if _, access := s.account.accessStateFor(false, true); access == accountAccessDesktopOnly {
 		reply["mobile_access_blocked"] = true

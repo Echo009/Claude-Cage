@@ -79,3 +79,51 @@ try {
   assert.deepEqual(errors, []);
   console.log("Paired phone model: legacy fallback, live Android/iOS metadata, reload, cancel, failed removal, successful removal and stale polling response passed.");
 } finally { await browser.close(); }
+
+// #1902: selecting an SSH workload must not show or change the local list.
+{
+  const connection = "ssh-active";
+  const clientContext = {
+    mode: "remote", name: "工作服务器", host_id: "prod", instance_id: "a".repeat(64),
+    connection_id: connection, client_platform: "darwin", server_platform: "linux",
+    connection: { state: "connected", connection_id: connection, host_id: "prod" },
+  };
+  const requests = [];
+  let devices = [{id: "remote-id", device: {platform: "ios", model: "云端测试手机"}}];
+  const remote = await createWorkbench({
+    clientContext,
+    beforeNavigate: async page => page.route("**/api/mobile-pair", async route => {
+      const req = route.request();
+      requests.push([req.method(), req.headers()["x-cage-connection"], req.postDataJSON()]);
+      if (req.method() === "DELETE") devices = [];
+      if (req.method() === "POST") return route.fulfill({json: {
+        manual: "CAGE-preview", expires: new Date(Date.now()+120000).toISOString(), devices,
+        image: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      }});
+      return route.fulfill({ json: { devices, status: "", host: "cloud.example" } });
+    }),
+  });
+  try {
+    const {page} = remote;
+    page.setDefaultTimeout(7000);
+    await page.getByRole("button", { name: "设置", exact: true }).click();
+    await page.getByRole("navigation", { name: "设置分组" }).getByRole("button", { name: "远程连接", exact: true }).click();
+    const panel = page.locator(".remote-link-settings");
+    await panel.getByText(/cloud\.example/).waitFor();
+    assert.match(await panel.innerText(), /工作服务器/);
+    await panel.getByText("云端测试手机").waitFor();
+    if (process.env.CAGE_PHONE_TARGET_CAPTURE) await panel.screenshot({ path: process.env.CAGE_PHONE_TARGET_CAPTURE });
+    await panel.getByRole("button", {name:"配对新设备"}).click();
+    await panel.getByRole("img", {name:"手机配对二维码"}).waitFor();
+    await panel.getByRole("button", {name:"移除",exact:true}).click();
+    await page.getByRole("button",{name:"移除手机",exact:true}).click();
+    await panel.getByRole("heading",{name:"用手机连接 Cage"}).waitFor();
+    assert.ok(requests.every(([,id])=>id===connection));
+    assert.deepEqual(requests.filter(([method])=>method!=="GET"), [
+      ["POST",connection,{relay:"",admin:""}],
+      ["DELETE",connection,{id:"remote-id"}]
+    ]);
+    assert.deepEqual(remote.errors, []);
+    console.log("PASS selected SSH host, name, scoped pairing and revocation");
+  } finally { await remote.browser.close(); }
+}

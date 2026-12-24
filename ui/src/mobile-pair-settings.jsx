@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, writeClipboard } from "./api";
+import { assertConnection } from "./client-context.mjs";
 import { QrCode } from "lucide-react";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
@@ -24,8 +25,18 @@ function hasNewPairing(baseline, list) {
   return false;
 }
 
-export function MobilePairSettings({ relay, savedRelay, onChange, onConfirm, onOpenWakeSettings }) {
+export function MobilePairSettings({ target, relay, savedRelay, onChange, onConfirm, onOpenWakeSettings }) {
   const tr = useTranslation();
+  const remote = target.mode === "remote";
+  const [host, setHost] = useState("");
+  const alias = target.name || target.host_id;
+  const destination = remote ? ["SSH", alias, host !== alias && host].filter(Boolean).join(" · ") : "";
+  // A confirmation can outlive its view. Pin each request, including the
+  // subsequent DELETE and status refresh, to the selection that opened it.
+  const manage = useCallback((body, method) => {
+    assertConnection(target.connection_id);
+    return api("/mobile-pair", body, method);
+  }, [target.connection_id]);
   const [custom, setCustom] = useState(Boolean(relay));
   const [token, setToken] = useState("");
   const [code, setCode] = useState(null);
@@ -45,9 +56,10 @@ export function MobilePairSettings({ relay, savedRelay, onChange, onConfirm, onO
     const check = async () => {
       const revision = statusRevision.current;
       try {
-        const state = await api("/mobile-pair");
+        const state = await manage();
         if (!active || revision !== statusRevision.current) return;
         const nextDevices = normalizeDevices(state);
+        setHost(typeof state.host === "string" ? state.host : "");
         setDevices(nextDevices);
         setLoaded(true);
         if (typeof state.max_devices === "number" && state.max_devices > 0) {
@@ -71,7 +83,13 @@ export function MobilePairSettings({ relay, savedRelay, onChange, onConfirm, onO
         }
       } catch (e) {
         if (active && revision === statusRevision.current) {
-          setLoaded(true);
+          if (remote) {
+            setCode(null);
+            setDevices([]);
+            setPower(null);
+            pairBaseline.current = null;
+          }
+          setLoaded(!remote);
           setNotice(e.message);
         }
       }
@@ -82,20 +100,20 @@ export function MobilePairSettings({ relay, savedRelay, onChange, onConfirm, onO
       active = false;
       clearInterval(timer);
     };
-  }, [code]);
+  }, [code, manage, remote]);
   async function generate() {
     setBusy(true);
     setNotice("");
     setCode(null);
     pairBaseline.current = null;
     try {
-      const invitation = await api("/mobile-pair", {
+      const invitation = await manage({
         relay: savedRelay,
         admin: custom ? token : "",
       });
       const authoritative = Array.isArray(invitation?.devices)
         ? invitation.devices
-        : normalizeDevices(await api("/mobile-pair"));
+        : normalizeDevices(await manage());
       statusRevision.current++;
       setDevices(authoritative);
       setLoaded(true);
@@ -111,7 +129,7 @@ export function MobilePairSettings({ relay, savedRelay, onChange, onConfirm, onO
   async function remove(item) {
     if (
       !(await onConfirm({
-        title: "移除配对手机？",
+        title: remote ? `${tr("移除配对手机？")} ${destination}` : "移除配对手机？",
         body: item?.device?.model
           ? tr("移除 {0} 后，这部手机需要重新扫码才能访问工作台。", item.device.model)
           : "这部手机需要重新扫码才能访问工作台。",
@@ -121,7 +139,7 @@ export function MobilePairSettings({ relay, savedRelay, onChange, onConfirm, onO
       return;
     setBusy(true);
     try {
-      const res = await api("/mobile-pair", item?.id ? { id: item.id } : {}, "DELETE");
+      const res = await manage(item?.id ? { id: item.id } : {}, "DELETE");
       statusRevision.current++;
       const remaining = Array.isArray(res?.devices)
         ? res.devices
@@ -140,9 +158,9 @@ export function MobilePairSettings({ relay, savedRelay, onChange, onConfirm, onO
   return (
     <section className="remote-link-settings" aria-label={tr("远程连接")}>
       <div className="section-title">
-        <h3>{tr("远程连接")}</h3>
+        <h3>{tr("远程连接")}{remote && <> · <bdi>{destination}</bdi></>}</h3>
         <p>
-          {tr("手机配对后可以打开远程浏览器和 Claude Desktop，也可以继续 Claude Code 会话、处理工具审批。")}
+          {remote ? tr("手机与这台云端主机单独配对。断开 SSH 后，只要主机在线且已解锁，手机仍可访问。") : tr("手机配对后可以打开远程浏览器和 Claude Desktop，也可以继续 Claude Code 会话、处理工具审批。")}
         </p>
       </div>
       <section className="remote-pair-card" aria-label={tr("手机配对")}>
@@ -170,7 +188,7 @@ export function MobilePairSettings({ relay, savedRelay, onChange, onConfirm, onO
                     <span>{tr("型号待获取，请更新手机端 Cage 后重新连接。")}</span>
                   )}
                 </div>
-                <button type="button" disabled={busy} onClick={() => remove(item)}>
+                <button type="button" disabled={busy || (remote && !item.id)} onClick={() => remove(item)}>
                   {tr("移除")}
                 </button>
               </li>
@@ -264,7 +282,7 @@ export function MobilePairSettings({ relay, savedRelay, onChange, onConfirm, onO
               {tr("通过中继连接手机与电脑，可使用官方或自建服务。")}
             </p>
             <p className="field-help">
-              {tr("生成配对码时，电脑会经本机网络连接所选中继；中继能看到连接地址、时间和流量大小，电脑与手机之间的内容经过加密。")}
+              {remote ? tr("生成配对码时，云端主机通过自己的网络连接中继。中继能看到连接地址、时间和流量大小，手机与主机之间的内容经过加密。") : tr("生成配对码时，电脑会经本机网络连接所选中继；中继能看到连接地址、时间和流量大小，电脑与手机之间的内容经过加密。")}
             </p>
           </div>
           <div
