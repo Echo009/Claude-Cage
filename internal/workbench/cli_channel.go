@@ -162,6 +162,7 @@ type terminalConversation struct {
 	ExternalRunning     bool          `json:"external_running"`
 	ClaudeDesktop       bool          `json:"claude_desktop"`
 	Active              bool          `json:"active"`
+	AwaitingApproval    bool          `json:"awaiting_approval"`
 	ConnectionNotice    string        `json:"connection_notice"`
 	HistoryTruncated    bool          `json:"history_truncated"`
 	// Token identifies the guest inputs of this view; Unchanged answers a
@@ -401,6 +402,7 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 	byID := map[string]*mobileRecord{}
 	running := map[string]bool{}
 	desktop := map[string]bool{}
+	waiting := map[string]bool{}
 	for id := range m.catalog {
 		record, err := m.record(s.profile, id)
 		if err != nil {
@@ -495,6 +497,9 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 		m.catalog[record.ID] = record.summary()
 		running[record.ID] = running[record.ID] || item.Running
 		desktop[record.ID] = desktop[record.ID] || item.Running && item.ClaudeDesktop
+		if item.AwaitingApproval {
+			waiting[record.ID] = true
+		}
 		known[record.CLIID] = record
 		byID[record.ID] = record
 	}
@@ -528,6 +533,7 @@ func (s *Server) discoverConversations(ctx context.Context, paths []string, reus
 	}
 	m.running = running
 	m.desktop = desktop
+	m.waiting = waiting
 	completed = true
 	return nil
 }

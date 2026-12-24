@@ -100,6 +100,7 @@ export function projectSessionRows(tabs, sessions, saved, manualOrder, baseline)
     const session = sessionsByID.get(tab.cli_session_id);
     return { ...tab, claudeAccountNumber: session?.account_id ? session.claudeAccountNumber : tab.claudeAccountNumber,
       sessionActive: Boolean(session?.active),
+      sessionAwaitingApproval: Boolean(session?.active && session.awaiting_approval),
       sessionPaused: Boolean(session?.paused),
       sessionWorktree: session?.worktree || tab.worktree || "",
       sessionRunningElsewhere: Boolean(tab.historySession && session?.running && !session.paused),
