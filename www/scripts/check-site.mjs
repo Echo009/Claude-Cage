@@ -35,7 +35,17 @@ for (const file of htmlFiles) {
 }
 const published = JSON.parse(fs.readFileSync(path.join(root, 'www/src/data/release.json'), 'utf8'));
 const downloads = published.platforms;
-assert.ok(downloads, 'Per-platform release metadata is missing');
+assert.ok(downloads?.macos, 'macOS release metadata is missing');
+// Check the architecture independently of the release resolver. Intel is
+// optional for historical manifests that predate the first Intel build.
+const macPackages = {
+  macos: { arch: 'arm64', label: 'Apple Silicon' },
+  macosIntel: { arch: 'amd64', label: 'Intel' },
+};
+for (const [key, { arch }] of Object.entries(macPackages)) {
+  const entry = downloads[key];
+  if (entry) assert.ok(entry.downloadURL.endsWith(`-macos-${arch}.dmg`), `${key} must download the ${arch} installer`);
+}
 for (const code of codes) {
   const html = fs.readFileSync(path.join(dist,code === 'zh' ? '' : code,'index.html'),'utf8');
   const picker = html.match(/<details\b[^>]*id="site-language"[^>]*>([\s\S]*?)<\/details>/)?.[1];
@@ -54,7 +64,6 @@ for (const code of codes) {
     assert.ok(fs.existsSync(target), `${code}: broken local asset or link ${match[1]}`);
   }
   assert.ok(!html.includes('/Users/'), `${code}: local developer path leaked`);
-  assert.ok(html.includes(`href="${downloads.macos.downloadURL}"`), `${code}: macOS download is missing`);
   const downloadSection = html.match(/<section\b[^>]*id="download"[^>]*>([\s\S]*?)<\/section>/)?.[1];
   assert.ok(downloadSection?.includes(`CLAUDE CAGE · v${published.version}`), `${code}: download release label must follow published metadata`);
   assert.ok(!downloadSection?.includes('CLAUDE CAGE · ALPHA'), `${code}: stale release channel label`);
@@ -69,10 +78,19 @@ for (const code of codes) {
     const links = [...html.matchAll(/href="([^"]+)"/g)].map(match => match[1]).filter(link => link.endsWith(suffix));
     assert.deepEqual(links, url ? [url, url] : [], `${code}: ${suffix} must match verified metadata`);
   }
-  for (const [name, key] of Object.entries({ macOS: 'macos', Windows: 'windows', Linux: 'linux', Android: 'android' })) {
+  const fallback = downloadSection.match(/<noscript>([\s\S]*?)<\/noscript>/)?.[1] || '';
+  const fallbackLinks = [...fallback.matchAll(/<a\b[^>]*\bhref="([^"]+)"[^>]*>([^<]+)<\/a>/g)];
+  for (const [name, key] of Object.entries({ macOS: 'macos', 'macOS Intel': 'macosIntel', Windows: 'windows', Linux: 'linux', Android: 'android' })) {
     const entry = downloads[key];
     if (!entry) continue;
     const article = html.match(new RegExp(`<article\\b[^>]*data-platform="${name}"[^>]*>([\\s\\S]*?)<\\/article>`))?.[1];
+    const buttonURL = article?.match(/<a\b(?=[^>]*\bclass="button")[^>]*\bhref="([^"]+)"/)?.[1];
+    assert.equal(buttonURL, entry.downloadURL, `${code}: ${name} button must download its own package`);
+    if (macPackages[key]) {
+      assert.ok(article.includes(`>${macPackages[key].label} ·`), `${code}: ${name} architecture label is incorrect`);
+      assert.ok(fallbackLinks.some(([, url, label]) => url === entry.downloadURL && label.startsWith(`${name} · v${entry.version} `)),
+        `${code}: ${name} link without JavaScript must download its own package`);
+    }
     assert.ok(article?.includes(` · v${entry.version}</bdi>`), `${code}: ${name} version must match its package`);
     assert.ok(article?.includes(`href="${entry.releaseURL}"`), `${code}: ${name} notes must match its package`);
   }
