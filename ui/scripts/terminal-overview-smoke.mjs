@@ -5,7 +5,7 @@ import { createWorkbench } from "./workbench-fixture.mjs";
 let data = "";
 for await (const chunk of process.stdin) data += chunk;
 const { origin, cookie, workspace } = JSON.parse(data);
-let stops = 0;
+let stops = 0, singleStops = 0;
 let release;
 const hold = new Promise(resolve => { release = resolve; });
 const { browser, page, errors, state } = await createWorkbench({
@@ -16,6 +16,7 @@ const { browser, page, errors, state } = await createWorkbench({
     await page.route(/\/api\/terminals(?:\/.*)?$/, async route => {
       const request = route.request();
       const { pathname } = new URL(request.url());
+      if (pathname === "/api/terminals/stop-running" && request.postDataJSON().terminals.length === 1) singleStops++;
       if (pathname === "/api/terminals/stop-running" && request.postDataJSON().terminals.length > 1) {
         stops++;
         if (stops === 1) return route.fulfill({ status: 503, contentType: "text/plain; charset=utf-8", body: "终端暂时不可用，请重试" });
@@ -57,8 +58,15 @@ try {
   await openMenu();
   await menu.getByRole("menuitem", { name: /^停止 .*#/ }).click();
   const single = page.getByRole("dialog", { name: /^停止 .*#/ });
+  await single.getByRole("button", { name: "取消", exact: true }).click();
+  await single.waitFor({ state: "hidden" });
+  assert.equal(singleStops, 0, "cancelling must keep the detached session alive");
+  await rows(4, 1);
+  await openMenu();
+  await menu.getByRole("menuitem", { name: /^停止 .*#/ }).click();
   await single.getByRole("button", { name: "关闭终端", exact: true }).click();
   await rows(3, 2);
+  assert.equal(singleStops, 1);
   await sidebar.locator(".sidebar-tab.ended").getByRole("tab", { name: /Detached/ }).waitFor();
   await sidebar.getByText("本机控制", { exact: true }).waitFor();
   const add = sidebar.getByRole("button", { name: "添加项目", exact: true });

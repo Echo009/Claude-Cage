@@ -365,3 +365,20 @@ func TestArchiveRunningHistoryWithoutOwnedPTY(t *testing.T) {
 		t.Fatal("stopped history should archive independently")
 	}
 }
+
+func TestArchiveRunningHistoryWithStaleTerminalLink(t *testing.T) {
+	s, id, _ := metadataFixture(t)
+	record, err := s.mobileCLI.record(s.profile, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The transcript is active again, but the linked terminal already exited.
+	// Its old session ID cannot prove ownership of the new process.
+	s.mobileCLI.running = map[string]bool{id: true}
+	if err := s.setSessionArchived(id, true, nil); err == nil {
+		t.Fatal("an ended terminal allowed the running transcript to disappear")
+	}
+	if record.Archived || s.terminals.get(record.TerminalID) == nil {
+		t.Fatal("refusing the archive must retain the transcript and terminal output")
+	}
+}
