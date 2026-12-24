@@ -34,10 +34,8 @@ func startTerminal(cmd *exec.Cmd, cols, rows uint16) (terminalPTY, error) {
 }
 
 // startWindowsTerminal opens a pseudoconsole with open, then runs cmd on it.
-// Production passes openPseudoConsole, which keeps the inbox host on builds
-// that already forward mouse reports. The bundled-host test passes the module
-// loaded from the built runtime/conpty pair, because those CI images would
-// not otherwise call it.
+// The Windows package tests use the same opener with the built runtime
+// directory, since the Go test binary lives outside the installation.
 func startWindowsTerminal(cmd *exec.Cmd, cols, rows uint16, open func(size windows.Coord, in, out windows.Handle) (windows.Handle, conptyHost, error)) (terminalPTY, error) {
 	inputRead, inputWrite, err := os.Pipe()
 	if err != nil {

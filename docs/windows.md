@@ -22,7 +22,7 @@ DISM /Online /Enable-Feature /FeatureName:HypervisorPlatform /All
 ## 安装并开始工作
 
 1. 在[项目主页](https://claude-cage.com/#download)点击“下载应用”并选择 Windows，核对对应发行条目的 `SHA256SUMS`。签名安装包名为 `Cage-<版本>-windows-amd64-setup.exe`；单独标明未签名的开发预览包名为 `Cage-<版本>-windows-amd64-setup-unsigned.exe`。未签名包可能触发未知发布者提示，需手动安装和更新。
-2. 运行安装程序，选择安装位置。首次安装时，如果本地固定 D 盘根目录可创建暂存目录，默认选择 `D:\Cage`；否则使用当前用户的 `%LOCALAPPDATA%\Programs\Cage`。已有安装沿用原目录，也可以手动选择其他位置。安装器随附 .NET 桌面运行组件、WebView2 安装程序、QEMU、OpenSSH 客户端、代理核心，以及给 Windows 10 全屏终端转发滚轮的 OpenConsole ConPTY（`resources/runtime/conpty`）。无需另装 Go、Node.js 或 Clash。Windows 11 仍使用系统控制台主机。
+2. 运行安装程序，选择安装位置。首次安装时，如果本地固定 D 盘根目录可创建暂存目录，默认选择 `D:\Cage`；否则使用当前用户的 `%LOCALAPPDATA%\Programs\Cage`。已有安装沿用原目录，也可以手动选择其他位置。安装器随附 .NET 桌面运行组件、WebView2 安装程序、QEMU、OpenSSH 客户端、代理核心，以及 OpenConsole ConPTY（`resources/runtime/conpty`）。无需另装 Go、Node.js 或 Clash。全屏终端优先使用随附的 OpenConsole，保留滚动和清行指令。组件缺失或无法加载时，Windows 11 可使用系统控制台。Windows 10 需要随附组件才能转发滚轮事件，请重新安装以修复组件。
 3. 在“快捷方式”页选择“添加桌面快捷方式”和“添加到开始菜单”。首次安装默认勾选两项，覆盖安装沿用上次选择，旧安装按已有快捷方式恢复选择。卸载会清理 Cage 创建的快捷方式。
 4. 从选中的快捷方式启动 Cage。如果 C 盘空间有限，在初始化界面的“存储目录”中选择其他磁盘的专用空文件夹，再导入代理并启动环境；已有环境也可以从设置迁移。见[选盘与迁移步骤](getting-started.md#选择环境存储位置)。
 
