@@ -21,6 +21,7 @@
     "exportTheme",
     "focusWindow",
     "importTheme",
+    "menuBarIcon",
     "notificationStatus",
     "openNotificationSettings",
     "quitNow",
@@ -36,5 +37,10 @@
     "uploadHostFiles",
     "workbenchReady"
   ],
-  "unsupported": {}
+  "unsupported": {
+    "menuBarIcon": {
+      "windows": "The macOS menu bar is specific to AppKit. Windows already has its own system tray menu.",
+      "linux": "The macOS menu bar is specific to AppKit and has no equivalent in the GTK shell."
+    }
+  }
 }

@@ -70,6 +70,42 @@ function SettingRow({ label, description, children }) {
     </div>
   );
 }
+function MenuBarIconSetting() {
+  const tr = useTranslation();
+  const [enabled, setEnabled] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    // A newer workbench can be opened in a shell without this action.
+    native("menuBarIcon").then(setEnabled, () => {});
+  }, []);
+  const toggle = async (next) => {
+    setSaving(true);
+    setError("");
+    setEnabled(next);
+    try { setEnabled(await native("menuBarIcon", { enabled: next })); }
+    catch (e) { setEnabled(enabled); setError(e.message); }
+    finally { setSaving(false); }
+  };
+  if (typeof enabled !== "boolean") return null;
+  const label = tr("在菜单栏显示 Cage 图标");
+  return <>
+    <SettingRow label={label}>
+      <label className="appearance-switch">
+        <input
+          type="checkbox"
+          role="switch"
+          aria-label={label}
+          checked={enabled}
+          disabled={saving}
+          onChange={event => toggle(event.target.checked)}
+        />
+      </label>
+    </SettingRow>
+    {error && <div className="error-message" role="alert">{error}</div>}
+  </>;
+}
+
 function FontSizeInput({ label, value, min, onChange }) {
   const [text, setText] = useState(String(value));
   useEffect(() => setText(String(value)), [value]);
@@ -865,6 +901,7 @@ export function AppearanceSettings() {
               </button>
             </div>
           </div>
+          {isMac && nativeAvailable() && <MenuBarIconSetting />}
         </div>
       </fieldset>
       {(error || syncError) && (
