@@ -18,33 +18,56 @@ type Notifications struct {
 }
 
 type NotificationListener interface {
-	OnTask(kind, sessionID, status string)
+	OnTask(kind, sessionID, status string, occurredMS int64)
 }
 
-func (c *Client) Notifications() *Notifications {
+// Android retains the last batch delivered on its main thread. Its cursor is
+// independent of any later in-flight read and belongs to this connection only.
+type NotificationBatch struct {
+	Status int
+	client *Client
+	cursor mobilelink.NotificationCursor
+	events []mobilelink.TaskEvent
+}
+
+func (c *Client) Notifications(previous *NotificationBatch) *Notifications {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Notifications{ctx: ctx, cancel: cancel, client: c}
+	n := &Notifications{ctx: ctx, cancel: cancel, client: c}
+	if previous != nil && previous.client == c {
+		n.cursor = previous.cursor
+	}
+	return n
 }
 
 // Poll is called serially on one background worker. Close may run concurrently.
-func (n *Notifications) Poll(listener NotificationListener) (int, error) {
+func (n *Notifications) Poll() (*NotificationBatch, error) {
 	ctx, cancel := context.WithTimeout(n.ctx, 35*time.Second)
 	defer cancel()
 	reply, err := n.client.native.Do(ctx, http.MethodGet, n.cursor.Path(), nil)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	events, err := n.cursor.Read(reply)
 	if err != nil {
-		return 0, err
+		return nil, err
+	}
+	return &NotificationBatch{Status: reply.Status, client: n.client, cursor: n.cursor, events: events}, nil
+}
+
+// Deliver only the latest state of each session, in sequence order. In
+// particular a completed turn must not first ring for an obsolete approval.
+func (b *NotificationBatch) Deliver(listener NotificationListener) {
+	events := b.events
+	b.events = nil
+	last := make(map[string]uint64)
+	for _, ev := range events {
+		last[ev.SessionID] = ev.Seq
 	}
 	for _, ev := range events {
-		if err := ctx.Err(); err != nil {
-			return 0, err
+		if last[ev.SessionID] == ev.Seq {
+			listener.OnTask(ev.Kind, ev.SessionID, ev.Status, ev.OccurredMS)
 		}
-		listener.OnTask(ev.Kind, ev.SessionID, ev.Status)
 	}
-	return reply.Status, nil
 }
 
 func (n *Notifications) Close() { n.cancel() }
