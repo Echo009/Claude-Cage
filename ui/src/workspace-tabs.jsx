@@ -20,9 +20,9 @@ import { dropAfter, tabName } from "./workspace-state.mjs";
 import { AgentIcon } from "./agent-icon";
 import { useTranslation } from "./interface-language.mjs";
 
-export function TabIcon({ kind, favicon, agent, accountNumber, size = 16 }) {
+export function TabIcon({ kind, favicon, agent, accountNumber, status, label, size = 16 }) {
   const [failed, setFailed] = useState("");
-  if (kind === "terminal" && agent) return <AgentIcon accountNumber={accountNumber} size={Math.max(20, size)} />;
+  if (kind === "terminal" && agent) return <AgentIcon accountNumber={accountNumber} status={status} label={label} size={Math.max(20, size)} />;
   if (kind === "terminal") return <TerminalSquare size={Math.max(20, size)} />;
   if (kind === "editor") return <FileCode2 size={size} />;
   if (typeof favicon === "string" && favicon.length <= 8192 &&
@@ -243,6 +243,14 @@ export function PaneTabs({ tabs, active, label, title, onSelect, onReorder }) {
   </div>;
 }
 
+function sessionStatus(tab, opening, tr) {
+  if (!tab.cli_session_id || tab.closed || tab.sessionRunningElsewhere || tab.sessionPaused || opening) return {};
+  if (tab.sessionAwaitingApproval) return { status: "approval", label: tr("Claude Code 等待确认") };
+  if (tab.sessionActive) return { status: "running", label: tr("会话正在运行") };
+  if (tab.historySession) return { status: "history", label: tr("历史会话") };
+  return { status: "open", label: tr("会话已打开") };
+}
+
 export function WorkspaceTabs({
   tabs,
   saved,
@@ -315,6 +323,7 @@ export function WorkspaceTabs({
           const runningNotice = tr(tab.sessionClaudeDesktop
             ? "Claude Desktop 占用中，请先在 Claude Desktop 中退出此会话再接续"
             : "其他窗口占用中，退出原会话后可接续");
+          const { status, label: statusLabel } = sessionStatus(tab, opening, tr);
           const OwnerIcon = tab.sessionClaudeDesktop ? Monitor : TerminalSquare;
           const openError = tab.historySession && sessionOpenError?.id === tab.cli_session_id ? sessionOpenError.message : "";
           const errorID = `session-open-error-${tab.cli_session_id}`;
@@ -331,7 +340,7 @@ export function WorkspaceTabs({
                 className={tab.historySession ? "sidebar-session" : undefined}
                 aria-busy={opening || undefined}
                 aria-describedby={openError ? errorID : undefined}
-                aria-description={tab.sessionPaused ? tr("已暂停") : runningElsewhere ? runningNotice : undefined}
+                aria-description={tab.sessionPaused ? tr("已暂停") : runningElsewhere ? runningNotice : statusLabel}
                 aria-label={tab.claudeLabel ? `${title} · ${tab.claudeLabel}` : title}
                 aria-selected={tab.historySession ? undefined : tab.id === active}
                 aria-keyshortcuts={[
@@ -345,7 +354,7 @@ export function WorkspaceTabs({
                     : -1
                 }
                 disabled={tab.historySession ? busy || opening || runningElsewhere : !ready && tab.kind !== "terminal"}
-                title={runningElsewhere ? `${title}\n${runningNotice}` : tab.url ? `${title}\n${tab.url}` : [title, tab.claudeAccountNumber && tr("账号 {0}", tab.claudeAccountNumber), tab.claudeLabel, tab.sessionWorktree && tr("工作树 {0}", tab.sessionWorktree)].filter(Boolean).join(" · ")}
+                title={runningElsewhere ? `${title}\n${runningNotice}` : tab.url ? `${title}\n${tab.url}` : [title, statusLabel, tab.claudeAccountNumber && tr("账号 {0}", tab.claudeAccountNumber), tab.claudeLabel, tab.sessionWorktree && tr("工作树 {0}", tab.sessionWorktree)].filter(Boolean).join(" · ")}
                 onClick={() => onSelect(tab.id)}
                 onContextMenu={(event) => showMenu(tab, event)}
                 onKeyDown={(event) => {
@@ -395,7 +404,7 @@ export function WorkspaceTabs({
               >
                 <TabIcon kind={tab.kind} favicon={tab.favicon} size={15}
                   agent={tab.terminalKind === "claude" || tab.terminalKind === "claude-login" || Boolean(tab.cli_session_id) || Boolean(tab.claude_account_id)}
-                  accountNumber={tab.claudeAccountNumber} />
+                  accountNumber={tab.claudeAccountNumber} status={status} label={statusLabel} />
                 <span>{title}</span>
                 {tab.claudeLabel && <small className="claude-tab-profile">{tab.claudeLabel}</small>}
                 {tab.sessionWorktree && <small className="session-worktree-label">{tr("工作树 {0}", tab.sessionWorktree)}</small>}
@@ -404,8 +413,8 @@ export function WorkspaceTabs({
                 {tab.kind === "terminal" && !tab.historySession && (tab.closed
                   ? <small className="terminal-state-label">{tr("已结束")}</small>
                   : tab.host_input && <small className="terminal-state-label">{tr("本机控制")}</small>)}
-                {!tab.sessionPaused && (opening || tab.sessionActive && !runningElsewhere) &&
-                  <LoaderCircle size={13} className="spin session-activity" role="img" aria-label={opening ? tr("正在打开会话") : tr("会话正在运行")} />}
+                {!tab.sessionPaused && opening &&
+                  <LoaderCircle size={13} className="spin session-activity" role="img" aria-label={tr("正在打开会话")} />}
               </button>
               {runningElsewhere &&
                 <span className="session-owner" role="img" aria-label={runningNotice} tabIndex={0}>

@@ -2173,6 +2173,8 @@ svg {
 .tab-pin {
   margin-left: auto;
 }
+.sidebar-tab > button svg.agent-icon[data-status="running"] { color: var(--success); }
+.sidebar-tab > button svg.agent-icon[data-status="approval"] { color: var(--warning); }
 .session-activity { margin-left: auto; flex: none; }
 .tab-pin + .session-activity { margin-left: 0; }
 .sidebar-tab.session-occupied { --session-owner-size: 26px; }
@@ -2235,7 +2237,7 @@ svg {
   pointer-events: auto;
   opacity: 1;
 }
-.sidebar-tab:is(:hover, :focus-within, :has([aria-expanded="true"])) > button > :is(small, .tab-pin, button:not([aria-busy="true"]) > .session-activity) {
+.sidebar-tab:is(:hover, :focus-within, :has([aria-expanded="true"])) > button > :is(small, .tab-pin) {
   display: none;
 }
 .terminal-row-actions > button {

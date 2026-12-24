@@ -236,14 +236,13 @@ func TestImportedCLIUUIDIsIndependentOfPublicSessionID(t *testing.T) {
 	}
 }
 
-func TestArchivedCLIHistoryIsNotRediscovered(t *testing.T) {
-	s, id, project := metadataFixture(t)
-	home, _ := filepath.EvalSymlinks(t.TempDir())
+func discoverySSHWithoutExternalAgents(t *testing.T, s *Server, home string) {
+	t.Helper()
 	bin := filepath.Join(home, "bin")
 	if err := os.MkdirAll(bin, 0700); err != nil {
 		t.Fatal(err)
 	}
-	// This archived history has no live CLI process. Keep the real discovery
+	// Report no external CLI processes. Keep the real discovery
 	// helper and SSH path independent of a developer's installed Claude CLI.
 	cli := "#!/bin/sh\n[ \"$#\" -eq 2 ] && [ \"$1\" = agents ] && [ \"$2\" = --json ] || exit 64\nprintf '[]\\n'\n"
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(cli), 0700); err != nil {
@@ -253,6 +252,12 @@ func TestArchivedCLIHistoryIsNotRediscovered(t *testing.T) {
 		t.Fatal(err)
 	}
 	mobileTestSSH(t, s, home, []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "CLAUDE_CONFIG_DIR=" + filepath.Join(home, ".claude")})
+}
+
+func TestArchivedCLIHistoryIsNotRediscovered(t *testing.T) {
+	s, id, project := metadataFixture(t)
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	discoverySSHWithoutExternalAgents(t, s, home)
 	record, err := s.mobileCLI.record(s.profile, id)
 	if err != nil {
 		t.Fatal(err)
@@ -438,6 +443,60 @@ func testMissingCLIHistory(t *testing.T, managed bool) {
 	if _, err := os.Stat(history); err != nil {
 		t.Fatal("history removed", err)
 	}
+}
+
+func TestSidebarTracksOnlyCurrentApprovals(t *testing.T) {
+	s, id, project := metadataFixture(t)
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	config := filepath.Join(home, ".claude")
+	discoverySSHWithoutExternalAgents(t, s, home)
+	record, err := s.mobileCLI.record(s.profile, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ready = true
+	state := map[string]any{"config": config, "workspace": guestPath(project), "cli_id": record.CLIID, "pid": os.Getpid(), "busy": true}
+	channelPath := filepath.Join(home, ".local/share/workbench/cli-channels", uuid.NewString(), "state.json")
+	approval := []map[string]string{{"id": uuid.NewString(), "input": "mobile-approved.txt"}}
+	checkSidebar := func(waiting bool) {
+		t.Helper()
+		if err := writePrivate(channelPath, state); err != nil {
+			t.Fatal(err)
+		}
+		s.invalidateConversationDiscovery()
+		list := request(s, "GET", "/api/cli/sessions", s.origin, "", true)
+		var rows struct {
+			Sessions []struct {
+				ID               string `json:"id"`
+				AwaitingApproval bool   `json:"awaiting_approval"`
+			} `json:"sessions"`
+		}
+		if list.Code != 200 || json.Unmarshal(list.Body.Bytes(), &rows) != nil || len(rows.Sessions) != 1 ||
+			rows.Sessions[0].ID != id || rows.Sessions[0].AwaitingApproval != waiting {
+			t.Fatalf("sidebar waiting=%t, got %d %s", waiting, list.Code, list.Body.String())
+		}
+		if strings.Contains(list.Body.String(), "mobile-approved.txt") {
+			t.Fatal("session list included approval details")
+		}
+	}
+	state["approvals"] = approval
+	checkSidebar(true) // A new terminal can require approval before its first history row.
+	history := filepath.Join(config, "projects", "example", record.CLIID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(history), 0700); err != nil {
+		t.Fatal(err)
+	}
+	row, err := json.Marshal(map[string]any{"uuid": uuid.NewString(), "cwd": guestPath(project), "type": "user", "message": map[string]string{"content": "new task"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(history, append(row, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checkSidebar(true)
+	delete(state, "approvals")
+	checkSidebar(false)
+	state["approvals"], state["closed"] = approval, true
+	checkSidebar(false)
 }
 
 func TestDiscoveryRunningStateUpdatesCatalogAndClearsMissingHistory(t *testing.T) {

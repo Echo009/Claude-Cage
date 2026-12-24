@@ -335,6 +335,7 @@ func (s *Server) mobileSessions(w http.ResponseWriter, r *http.Request) {
 	if !ready || notice != "" {
 		for i := range sessions {
 			sessions[i].Active = false
+			sessions[i].AwaitingApproval = false
 			sessions[i].Paused = false
 		}
 	}

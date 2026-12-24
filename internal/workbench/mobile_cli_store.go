@@ -46,6 +46,8 @@ type mobileSummary struct {
 	Deleting      bool      `json:"deleting,omitempty"`
 	Revision      uint64    `json:"revision"`
 	UpdatedAt     time.Time `json:"updated_at"`
+
+	AwaitingApproval bool `json:"awaiting_approval,omitempty"`
 }
 type mobileTurn struct {
 	Tools       []cliconversation.ToolActivity `json:"tools,omitempty"`
@@ -148,6 +150,7 @@ type mobileCLIStore struct {
 	catalog    map[string]mobileSummary
 	running    map[string]bool // Fresh guest process observation, never restored from disk.
 	desktop    map[string]bool // Claude Desktop ownership from the same live observation.
+	waiting    map[string]bool // Live approvals are never restored from disk.
 	generation string
 }
 
@@ -284,13 +287,16 @@ func (m *mobileCLIStore) summaries(profile string, granted map[string]bool, arch
 		m.catalog = catalog
 	}
 	for id, summary := range m.catalog {
+		waiting := m.running[id] && m.waiting[id]
 		if run := m.active[id]; run != nil {
 			summary = run.record.summary()
 			summary.Active = run.record.turnActive()
+			waiting = run.pending != nil && run.pending.ctx.Err() == nil
 		}
 		summary.Running = m.running[id]
 		summary.Paused = summary.Running && summary.Paused && !summary.Archived
 		summary.ClaudeDesktop = summary.Running && m.desktop[id]
+		summary.AwaitingApproval = waiting && summary.Active && !summary.Paused && !summary.Archived
 		if granted[summary.Workspace] && !summary.Deleted && summary.Archived == archived {
 			if summary.CustomTitle != "" {
 				summary.Title = summary.CustomTitle

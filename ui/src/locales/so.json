@@ -340,6 +340,8 @@
   "会停止当前环境并恢复上次应用前的设置。已经结束的终端进程无法恢复。": "Tani waxay joojin doontaa deegaanka hadda waxayna soo celin doontaa dejintii ka horreysay dabaqiddii u dambaysay. Process-yada terminal-ka ee dhammaaday dib looma soo celin karo.",
   "会话列表暂未更新": "Liiska fadhiyada weli lama cusboonaysiin",
   "会话历史保留": "Taariikhda fadhiyada waa la hayaa",
+  "历史会话": "Kulan hore",
+  "会话已打开": "Kulanku wuu furan yahay",
   "会话正在运行": "Fadhigu wuu socdaa",
   "会话筛选": "Shaandhaynta fadhiyada",
   "会话绑定": "Xidhidhka fadhiga",

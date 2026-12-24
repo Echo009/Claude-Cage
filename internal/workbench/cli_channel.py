@@ -208,6 +208,13 @@ def terminal_status(state):
     return status
 
 
+def session_activity(state, status):
+    # Pending tool requests count as active for sorting. Session listings
+    # carry only the flag, not the tool input or the approval identifier.
+    waiting = status == "running" and bool(state.get("approvals"))
+    return {"active": waiting or (status == "running" and bool(state.get("busy"))), "awaiting_approval": waiting}
+
+
 def any_paused(rows):
     return any(process_status(row.get("pid")) == "paused" for row in rows)
 
@@ -625,7 +632,7 @@ def view(config, session_id, path=None):
         notice = "Cage 默认环境的通道配置未能更新，请在电脑更新环境组件。"
     return {"cli_id": session_id, "config": str(config), "connection": "" if external else connection, "external_running": external, "native_ccs_unverified": bool(state.get("native_ccs_unverified")),
             "workspace": workspace or state.get("workspace", ""), "title": title or queued_title or "Claude Code",
-            "updated_at": modified, "turns": turns, "running": running, "paused": status == "paused", "active": bool(managed and (state.get("busy") or state.get("approvals"))), "channel_ready": bool(channel), "can_send": bool(channel and not state.get("resume_task")), "has_history": has_history, "history_truncated": shortened,
+            "updated_at": modified, "turns": turns, "running": running, "paused": status == "paused", **session_activity(state, managed_status), "channel_ready": bool(channel), "can_send": bool(channel and not state.get("resume_task")), "has_history": has_history, "history_truncated": shortened,
             "connection_notice": "" if channel else notice, "account_failure": state.get("account_failure", ""),
             "resume_pending": bool(state.get("resume_task")), "native_history": native_history}
 
@@ -788,7 +795,7 @@ def discover(request):
             sessions.append({"cli_id": session_id, "config": config_name, "connection": "" if external else connection, "external_running": external,
                              "workspace": workspace, "title": title or "Claude Code", "updated_at": info.st_mtime,
                              "running": process["running"] or status != "exited", "paused": status == "paused" or (external and process["paused"]), "claude_desktop": process["claude_desktop"],
-                             "active": bool(status == "running" and (state.get("busy") or state.get("approvals")))})
+                             **session_activity(state, status)})
             found.add(session_id)
         stale = set(summaries) - current
         for key in stale:
