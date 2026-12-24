@@ -443,7 +443,10 @@ func normalizeAccountAvatar(value string) (string, error) {
 	if err != nil || len(b) > maxBytes {
 		return "", errors.New("头像图片无效")
 	}
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(b))
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(b))
+	if err == nil && format != "jpeg" && format != "png" {
+		return "", errors.New("请选择 PNG 或 JPEG 图片")
+	}
 	if err != nil || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 4096 || cfg.Height > 4096 || cfg.Width*cfg.Height > 8_000_000 {
 		return "", errors.New("头像图片尺寸无效或过大")
 	}

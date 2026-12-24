@@ -111,6 +111,11 @@ func TestLocalAccountProfileAndAvatarPersistWithoutRekey(t *testing.T) {
 	if !bytes.Equal(before, after) {
 		t.Fatal("profile edit changed credential key")
 	}
+	// Registering additional decoders for message previews must not widen
+	// the PNG/JPEG profile photo picker.
+	if err := a.updateProfile("山雀", "data:image/png;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="); err == nil {
+		t.Fatal("GIF labelled as PNG accepted as avatar")
+	}
 	if err := a.updateProfile("山雀", "data:image/svg+xml;base64,PHN2Zy8+"); err == nil {
 		t.Fatal("active content accepted as avatar")
 	}

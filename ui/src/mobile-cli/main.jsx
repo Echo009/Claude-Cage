@@ -19,6 +19,7 @@ import { useTranslation } from "../interface-language.mjs";
 import "./mobile.css";
 import { IconHints } from "../icon-hints.jsx";
 import { MessageBody, ToolActivity, TranscriptContext } from "./transcript";
+import { MessageImages } from "./message-images";
 
 const labels = {
 	queued: mobileText("消息已送达"),
@@ -113,11 +114,14 @@ function App() {
     accessGeneration.current++;
     drafts.current.clear();
     setSessionAction(null);
-    if (route().displayID) {
-      const next = {...route(), tool: "code", displayID: ""};
+    // An unlock can restore the conversation, never the previously open image.
+    const next = route();
+    if (next.displayID) {
+      next.tool = "code";
+      next.displayID = "";
       saveRoute(next, false);
-      setCurrent(next);
     }
+    setCurrent(next);
     setGate(error.message); setCatalog(null); setError("");
   }, []);
   useEffect(() => {
@@ -382,6 +386,12 @@ function App() {
               onBack={leaveDisplay} onReopen={() => selectTool(current.tool, false, openBrowserRequest.current?.url)} />
           : session
             ? <Chat key={session} id={session} drafts={drafts.current} ready={catalog.ready} visible={visible} refresh={refresh}
+              preview={current.preview} onPreview={image => {
+                // A Back action should close the viewer without re-opening the
+                // conversation. Keep the image reference out of stored history.
+                saveRoute(current, true);
+                setCurrent({...current, preview:image});
+              }}
               headerSlot={phoneWorkspace ? headerSlot : null}
               onOpenWeb={url => selectTool("browser", true, url)} onDenied={restricted} onMissing={missingSession} onSnapshot={updateSession} onBack={phoneWorkspace ? undefined : () => open(current.project)} />
           : phoneWorkspace
@@ -395,7 +405,7 @@ function App() {
   </main>;
 }
 
-function Chat({ id, drafts, ready, visible, refresh, headerSlot, onOpenWeb, onDenied, onMissing, onSnapshot, onBack }) {
+function Chat({ id, drafts, ready, visible, refresh, preview, onPreview, headerSlot, onOpenWeb, onDenied, onMissing, onSnapshot, onBack }) {
   const tr = useTranslation();
   const [session, setSession] = useState(null);
   const [readError, setReadError] = useState("");
@@ -829,12 +839,16 @@ function Chat({ id, drafts, ready, visible, refresh, headerSlot, onOpenWeb, onDe
       {!session && !readError && <Empty icon={LoaderCircle} title={mobileText("正在读取会话…")} />}
       {session && !session.turns?.length && !showPending && !queue.length && <Empty icon={Terminal} title={mobileText("发送第一条消息")}>{mobileText("Claude Code 会在所选项目中处理你的请求。")}</Empty>}
       <TranscriptContext.Provider value={transcriptContext}>{session?.turns?.map((turn) => <React.Fragment key={turn.id}>
-        <article className="message user" aria-label={mobileText("你的消息")}><MessageBody text={turn.prompt} /></article>
+        <article className="message user" aria-label={mobileText("你的消息")}>
+          {turn.prompt && <MessageBody text={turn.prompt} />}
+          <MessageImages sessionID={id} images={turn.prompt_images} onDenied={onDenied} preview={preview} onPreview={onPreview} />
+        </article>
         <article className="message" aria-label={mobileText("回复")}>
           <ToolActivity tools={turn.tools} />
           {turn.text && <MessageBody text={turn.text} />}
+          <MessageImages sessionID={id} images={turn.images} onDenied={onDenied} preview={preview} onPreview={onPreview} />
           {turn.truncated && <p className="note">{mobileText("本轮输出超过记录上限，仅显示已保存的部分。")}</p>}
-          {!turn.text && !turn.approval && active(turn.status) && <p className="note">{mobileText("等待输出…")}</p>}
+          {!turn.text && !turn.images?.length && !turn.approval && active(turn.status) && <p className="note">{mobileText("等待输出…")}</p>}
           {turn.id === last.id && turn.status === "running" && turn.approval?.id && <Approval
             key={turn.approval.id} approval={turn.approval} busy={busy || session.paused} feedback={approvalFeedback?.id === turn.approval.id ? approvalFeedback : null}
             onDecide={(allow) => decide(turn.id, turn.approval.id, allow)} />}
