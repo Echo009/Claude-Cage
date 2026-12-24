@@ -34,5 +34,5 @@ func (s *Endpoint) InterfaceLanguage(w http.ResponseWriter, r *http.Request) {
 		uilocale.Preference
 		Active string `json:"active"`
 		System string `json:"system"`
-	}{pref, pref.Active(system), system})
+	}{pref, pref.Active(func() string { return system }), system})
 }

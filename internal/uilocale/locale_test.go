@@ -101,3 +101,14 @@ func TestMatchHostDisplayLanguages(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitLanguageDoesNotQueryHost(t *testing.T) {
+	calls := 0
+	system := func() string { calls++; return "zh-CN" }
+	if got := (Preference{Language: "ru"}).Active(system); got != "ru" || calls != 0 {
+		t.Fatalf("explicit language: got %q after %d host queries", got, calls)
+	}
+	if got := (Preference{Language: System}).Active(system); got != "zh-CN" || calls != 1 {
+		t.Fatalf("system language: got %q after %d host queries", got, calls)
+	}
+}

@@ -473,7 +473,7 @@ func TestHostCLILoginUsesGuestBrowserAndSelectsVerifiedAccount(t *testing.T) {
 	call := func(action, selector string) string {
 		t.Helper()
 		var out, stderr bytes.Buffer
-		n, err := cliExchange(ctx, client, hostCLIRequest{Action: action, Account: selector}, strings.NewReader(""), &out, &stderr, nil)
+		n, err := hostCLIMessages(s.profile).cliExchange(ctx, client, hostCLIRequest{Action: action, Account: selector}, strings.NewReader(""), &out, &stderr, nil)
 		if err != nil || n != 0 {
 			t.Fatalf("%s: %v (%d) %s", action, err, n, stderr.String())
 		}
@@ -533,10 +533,10 @@ func TestHostCLILoginDoesNotFallBackWhenAccountBrowserFails(t *testing.T) {
 	}
 	defer client.Close()
 	var out, stderr bytes.Buffer
-	if n, err := cliExchange(ctx, client, hostCLIRequest{Action: "use-account", Account: "#1"}, strings.NewReader(""), &out, &stderr, nil); n != 0 || err != nil {
+	if n, err := hostCLIMessages(s.profile).cliExchange(ctx, client, hostCLIRequest{Action: "use-account", Account: "#1"}, strings.NewReader(""), &out, &stderr, nil); n != 0 || err != nil {
 		t.Fatalf("pin test account: %d %v %s", n, err, stderr.String())
 	}
-	n, err := cliExchange(ctx, client, hostCLIRequest{Action: "login"}, strings.NewReader(""), &out, &stderr, nil)
+	n, err := hostCLIMessages(s.profile).cliExchange(ctx, client, hostCLIRequest{Action: "login"}, strings.NewReader(""), &out, &stderr, nil)
 	if n == 0 || !strings.Contains(stderr.String()+fmt.Sprint(err), "test profile unavailable") {
 		t.Fatalf("login bypassed the selected browser: %d %v %s", n, err, stderr.String())
 	}

@@ -40,7 +40,11 @@ func TestInterfaceLanguageStaysOnDesktopProfile(t *testing.T) {
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Language != language {
 			t.Fatalf("GET language: %d %s", w.Code, w.Body.String())
 		}
-		if want := (uilocale.Preference{Language: language}).Active(response.System); response.Active != want || !uilocale.Valid(response.Active) {
+		want := language
+		if language == uilocale.System {
+			want = response.System
+		}
+		if response.Active != want || !uilocale.Valid(response.Active) {
 			t.Fatalf("GET active language: %+v", response)
 		}
 	}

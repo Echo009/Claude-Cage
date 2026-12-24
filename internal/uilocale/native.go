@@ -14,7 +14,7 @@ type NativeLanguage struct {
 }
 
 func Native(profile string) (NativeLanguage, error) {
-	active := Load(profile).Active(Host())
+	active := Load(profile).Active(Host)
 	var catalogs map[string]json.RawMessage
 	if err := json.Unmarshal(nativeCatalog, &catalogs); err != nil {
 		return NativeLanguage{}, err
