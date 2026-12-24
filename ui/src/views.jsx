@@ -556,6 +556,8 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       onStatus("正在传递剪贴板内容…");
       void enqueue(async () => {
         const { value, error } = await ready;
+        if (error?.name === "NotAllowedError")
+          throw new Error(translate("浏览器未允许读取剪贴板。图片可直接拖入画面；文本可在这里粘贴。"));
         if (error) throw error;
         if (!pasteAllowed()) throw new Error("终端已切换或断开，请重新粘贴");
         let text = value.text || "";
@@ -666,7 +668,10 @@ function OpenedTerminalView({ session, visible, focused = true, onStatus, onCont
       const key = shortcutKey(event);
       const claudeImagePaste = ((session.terminalKind || session.kind) === "claude" || session.cli_session_id) &&
         event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && key === "v";
-      if (claudeImagePaste && nativeAvailable()) {
+      if (claudeImagePaste) {
+        // In a browser Ctrl+V must not reach Claude as a literal ^V. Without
+        // clipboard access, leave the native paste event for onPaste.
+        if (!nativeAvailable() && !navigator.clipboard?.read) return false;
         event.preventDefault();
         receive(readClipboardContent());
         return false;

@@ -12,7 +12,8 @@ for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
         if (!socket.url().includes("/terminals/")) return socket.close();
         socket.onMessage(message => { const value = JSON.parse(message); if (value.type === "input") inputs.push(value.data); });
         socket.send(JSON.stringify({ type: "cli-startup", pending: false }));
-        socket.send(Buffer.from("\x1b[?2004hClaude image paste\r\n> "));
+        const label = socket.url().includes("claude-image") ? "Claude image paste" : "Shell ready";
+        socket.send(Buffer.from(`\x1b[?2004h${label}\r\n> `));
       });
       await page.addInitScript(platform => {
         Object.defineProperty(navigator, "platform", { value: platform });
@@ -92,8 +93,65 @@ for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
     clipboard = { text: "paste after failure" };
     await page.keyboard.press("Control+v");
     await expectInput("\x1b[200~paste after failure\x1b[201~");
+    // Direct browser access has no desktop bridge. Use a real Blob and
+    // canvas conversion without reading the test machine's clipboard.
+    await page.evaluate(png => {
+      delete window.webkit.messageHandlers.cage;
+      delete window.cageNativeBridge;
+      window.browserClipboard = "png";
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+        async read() {
+          const kind = window.browserClipboard;
+          if (kind === "denied") throw new DOMException("clipboard test denied", "NotAllowedError");
+          const type = kind === "png" ? "image/png" : "text/plain";
+          return [{ types: [type], getType: async () => new Blob([
+            kind === "png" ? Uint8Array.from(atob(png), c => c.charCodeAt(0)) : kind,
+          ], { type }) }];
+        },
+      } });
+    }, png);
+    const before = inputs.join("");
+    await page.keyboard.press("Control+v");
+    await wait(() => images.length === 5 || inputs.join("") !== before);
+    assert.equal(inputs.join(""), before, "browser Ctrl+V reached the CLI as a control byte");
+    assert.equal(images[4].target, "terminal");
+    assert.equal(images[4].id, "claude-image");
+    assert.equal(Buffer.from(images[4].png, "base64").subarray(1, 4).toString(), "PNG");
+    await page.keyboard.press("Enter");
+    release();
+    await expectInput(expected + "\r");
+    await page.evaluate(() => { window.browserClipboard = "denied"; });
+    await page.keyboard.press("Control+v");
+    await page.getByText(/浏览器未允许读取剪贴板/).waitFor({ timeout: 3000 });
+    await page.evaluate(() => { window.browserClipboard = "clipboard text"; });
+    await page.keyboard.press("Control+v");
+    await expectInput("\x1b[200~clipboard text\x1b[201~");
+    // Without the async API, let the browser supply the paste event.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, "clipboard", { value: undefined });
+      const field = document.activeElement;
+      const key = new KeyboardEvent("keydown", { key: "v", code: "KeyV", ctrlKey: true, bubbles: true, cancelable: true });
+      field.dispatchEvent(key);
+      if (key.defaultPrevented) throw new Error("browser paste shortcut was blocked");
+      const data = new DataTransfer();
+      data.setData("text/plain", "text from paste event");
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: data });
+      field.dispatchEvent(event);
+    });
+    await expectInput("\x1b[200~text from paste event\x1b[201~");
+
+    // Ordinary shells keep their own Ctrl+V (quoted insert).
+    await page.unroute("**/api/terminals");
+    await page.getByRole("button", { name: /^在 .* 新建终端$/ }).first().click();
+    await page.getByRole("menuitem", { name: "普通终端", exact: true }).click();
+    await page.locator(".terminal-view:visible .xterm-rows").getByText(/Shell ready/).waitFor({ timeout: 4000 });
+    await page.locator(".terminal-view:visible .xterm-helper-textarea").focus();
+    await page.keyboard.press("Control+v");
+    await expectInput("\x16");
+    assert.equal(images.length, 5);
     assert.deepEqual(errors, []);
-    console.log(`${platform}: native Ctrl+V, primary paste, Edit > Paste, image/Enter ordering and failure recovery passed`);
+    console.log(`${platform}: native and browser Ctrl+V, primary paste, Edit > Paste, image/Enter ordering and failure recovery passed`);
   } catch (error) {
     console.error({ platform, reads, inputs, images: images.length, terminals: state.terminals,
       recentRequests: state.requests.slice(-8), screen: await page.locator(".terminal-view").allTextContents(), errors });
