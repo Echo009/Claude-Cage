@@ -201,6 +201,25 @@ function Test-InstallerTransaction {
 }
 try {
     if ($InstallerSmoke) { Test-InstallerTransaction }
+    # No files to delete (#832). Personal folders can still move, and new
+    # content written to the backup during installation must survive cleanup.
+    $scenario = Join-Path $root 'empty-file-transfer'
+    $old = Join-Path $scenario 'previous'; $stage = Join-Path $scenario 'staged'; $receipt = Join-Path $scenario 'receipt.json'
+    Write-File (Join-Path $old 'projects/work.txt') 'saved work'
+    App $stage 'new'
+    Prepare $old $stage $receipt
+    Check ((Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).files.Count -eq 0) 'Expected no verified files in this transfer.'
+    $backup = $old + '-backup'
+    [IO.Directory]::Move($old, $backup)
+    Invoke-Helper @('-Operation','move','-Source',$backup,'-Target',$stage,'-Receipt',$receipt)
+    [IO.Directory]::Move($stage, $old)
+    Write-File (Join-Path $backup 'late.txt') 'new work'
+    Invoke-Helper @('-Operation','cleanup','-Source',$backup,'-Target',$old,'-Receipt',$receipt)
+    Check (!(Test-Path -LiteralPath $receipt) -and !(Test-Path -LiteralPath $backup)) 'Empty transfer did not finish.'
+    Check ((Get-Content -LiteralPath (Join-Path $old 'projects/work.txt') -Raw) -eq 'saved work') 'Empty transfer lost a personal folder.'
+    $late = @(Get-ChildItem -LiteralPath (Join-Path $old 'Cage-preserved-files') -Filter 'late.txt' -File -Recurse)
+    Check ($late.Count -eq 1 -and (Get-Content -LiteralPath $late[0].FullName -Raw) -eq 'new work') 'Empty transfer lost a concurrent file.'
+
     # A new install has no backup path or existing ownership manifest.
     $scenario = Join-Path $root 'first-install'
     $old = Join-Path $scenario 'empty-destination'; $stage = Join-Path $scenario 'staged'; $receipt = Join-Path $scenario 'receipt.json'

@@ -516,7 +516,9 @@ if ($Operation -eq 'prepare') {
     $diagnosticStep = 'verifying_previous_file_ownership'
     $transfer = Get-Content -LiteralPath $Receipt -Raw -Encoding UTF8 | ConvertFrom-Json
     $deleted = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $actual = @(Read-Tree $Source @($transfer.files.path) | Where-Object { !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | ForEach-Object { Relative-Path $Source $_.FullName })
+    # Expanding .path directly on an empty array passes a single null path.
+    $knownPaths = @(foreach ($entry in $transfer.files) { $entry.path })
+    $actual = @(Read-Tree $Source $knownPaths | Where-Object { !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | ForEach-Object { Relative-Path $Source $_.FullName })
     foreach ($entry in $transfer.files) {
         if ($entry.path -notin $actual) { continue }
         try {
