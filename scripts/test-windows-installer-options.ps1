@@ -45,11 +45,11 @@ Section
   ; Run once, without launching the application or writing its settings.
   IfFileExists "${REPORT}.shell" done
   !insertmacro SelectNativePowerShell
-  nsExec::ExecToStack '"$CagePowerShell" -NoProfile -NonInteractive -Command "[IntPtr]::Size"'
+  ; Use the process exit code so the console code page cannot change the result.
+  nsExec::Exec '"$CagePowerShell" -NoProfile -NonInteractive -Command "exit ([IntPtr]::Size)"'
   Pop $0
-  Pop $1
   FileOpen $2 "${REPORT}.shell" w
-  FileWrite $2 "$0|$1"
+  FileWrite $2 "$0"
   FileClose $2
   done:
 SectionEnd
@@ -68,7 +68,7 @@ SectionEnd
     Check-InstallerOptions '/S /UPDATE /DESKTOPSHORTCUT=0 /STARTMENUSHORTCUT=1 /DIAGNOSTICS="D:\Test Folder\report.json" /D=D:\Cage Builds\Cage' 0 '^D:\\Cage Builds\\Cage\|0\|1\|1\|D:\\Test Folder\\report\.json\|$'
     $shell = (Get-Content -LiteralPath "$report.shell" -Raw).Trim()
     $nativeSize = if ([Environment]::Is64BitOperatingSystem) { 8 } else { 4 }
-    if ($shell -ne "0|$nativeSize") { throw "NSIS failed to run native Windows PowerShell (exit and pointer size: $shell)." }
+    if ($shell -ne "$nativeSize") { throw "NSIS expected a $nativeSize-byte PowerShell process, got exit code $shell." }
     Write-Host "NSIS ran native Windows PowerShell ($nativeSize byte pointers)."
     Check-InstallerOptions '/S /STARTMENUSHORTCUT=0 /DESKTOPSHORTCUT=1' 0 '^\|1\|0\|0\|\|$'
     Check-InstallerOptions '/S /UPDATE /D=D:\Cage /DESKTOPSHORTCUT=0 /STARTMENUSHORTCUT=0' 2 '/D= must be the last option'
