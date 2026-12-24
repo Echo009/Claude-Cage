@@ -104,7 +104,7 @@ try {
       install,
       installWindowsDesktop() {
         Object.defineProperty(navigator, "platform", { configurable: true, value: "Win32" });
-        rfb.sendKey = guestKeys(rfb.sendKey.bind(rfb)).sendKey;
+        rfb.sendKey = guestKeys(rfb.sendKey.bind(rfb), { hostRepeat: true }).sendKey;
         window.cageNativeIMEAvailable = false;
         this.syncs = 0;
         Object.assign(options, {
@@ -573,6 +573,33 @@ try {
     ], side + " must be released before plain Backspace");
     await clear();
   }
+  // A key released over the address bar never returns to the noVNC target.
+  for (const leave of ["address", "deactivate"]) {
+    await target.focus();
+    await page.keyboard.down("Shift");
+    await page.keyboard.down("KeyZ");
+    if (leave === "address") await page.getByLabel("本机地址栏").focus();
+    else await page.evaluate(() => probe.input.deactivate());
+    const held = await keys();
+    assert.deepEqual(held.filter(k => k.sym === 0x5a).map(k => k.down), [1, 0], leave);
+    assert.deepEqual(held.filter(k => k.sym === 0xffe1).map(k => k.down), [1, 0], leave);
+    await page.keyboard.up("KeyZ");
+    await page.keyboard.up("Shift");
+    assert.deepEqual(await keys(), held, "late releases must not release a key twice");
+    await clear();
+  }
+  await target.focus();
+  for (const [code, sym] of [["ShiftLeft", 0xffe1], ["ShiftRight", 0xffe2]]) {
+    await target.evaluate((node, code) => {
+      node.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift", code,
+        location: code === "ShiftLeft" ? 1 : 2, shiftKey: true }));
+    }, code);
+    await page.keyboard.press("z");
+    assert.deepEqual(await keys(), [
+      { sym, down: 1 }, { sym, down: 0 }, { sym: 0x7a, down: 1 }, { sym: 0x7a, down: 0 },
+    ], code + " lost keyup must not affect the next unshifted letter");
+    await clear();
+  }
   await page.evaluate(() => probe.input.dispose());
   assert.deepEqual(errors, []);
   console.log(
@@ -585,6 +612,7 @@ try {
           "modifier release on blur, native deactivation, hide and queued transfer failure",
           "Desktop Cyrillic copy, paste, select all, undo and a lost Windows key release",
           "Shift+Enter and native modifier recovery",
+          "lost Shift keyup and remote keys released on focus changes",
           "English input",
           "fullwidth question mark and punctuation",
           "English question mark and modifier release",

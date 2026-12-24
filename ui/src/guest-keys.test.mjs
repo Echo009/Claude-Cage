@@ -5,7 +5,7 @@ import { guestKeys } from "./guest-keys.mjs";
 const SHIFT = [0xffe1, "ShiftLeft"], CONTROL = [0xffe3, "ControlLeft"];
 
 // A clock the test advances by hand.
-function setup() {
+function setup(hostRepeat = false) {
   const sent = [], pending = [];
   let now = 0, next = 1;
   const timers = {
@@ -23,7 +23,7 @@ function setup() {
     }
     now = end;
   };
-  const keys = guestKeys((keysym, code, down) => sent.push([keysym, code, down]), timers);
+  const keys = guestKeys((keysym, code, down) => sent.push([keysym, code, down]), { timers, hostRepeat });
   return { keys, sent, advance, waiting: () => pending.length };
 }
 
@@ -169,4 +169,21 @@ test("stopping ends a repeat and forgets held keys", () => {
   assert.deepEqual(sent.at(-1), [0xff08, "Backspace", false]);
   keys.sendKey(0xff08, "Backspace", true);
   assert.deepEqual(sent.at(-1), [0xff08, "Backspace", true]);
+});
+
+test("Windows repeats only delivered key presses even if keyup is delayed or lost", () => {
+  const { keys, sent, advance } = setup(true);
+  const z = [0x7a, "KeyZ"];
+  keys.sendKey(...z, true);
+  advance(1800);
+  assert.deepEqual(sent, [[...z, true]]);
+  keys.sendKey(...z, true);
+  keys.sendKey(...z, true);
+  keys.sendKey(...z, false);
+  advance(2000);
+  assert.deepEqual(sent.slice(1), [[...z, true], [...z, true], [...z, false]]);
+  keys.sendKey(...SHIFT, true);
+  keys.sendKey(...SHIFT, true);
+  keys.sendKey(...SHIFT, false);
+  assert.deepEqual(sent.slice(4), [[...SHIFT, true], [...SHIFT, false]]);
 });

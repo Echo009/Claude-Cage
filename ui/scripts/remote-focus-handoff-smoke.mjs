@@ -137,10 +137,22 @@ try {
       assert.equal(keys().some(key => key.symbol === 0xffea), false, "AltGr must not open the Firefox menu");
       assert.deepEqual([...held], []);
       assert.deepEqual(clipboardWrites, []);
+
+      // Win32 sends one keydown for each repeat. Leave before the editor
+      // returns keyup and check the RFB wire before WebView2 regains focus.
+      const z = { kind: "keydown", key: "z", code: "KeyZ", textKey: true };
+      await emit(z);
+      await emit({ ...z, repeat: true });
+      await emit({ ...z, repeat: true });
     }
     if (interruption === "shortcut") await page.keyboard.down("Control");
     available = false;
     await until(() => finishHandoff);
+    if (interruption === "none") {
+      const zEvents = () => display.stats.keys.filter(key => key.symbol === 122).map(key => Boolean(key.down));
+      await until(() => zEvents().includes(false));
+      assert.deepEqual(zEvents(), [true, true, true, false], "repeats follow Win32 and stop on editor handoff");
+    }
     // Simulate WebView2's automatic DOM focus when the native control hides.
     await sidebar.focus();
     if (interruption === "shortcut") {
@@ -169,7 +181,7 @@ try {
     }
   }
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ result: "PASS", checks: ["native phrase inserted once", "AltGr text without Ctrl or a lone Alt", "queued Pinyin retains latest update and commit", "temporary blur restores remote focus", "held Ctrl then O cancels a late handoff", "native workbench command cancels a late handoff"] }));
+  console.log(JSON.stringify({ result: "PASS", checks: ["Win32 repeats and release on handoff", "native phrase inserted once", "AltGr text without Ctrl or a lone Alt", "queued Pinyin retains latest update and commit", "temporary blur restores remote focus", "held Ctrl then O cancels a late handoff", "native workbench command cancels a late handoff"] }));
 } finally {
   await browser.close();
   await display.close();
