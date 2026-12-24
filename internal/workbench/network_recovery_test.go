@@ -272,6 +272,48 @@ func TestNetworkRecoveryPressureDeferralIsBounded(t *testing.T) {
 	s.jobs.close()
 }
 
+// #1951: a due recheck runs under host pressure only when the latest probe
+// itself shows a calm guest. Missing or older evidence keeps the bounded wait.
+func TestNetworkRecoveryHostPressureNeedsCurrentCalmGuestToProceed(t *testing.T) {
+	calm := &cage.ResourceSample{Total: 8 << 30, Available: 6 << 30}
+	for _, tc := range []struct {
+		name     string
+		observed time.Duration // relative to UpdatedAt
+		guest    *cage.ResourceSample
+		pressure bool
+		next     time.Duration
+		wantJob  bool
+	}{
+		{"calm guest", 0, calm, false, -time.Second, true},
+		{"calm guest before the retry is due", 0, calm, false, time.Minute, false},
+		{"guest pressure", 0, calm, true, -time.Second, false},
+		{"latest probe failed after a calm sample", -3 * time.Second, calm, false, -time.Second, false},
+		{"latest probe failed after a pressured sample", -time.Minute, calm, true, -time.Second, false},
+		{"sample newer than the status", 3 * time.Second, calm, false, -time.Second, false},
+		{"no guest reading", 0, nil, false, -time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, gate := failedMonitoringServer(t)
+			now := time.Now()
+			s.recovery.Next = now.Add(tc.next)
+			status := cage.ResourceStatus{Version: 1, UpdatedAt: now, ObservedAt: now.Add(tc.observed), Guest: tc.guest, Pressure: tc.pressure, HostPressure: true}
+			if err := writePrivate(filepath.Join(s.instanceDir(), "cage-resources.json"), status); err != nil {
+				t.Fatal(err)
+			}
+			s.op.Lock()
+			s.recoverNetwork()
+			job := s.jobs.snapshot()
+			mode := gate.Status().Mode
+			s.jobs.cancelRunning()
+			s.op.Unlock()
+			s.jobs.close()
+			if (job.Running && job.Kind == "network-recovery") != tc.wantJob || mode != cage.GateClosed {
+				t.Fatalf("job = %+v gate = %s, want admitted = %v while gate remains closed", job, mode, tc.wantJob)
+			}
+		})
+	}
+}
+
 func failedMonitoringServer(t *testing.T) (*Server, *cage.EgressGate) {
 	s, gate := grantedToolUpdateServer(t)
 	s.setJobForTest(Job{})
@@ -772,4 +814,75 @@ func TestNetworkRecoveryPressureIncludesFailedAttemptBackoff(t *testing.T) {
 			t.Fatalf("no recheck after %v under continuous guest memory pressure", networkRecoveryPressureLimit)
 		}
 	})
+}
+
+// #1951: the first failed check retries after 30 seconds. Host pressure beside
+// a calm guest neither extends nor shortens that delay.
+func TestNetworkRecoveryBackoffAfterFailureUnderHostPressure(t *testing.T) {
+	type reading struct{ guest, host, probeFailed bool }
+	type step struct {
+		at time.Duration // since the failed check
+		reading
+		wantJob bool
+	}
+	hostOnly := reading{host: true}
+	both := reading{guest: true, host: true}
+	unknown := reading{host: true, probeFailed: true}
+	for _, tc := range []struct {
+		name    string
+		failed  reading
+		message string
+		steps   []step
+	}{
+		{"host pressure stays", hostOnly, "30 秒", []step{
+			{29 * time.Second, hostOnly, false}, {30 * time.Second, hostOnly, true}}},
+		{"host pressure clears early", hostOnly, "30 秒", []step{
+			{10 * time.Second, reading{}, false}, {30 * time.Second, reading{}, true}}},
+		{"guest pressure follows", hostOnly, "30 秒", []step{
+			{30 * time.Second, both, false}, {networkRecoveryPressureLimit - time.Second, both, false}, {networkRecoveryPressureLimit, both, true}}},
+		{"guest pressure eases to host only", both, "客机和主机内存", []step{
+			{10 * time.Second, hostOnly, false}, {30 * time.Second, hostOnly, true}}},
+		{"guest probe keeps failing", unknown, "主机内存", []step{
+			{30 * time.Second, unknown, false}, {networkRecoveryPressureLimit - time.Second, unknown, false}, {networkRecoveryPressureLimit, unknown, true}}},
+		{"guest probe recovers", unknown, "主机内存", []step{
+			{30 * time.Second, unknown, false}, {35 * time.Second, hostOnly, true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := &Server{profile: t.TempDir(), ready: true}
+				s.recovery = networkRecovery{RunID: "pressure"}
+				s.safety.Gate = &cage.GateStatus{RunID: "pressure", Mode: cage.GateClosed}
+				observe := func(r reading) {
+					writeResourcePressure(t, s, r.guest, r.host)
+					if !r.probeFailed {
+						return
+					}
+					status, err := cage.ReadResourceStatus(s.instanceDir())
+					if err != nil {
+						t.Fatal(err)
+					}
+					status.ObservedAt = status.UpdatedAt.Add(-3 * time.Second)
+					if err := writePrivate(filepath.Join(s.instanceDir(), "cage-resources.json"), status); err != nil {
+						t.Fatal(err)
+					}
+				}
+				observe(tc.failed)
+				failedAt := time.Now()
+				_ = s.finishNetworkRecovery(s.recovery, errors.New("browser unavailable"))
+				if message := s.networkRecoveryMessageLocked(failedAt); !strings.Contains(message, tc.message) {
+					t.Fatalf("wait message = %q, want %q", message, tc.message)
+				}
+				s.op.Lock()
+				defer func() { s.jobs.cancelRunning(); s.op.Unlock(); s.jobs.close() }()
+				for _, step := range tc.steps {
+					time.Sleep(time.Until(failedAt.Add(step.at)))
+					observe(step.reading)
+					s.recoverNetwork()
+					if job := s.jobs.snapshot(); (job.Running && job.Kind == "network-recovery") != step.wantJob {
+						t.Fatalf("%v after the failure: job = %+v, want admitted = %v; recovery = %+v", step.at, job, step.wantJob, s.recovery)
+					}
+				}
+			})
+		})
+	}
 }
