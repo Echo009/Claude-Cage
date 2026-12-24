@@ -239,8 +239,8 @@ func checkProxyInput(action string, in proxyInput) error {
 		if in.URL == "" && strings.TrimSpace(in.Content) == "" {
 			return errors.New("缺少 content 或 url：content 填写整份 Clash/Mihomo 配置或节点分享链接文本，url 填写 HTTPS 订阅链接")
 		}
-		if in.URL != "" && !subscriptionURL(in.URL) {
-			return errors.New("订阅需要完整的 HTTPS 网址，不支持地址内用户名和密码")
+		if in.URL != "" && !managedproxy.ValidSubscriptionURL(in.URL) {
+			return errors.New("订阅需要完整的 HTTPS 网址")
 		}
 		if len(in.Content) > managedproxy.MaxImport {
 			return errors.New("配置为空或超过 8 MiB")
@@ -260,7 +260,7 @@ func checkProxyInput(action string, in proxyInput) error {
 			if strings.TrimSpace(in.Name) == "" || len(in.Name) > 100 || in.Interval < 0 || in.Interval > 168 {
 				return errors.New("名称或更新间隔无效")
 			}
-			if in.URL != "" && !subscriptionURL(in.URL) {
+			if in.URL != "" && !managedproxy.ValidSubscriptionURL(in.URL) {
 				return errors.New("订阅需要完整的 HTTPS 网址")
 			}
 		}
@@ -327,11 +327,6 @@ func checkProxyInput(action string, in proxyInput) error {
 	return nil
 }
 
-func subscriptionURL(raw string) bool {
-	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && u.Fragment == ""
-}
-
 var errSubscriptionNeedsHostDownload = errors.New("还没有已应用的 Cage 代理，无法经代理下载订阅；首次导入请勾选“通过主机网络下载这份订阅”（Agent 接口传 host_download: true），或粘贴订阅内容导入")
 
 func (s *Server) subscriptionClient(host bool) (*http.Client, error) {
@@ -354,13 +349,9 @@ func (s *Server) subscriptionClient(host bool) (*http.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &http.Client{Transport: &http.Transport{Proxy: nil, DialContext: e.DialContext}, Timeout: 30 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if len(via) >= 3 || r.URL.Scheme != "https" || r.URL.User != nil {
-			return errors.New("订阅重定向被拒绝")
-		}
-		return nil
-	}}, nil
+	return managedproxy.SubscriptionClient(&http.Transport{Proxy: nil, DialContext: e.DialContext}), nil
 }
+
 func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64) (result error) {
 	// A later manual mutation supersedes any outstanding confirmation.
 	// Automatic refreshes compare the source timestamp and applied revision below.
@@ -522,11 +513,10 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 		if strings.TrimSpace(in.Name) == "" || len(in.Name) > 100 || in.Interval < 0 || in.Interval > 168 {
 			return errors.New("名称或更新间隔无效")
 		}
-		p.Sources[index].Name = strings.TrimSpace(in.Name)
+		p.Sources[index].Name = managedproxy.SourceDisplayName(in.Name)
 		p.Sources[index].Interval = in.Interval
 		if in.URL != "" {
-			u, e := url.Parse(in.URL)
-			if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			if !managedproxy.ValidSubscriptionURL(in.URL) {
 				return errors.New("订阅需要完整的 HTTPS 网址")
 			}
 			p.Sources[index].URL = in.URL

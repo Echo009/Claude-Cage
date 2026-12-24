@@ -291,7 +291,7 @@ func (s *Store) clearRoute() {
 }
 
 func (s *Store) importSource(name, rawURL string, data []byte, id string, interval int, usage string, dropRoute bool) (int, error) {
-	name = strings.TrimSpace(name)
+	name = SourceDisplayName(name)
 	if name == "" || len(name) > 100 {
 		return 0, errors.New("请填写 1–100 字节的来源名称")
 	}

@@ -135,6 +135,18 @@ try {
   await drop([{ name: "slow.yaml", content: yaml }]);
   await expectText(region.getByRole("status"), "正在读取");
   await page.getByRole("button", { name: "订阅链接", exact: true }).click();
+  const existingName = await name.inputValue();
+  await name.fill("https://account:token@sub.example.org/private");
+  assert.equal(await name.getAttribute("type"), "password");
+  await name.fill(existingName);
+  assert.equal(await name.getAttribute("type"), "text");
+  const link = page.getByPlaceholder("https://…", { exact: true });
+  await link.fill("https://account:token@sub.example.org/private");
+  assert.equal(await link.getAttribute("type"), "password", "subscription credentials must not be visible");
+  assert.ok(await link.evaluate(input => document.activeElement === input));
+  await link.fill("https://sub.example.org/feed?email=example@example.org");
+  assert.equal(await link.getAttribute("type"), "url");
+  await link.fill("");
   await page.evaluate(() => window.finishSlowRead("stale content"));
   await page.getByRole("button", { name: "节点配置", exact: true }).click();
   assert.equal(await editor.inputValue(), "");

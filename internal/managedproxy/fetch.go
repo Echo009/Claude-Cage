@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/hostproxy"
 	"github.com/miekg/dns"
@@ -27,12 +28,30 @@ func BootstrapClientWith(servers []string) *http.Client {
 	if len(servers) == 0 {
 		servers = BootstrapDNSURLs()
 	}
-	return &http.Client{Transport: subscriptionHostTransport{hostproxy.NewTransport(), servers}, Timeout: 30 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if len(via) >= 3 || r.URL.Scheme != "https" || r.URL.User != nil {
-			return errors.New("订阅重定向被拒绝")
+	return SubscriptionClient(subscriptionHostTransport{hostproxy.NewTransport(), servers})
+}
+
+// SubscriptionClient applies the same redirect rules on host and managed routes.
+func SubscriptionClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: subscriptionRedirect}
+}
+
+func subscriptionRedirect(r *http.Request, via []*http.Request) error {
+	if len(via) >= 3 || r.URL.Scheme != "https" || r.URL.User != nil {
+		return errors.New("订阅重定向被拒绝")
+	}
+	if len(via) > 0 && via[0].Header.Get("Authorization") != "" {
+		// net/http can copy credentials to subdomains or other ports. Once a
+		// redirect leaves the original authority, never reattach them.
+		r.Header.Del("Referer")
+		for _, prev := range via {
+			if prev.URL.Host != r.URL.Host {
+				r.Header.Del("Authorization")
+				break
+			}
 		}
-		return nil
-	}}
+	}
+	return nil
 }
 
 type subscriptionHostTransport struct {
@@ -44,6 +63,7 @@ func (t subscriptionHostTransport) RoundTrip(req *http.Request) (*http.Response,
 	// Resolve routing for the original hostname (including on redirects).
 	// Pin both DoH and the subscription transfer to the selected route.
 	routing := req.Clone(req.Context())
+	routing.Header.Del("Authorization")
 	routing.URL.Path, routing.URL.RawPath, routing.URL.RawQuery = "", "", ""
 	route, err := t.host.Proxy(routing)
 	if err != nil {
@@ -195,16 +215,68 @@ func queryInfrastructureDNS(ctx context.Context, client *http.Client, server str
 // exposing any product-specific identifier to subscription providers.
 const subscriptionUserAgent = "clash.meta/v1.19.35"
 
-func Fetch(ctx context.Context, client *http.Client, rawURL string) ([]byte, string, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
-		return nil, "", errors.New("订阅需要完整的 HTTPS 网址，不支持地址内用户名和密码")
+func parseSubscriptionURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.Fragment != "" {
+		return nil, errors.New("订阅需要完整的 HTTPS 网址")
 	}
+	if u.User != nil {
+		user := u.User.Username()
+		password, ok := u.User.Password()
+		// RFC 7617: the first colon is the separator, not part of the user ID.
+		if !ok || (user == "" && password == "") || strings.Contains(user, ":") ||
+			strings.IndexFunc(user, unicode.IsControl) >= 0 || strings.IndexFunc(password, unicode.IsControl) >= 0 {
+			return nil, errors.New("订阅网址无效")
+		}
+	}
+	return u, nil
+}
+
+// SourceDisplayName handles clients that use the entire subscription URL
+// as the profile name. Do this before shortening names for display.
+func SourceDisplayName(name string) string {
+	name = strings.TrimSpace(name)
+	if u, err := url.Parse(name); err == nil && u.User != nil && u.Hostname() != "" && (u.Scheme == "https" || u.Scheme == "http") {
+		return u.Hostname()
+	}
+	return name
+}
+
+func ValidSubscriptionURL(raw string) bool {
+	_, err := parseSubscriptionURL(raw)
+	return err == nil
+}
+
+func Fetch(ctx context.Context, client *http.Client, rawURL string) ([]byte, string, error) {
+	u, err := parseSubscriptionURL(rawURL)
+	if err != nil {
+		return nil, "", err
+	}
+	login := u.User
+	u.User = nil
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
 		return nil, "", errors.New("订阅网址无效")
 	}
 	req.Header.Set("User-Agent", subscriptionUserAgent)
+	if login != nil {
+		password, _ := login.Password()
+		req.SetBasicAuth(login.Username(), password)
+		// Also protect callers providing their own client. Keep stricter
+		// policies and never mutate a shared client.
+		previous := client.CheckRedirect
+		custom := *client
+		custom.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			if err := subscriptionRedirect(next, via); err != nil {
+				return err
+			}
+			if previous != nil {
+				return previous(next, via)
+			}
+			return nil
+		}
+		client = &custom
+	}
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, "", errors.New("订阅下载失败，请检查下载路径和服务地址")

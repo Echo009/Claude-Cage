@@ -28,6 +28,22 @@ const testNode = `proxies:
   - {name: Example, type: ss, server: proxy.example, port: 443, cipher: aes-128-gcm, password: private-node-password}
 `
 
+func TestScanSubscriptionKeepsBasicAuthPrivate(t *testing.T) {
+	root := t.TempDir()
+	const raw = "https://private-user:private%3Apassword@subscription.example/a-very-long-private-path"
+	writeConfig(t, root, "profiles.yaml", `items:
+  - {uid: active, name: '`+raw+`', type: remote, file: active.yaml, url: '`+raw+`'}
+`)
+	writeConfig(t, root, "profiles/active.yaml", testNode)
+	configs := Scan([]Location{{"Clash Verge Rev", root, Verge, ""}}, []byte("session"))
+	if len(configs) != 1 || !configs[0].Refreshable || configs[0].URL != raw {
+		t.Fatal("selected remote profile must support manual refresh")
+	}
+	if configs[0].Name != "subscription.example" || strings.Contains(mustJSON(t, configs), "private") {
+		t.Fatal("credentials in the local profile name leaked into the configuration list")
+	}
+}
+
 func TestScanVergeRuntimeProfilesProvidersAndRedaction(t *testing.T) {
 	root := t.TempDir()
 	writeConfig(t, root, "clash-verge.yaml", testNode+`proxy-providers:
