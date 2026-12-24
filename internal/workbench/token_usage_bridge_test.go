@@ -24,7 +24,7 @@ func TestTokenUsageRealBridgeReadsOnlyGuestCounters(t *testing.T) {
 	if err := os.MkdirAll(logs, 0700); err != nil {
 		t.Fatal(err)
 	}
-	line := `{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"msg_fixture","model":"claude-sonnet-4-6","content":"must-not-cross-bridge","usage":{"input_tokens":12,"output_tokens":7,"cache_read_input_tokens":100,"cache_creation_input_tokens":2}}}` + "\n"
+	line := `{"type":"assistant","timestamp":"2026-01-01T00:00:00Z","message":{"id":"msg_fixture","model":"claude-sonnet-4-6","content":"must-not-cross-bridge","usage":{"input_tokens":12,"output_tokens":7,"cache_read_input_tokens":100,"cache_creation_input_tokens":2,"cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":1}}}}` + "\n"
 	path := filepath.Join(logs, "session.jsonl")
 	if err := os.WriteFile(path, []byte(line), 0600); err != nil {
 		t.Fatal(err)
@@ -39,8 +39,11 @@ func TestTokenUsageRealBridgeReadsOnlyGuestCounters(t *testing.T) {
 	var view struct {
 		Snapshot tokenUsageSnapshot `json:"snapshot"`
 	}
-	if json.Unmarshal(response.Body.Bytes(), &view) != nil || len(view.Snapshot.Days) != 1 || view.Snapshot.Days[0].Read != 100 {
+	if json.Unmarshal(response.Body.Bytes(), &view) != nil || len(view.Snapshot.Days) != 1 {
 		t.Fatal("real collector result lost", response.Body)
+	}
+	if day := view.Snapshot.Days[0]; day.Read != 100 || day.Write != 2 || day.Write1h != 1 || day.Write5m != 1 || day.Over100k == nil || *day.Over100k {
+		t.Fatal("lost cache durations or pricing tier", day)
 	}
 	if data, _ := os.ReadFile(path); string(data) != line {
 		t.Fatal("source log modified")

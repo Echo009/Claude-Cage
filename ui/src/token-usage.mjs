@@ -1,8 +1,9 @@
-export const tokenMetrics = [
-  ["total", "全部 Token"], ["input_tokens", "输入"], ["output_tokens", "输出"],
+const tokenCategories = [
+  ["input_tokens", "输入"], ["output_tokens", "输出"],
   ["cache_read_input_tokens", "缓存读取"], ["cache_creation_input_tokens", "缓存写入"],
 ];
-export const tokenFields = tokenMetrics.slice(1).map(([key]) => key);
+export const tokenMetrics = [["total", "全部 Token"], ...tokenCategories, ["cost", "费用"]];
+export const tokenFields = tokenCategories.map(([key]) => key);
 export const usageClients = [
   ["terminal", "Claude Code · 终端"], ["desktop_code", "Claude Desktop · Code"],
   ["cowork", "Claude Desktop · Cowork"], ["ide", "IDE 扩展"],
@@ -18,6 +19,7 @@ export function localToday() {
 }
 export function metricValue(day, metric) {
   if (!day) return null;
+  if (metric === "cost") return day.cost ?? null;
   return metric === "total" ? tokenFields.reduce((sum, field) => sum + (day[field] || 0), 0) : day[metric] || 0;
 }
 export function filterUsage(rows, { model = "all", source = "all", client = "all", year } = {}) {
@@ -29,19 +31,25 @@ export function usageBreakdown(rows, filters, metric) {
   const groups = new Map();
   for (const row of filterUsage(rows,filters)) {
     const key=usageClient(row);
-    const item=groups.get(key) || {client:key,value:0,requests:0};
-    item.value+=metricValue(row,metric);
+    const item=groups.get(key) || {client:key,value:null,requests:0};
+    const value=metricValue(row,metric);
+    if (value !== null) item.value=(item.value ?? 0)+value;
+    if (metric === "cost") item.unpriced=(item.unpriced || 0)+(row.unpriced || 0);
     item.requests+=row.requests || 0;
     groups.set(key,item);
   }
   return [...groups.values()].sort((a,b)=>b.value-a.value || a.client.localeCompare(b.client));
 }
+export function addUsage(sum, row) {
+  for (const field of [...tokenFields,"requests","unpriced"]) sum[field] = (sum[field] || 0) + (row[field] || 0);
+  if (row.cost != null) sum.cost = (sum.cost ?? 0) + row.cost;
+  return sum;
+}
 export function summarizeUsage(rows, filters = {}) {
   const days = new Map();
   for (const row of filterUsage(rows,filters)) {
-    const day = days.get(row.date) || { date: row.date, requests: 0, ...Object.fromEntries(tokenFields.map(field => [field,0])) };
-    for (const field of [...tokenFields,"requests"]) day[field] += row[field] || 0;
-    days.set(row.date, day);
+    const day = days.get(row.date) || { date: row.date };
+    days.set(row.date, addUsage(day,row));
   }
   return days;
 }
@@ -83,7 +91,7 @@ export function compactTokens(value, locale = "zh-CN") {
 export function heatLevel(value, max) {
   if (value === null) return -1;
   if (value === 0) return 0;
-  return Math.min(4, Math.max(1, Math.ceil(value / Math.max(1,max) * 4)));
+  return Math.min(4, Math.max(1, Math.ceil(value / (max || 1) * 4)));
 }
 export function heatmapTooltipPosition({ anchor, container, tooltip, viewport, scale = 1, gap = 8, margin = 8 }) {
   const safeScale = scale > 0 ? scale : 1;

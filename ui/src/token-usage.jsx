@@ -2,9 +2,18 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { RefreshCw } from "lucide-react";
 import { api } from "./api";
 import { InlineSelect } from "./inline-select";
-import { compactTokens, heatLevel, heatmapTooltipPosition, localToday, metricValue, summarizeUsage, tokenFields, tokenMetrics, usageBreakdown, usageClient, usageClients, usageSeries, yearCalendar } from "./token-usage.mjs";
+import { priceUsage } from "./token-pricing.mjs";
+import { TokenPrices } from "./token-prices";
+import { addUsage, compactTokens, filterUsage, heatLevel, heatmapTooltipPosition, localToday, metricValue, summarizeUsage, tokenMetrics, usageBreakdown, usageClient, usageClients, usageSeries, yearCalendar } from "./token-usage.mjs";
 import "./token-usage.css";
 import { activeInterfaceLanguage, useTranslation } from "./interface-language.mjs";
+
+const dollars = new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"});
+const fractions = new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",maximumFractionDigits:6});
+function usd(value) {
+  if (value>0 && value<.000001) return "<$0.000001";
+  return (value>0 && value<.01 ? fractions : dollars).format(value);
+}
 
 // Primary: annual activity and its selected date. Secondary: recorded totals and
 // trend. Tertiary: source/retention controls. Reuse paper/ink/muted/line/success
@@ -13,8 +22,8 @@ function UsageCurve({ series, mode, metric }) {
   const tr = useTranslation();
   const locale = activeInterfaceLanguage();
   const [hover, setHover] = useState(null);
-  const width = 960, height = 220, left = 64, top = 16, bottom = 32;
-  const max = Math.max(1,...series.map(point => point.value || 0));
+  const width = 960, height = 220, left = metric==="cost" ? 112 : 64, top = 16, bottom = 32;
+  const max = Math.max(0,...series.map(point => point.value || 0)) || 1;
   const plotHeight = height - top - bottom;
   const x = index => left + index / Math.max(1,series.length-1) * (width-left-16);
   const y = value => top + plotHeight * (1 - value/max);
@@ -49,6 +58,12 @@ function UsageCurve({ series, mode, metric }) {
   const hoveredPoint = hover === null ? null : series[hover];
   const point = typeof hoveredPoint?.value === "number" ? hoveredPoint : null;
   const label = tr(tokenMetrics.find(([key])=>key===metric)?.[1]);
+  const pointLabel = point => {
+    if (metric==="cost") return (mode==="weekly" ? tr("{0} 所在周",point.date) : point.date)+" · "+usd(point.value);
+    return mode==="weekly" ? tr("{0} 所在周 · {1} Token",point.date,point.value.toLocaleString(locale)) : tr("{0}，{1} Token",point.date,point.value.toLocaleString(locale));
+  };
+  const caption = metric==="cost" ? tr("费用和占比仅含已定价部分。") :
+    mode==="cumulative" ? tr("累计曲线汇总所选年份内已记录的 Token。") : tr("无记录的日期留空；周用量汇总该周已有记录。");
   return <>
     <div className="token-curve-scroll"><svg className="token-curve" viewBox={`0 0 ${width} ${height}`} role="group" aria-label={mode === "weekly" ? tr("每周{0}曲线", label) : mode === "cumulative" ? tr("累计{0}曲线", label) : tr("每日{0}曲线", label)} onMouseLeave={()=>setHover(null)}>
       <defs>
@@ -59,7 +74,7 @@ function UsageCurve({ series, mode, metric }) {
       </defs>
       {[0,.5,1].map(fraction => <g key={fraction}>
         <line x1={left} x2={width-16} y1={y(max*fraction)} y2={y(max*fraction)} className="token-grid-line" />
-        <text x={left-12} y={y(max*fraction)+4} textAnchor="end">{compactTokens(max*fraction, locale)}</text>
+        <text x={left-12} y={y(max*fraction)+4} textAnchor="end">{metric==="cost" ? usd(max*fraction) : compactTokens(max*fraction, locale)}</text>
       </g>)}
       {areaPath && <path d={areaPath} fill="url(#token-curve-fill)" />}
       {point && <line x1={x(hover)} x2={x(hover)} y1={top} y2={height-bottom} className="token-curve-guide" />}
@@ -67,13 +82,13 @@ function UsageCurve({ series, mode, metric }) {
       {series.map((point,index) => point.value === null ? null : <g key={point.date} onMouseEnter={()=>setHover(index)}>
         <circle cx={x(index)} cy={y(point.value)} r={10} className="token-curve-hit" />
         <circle cx={x(index)} cy={y(point.value)} r={hover===index ? 5 : 2.5} tabIndex={0}
-          className="token-curve-dot" role="img" aria-label={tr("{0}，{1} Token", point.date, point.value.toLocaleString(locale))}
+          className="token-curve-dot" role="img" aria-label={pointLabel(point)}
           onFocus={()=>setHover(index)} onBlur={()=>setHover(null)} />
       </g>)}
       {[0,Math.floor((series.length-1)/2),series.length-1].filter((n,index,items)=>n>=0&&items.indexOf(n)===index)
         .map(index=><text key={index} x={x(index)} y={height-8} textAnchor={index===0 ? "start" : index===series.length-1 ? "end" : "middle"}>{series[index]?.date.slice(5).replace("-","/")}</text>)}
     </svg></div>
-    <p className="token-chart-caption" aria-live="polite">{point ? mode==="weekly" ? tr("{0} 所在周 · {1} Token", point.date, point.value.toLocaleString(locale)) : tr("{0}，{1} Token", point.date, point.value.toLocaleString(locale)) : mode==="cumulative" ? tr("累计曲线汇总所选年份内已记录的 Token。") : tr("无记录的日期留空；周用量汇总该周已有记录。")}</p>
+    <p className="token-chart-caption" aria-live="polite">{point ? pointLabel(point) : caption}</p>
   </>;
 }
 
@@ -118,7 +133,9 @@ export function TokenUsagePanel({ onConfirm }) {
         if (body || !mutationError.current) { mutationError.current=false; setError(""); }
       }
       return value;
-    } catch (e) { if (mounted.current && generation.current===request) { mutationError.current=Boolean(body); setError(e.message); } }
+    } catch (e) {
+      if (body?.action==="price" || body?.action==="reset-price") throw e;
+      if (mounted.current && generation.current===request) { mutationError.current=Boolean(body); setError(e.message); } }
     finally { pending.current=false; if (mounted.current && generation.current===request) setBusy(false); }
   },[]);
   useEffect(() => {
@@ -128,7 +145,7 @@ export function TokenUsagePanel({ onConfirm }) {
     return ()=>{mounted.current=false;generation.current++;clearInterval(timer);};
   },[load]);
   const snapshot=data?.snapshot;
-  const rows=snapshot?.days || [];
+  const rows=useMemo(()=>priceUsage(snapshot?.days || [],data?.prices),[snapshot,data?.prices]);
   const today=snapshot?.today || localToday();
   const activeYear=year || today.slice(0,4);
   const loaded=Boolean(data);
@@ -140,15 +157,20 @@ export function TokenUsagePanel({ onConfirm }) {
   const models=[...new Set(rows.map(row=>row.model))].sort();
   const sources=[...new Set(rows.map(row=>row.source))].sort();
   const clients=usageClients.filter(([key])=>rows.some(row=>usageClient(row)===key));
-  const days=useMemo(()=>summarizeUsage(snapshot?.days,{model,source,client}),[snapshot,model,source,client]);
-  const breakdown=usageBreakdown(rows,{year:activeYear,model,source,client},metric);
+  const visible=useMemo(()=>filterUsage(rows,{year:activeYear,model,source,client}),[rows,activeYear,model,source,client]);
+  const missing=visible.filter(row=>row.unpriced>0);
+  const days=useMemo(()=>summarizeUsage(visible),[visible]);
+  const breakdown=usageBreakdown(visible,{},metric);
   const classifiedTotal=breakdown.reduce((sum,item)=>sum+item.value,0);
   const calendar=useMemo(()=>yearCalendar(activeYear),[activeYear]);
   const yearDays=calendar.map(item=>days.get(item.date)).filter(Boolean);
-  const sums=Object.fromEntries([...tokenFields,"requests"].map(field=>[field,yearDays.reduce((sum,day)=>sum+day[field],0)]));
+  const sums=yearDays.reduce(addUsage,{requests:0,output_tokens:0});
+  const isCost=metric==="cost";
+  const formatValue=value=>value===null ? tr("未定价") : isCost ? usd(value) : tr("{0} Token",value.toLocaleString(locale));
+  const dayLabel=(date,value)=>isCost ? date+" · "+formatValue(value) : tr("{0}，{1} Token",date,value.toLocaleString(locale));
   const total=metricValue(sums,"total");
   const activeDays=yearDays.filter(day=>metricValue(day,"total")>0).length;
-  const maximum=Math.max(1,...yearDays.map(day=>metricValue(day,metric)));
+  const maximum=Math.max(0,...yearDays.map(day=>metricValue(day,metric))) || 1;
   const series=usageSeries(calendar,days,metric,mode,today);
   const chosen=selected && selected.startsWith(activeYear) ? selected : (yearDays.at(-1)?.date || (activeYear===today.slice(0,4)?today:activeYear+"-01-01"));
   const chosenDay=days.get(chosen);
@@ -207,14 +229,16 @@ export function TokenUsagePanel({ onConfirm }) {
         <div><dd>{compactTokens(sums.output_tokens, locale)}</dd><dt>{tr("输出 Token")}</dt></div>
         <div><dd>{sums.requests.toLocaleString(locale)}</dd><dt>{tr("已记录请求")}</dt></div>
         <div><dd>{activeDays.toLocaleString(locale)}<small>{" " + tr("天")}</small></dd><dt>{tr("活跃天数")}</dt></div>
+        <div><dd>{sums.cost!=null ? usd(sums.cost) : sums.unpriced ? tr("未定价") : "—"}</dd><dt>{tr("等值 API 费用（估算）")}</dt></div>
       </dl>
+      <TokenPrices models={models} model={model} prices={data.prices} unpriced={sums.unpriced} missing={missing} busy={busy} load={load}/>
       <section className="token-activity" ref={activityRef} aria-labelledby="token-heatmap-title">
         <div className="token-section-heading"><h3 id="token-heatmap-title">{tr("{0} 年活动", activeYear)}</h3><span>{activeMetricLabel}</span></div>
         <div className="token-heat-scroll" ref={heatScroll} onScroll={clearHoverNow}><div className="token-heatmap" style={{"--token-weeks":calendar.at(-1).column+1}} onPointerLeave={clearHoverNow}>
           {calendar.filter(item=>item.date.endsWith("-01")).map(item=><span className="token-month" key={item.date} style={{gridColumn:item.column+1}}>{new Date(2000, Number(item.date.slice(5,7))-1, 1).toLocaleDateString(locale, {month:"short"})}</span>)}
-          {calendar.map((item,index)=>{const value=metricValue(days.get(item.date),metric);const future=item.date>today;return <button key={item.date} id={"token-day-"+item.date}
-            className={`token-cell level-${heatLevel(value,maximum)}${future?" token-future":""}`} style={{gridColumn:item.column+1,gridRow:item.row+2}}
-            aria-label={future ? tr("{0}，尚未到来", item.date) : value===null ? tr("{0}，无记录", item.date) : tr("{0}，{1} Token", item.date, value.toLocaleString(locale))}
+          {calendar.map((item,index)=>{const day=days.get(item.date);const value=metricValue(day,metric);const future=item.date>today;return <button key={item.date} id={"token-day-"+item.date}
+            className={`token-cell level-${heatLevel(value,maximum)}${day && value===null?" token-no-price":""}${future?" token-future":""}`} style={{gridColumn:item.column+1,gridRow:item.row+2}}
+            aria-label={future ? tr("{0}，尚未到来", item.date) : !day ? tr("{0}，无记录", item.date) : dayLabel(item.date,value)}
             aria-describedby={activeHoverDate===item.date?"token-heat-tooltip":undefined}
             aria-pressed={chosen===item.date} disabled={future} tabIndex={chosen===item.date || !calendar.some(day=>day.date===chosen)&&index===0?0:-1}
             onPointerEnter={event=>{if(!future && event.pointerType!=="touch")showHover(item.date);}}
@@ -225,10 +249,10 @@ export function TokenUsagePanel({ onConfirm }) {
             onKeyDown={event=>moveCell(event,index)}/>;})}
         </div></div>
         {activeHoverDate && <div id="token-heat-tooltip" ref={tooltipRef} className="token-heat-tooltip" role="tooltip" data-placement="top">
-          {tipValue!==null ? <>
+          {tipDay ? <>
             <div className="token-heat-tooltip-main">
               <i className={`token-heat-tooltip-dot level-${tipLevel}`} aria-hidden="true"/>
-              <strong>{tr("{0} Token", tipValue.toLocaleString(locale))}</strong>
+              <strong>{formatValue(tipValue)}</strong>
               {metric!=="total" && <span className="token-heat-tooltip-metric">{activeMetricLabel}</span>}
             </div>
             <div className="token-heat-tooltip-meta">
@@ -243,8 +267,8 @@ export function TokenUsagePanel({ onConfirm }) {
           </div>}
         </div>}
         <div className="token-activity-footer">
-          <div className="token-day-detail" aria-live="polite"><strong>{chosen}</strong>{chosenDay ? <><span>{tr("{0} Token", metricValue(chosenDay,metric).toLocaleString(locale))}</span><span>{tr("{0} 次请求", chosenDay.requests.toLocaleString(locale))}</span></> : <span>{tr("无记录")}</span>}</div>
-          <div className="token-heat-legend"><span><i className="token-cell level--1"/>{tr("无记录")}</span><span>{tr("少")}{[0,1,2,3,4].map(level=><i key={level} className={`token-cell level-${level}`}/>)}{tr("多")}</span></div>
+          <div className="token-day-detail" aria-live="polite"><strong>{chosen}</strong>{chosenDay ? <><span>{formatValue(metricValue(chosenDay,metric))}</span><span>{tr("{0} 次请求", chosenDay.requests.toLocaleString(locale))}</span></> : <span>{tr("无记录")}</span>}</div>
+          <div className="token-heat-legend">{isCost && sums.unpriced>0 && <span><i className="token-cell token-no-price"/>{tr("未定价")}</span>}<span><i className="token-cell level--1"/>{tr("无记录")}</span><span>{tr("少")}{[0,1,2,3,4].map(level=><i key={level} className={`token-cell level-${level}`}/>)}{tr("多")}</span></div>
         </div>
       </section>
       <section className="token-trend" aria-labelledby="token-trend-title">
@@ -254,11 +278,11 @@ export function TokenUsagePanel({ onConfirm }) {
       <div className="token-controls-section">
         <div className="token-controls-bar">
           <div className="token-filters">
-            <label>{tr("年份")}<InlineSelect inline aria-label={tr("统计年份")} value={activeYear} onValueChange={setYear}>{years.map(value=><option key={value} value={value}>{tr("{0} 年", value)}</option>)}</InlineSelect></label>
-            <label>{tr("统计口径")}<InlineSelect inline aria-label={tr("统计口径")} value={metric} onValueChange={setMetric}>{tokenMetrics.map(([key,label])=><option key={key} value={key}>{tr(label)}</option>)}</InlineSelect></label>
-            {models.length>0 && <label>{tr("模型")}<InlineSelect inline aria-label={tr("筛选模型")} value={model} onValueChange={setModel}><option value="all">{tr("全部模型")}</option>{models.map(value=><option key={value} value={value}>{value}</option>)}</InlineSelect></label>}
-            {sources.length>0 && <label>{tr("日志来源")}<InlineSelect inline aria-label={tr("筛选日志来源")} value={source} onValueChange={setSource}><option value="all">{tr("全部来源")}</option>{sources.map(value=><option key={value} value={value}>{data.sources?.[value] || tr("未知配置")}</option>)}</InlineSelect></label>}
-            {clients.length>0 && <label>{tr("运行入口")}<InlineSelect inline aria-label={tr("筛选运行入口")} value={client} onValueChange={setClient}><option value="all">{tr("全部入口")}</option>{clients.map(([key,label])=><option key={key} value={key}>{tr(label)}</option>)}</InlineSelect></label>}
+            <label>{tr("年份")}<InlineSelect aria-label={tr("统计年份")} value={activeYear} onValueChange={setYear}>{years.map(value=><option key={value} value={value}>{tr("{0} 年", value)}</option>)}</InlineSelect></label>
+            <label>{tr("统计口径")}<InlineSelect aria-label={tr("统计口径")} value={metric} onValueChange={setMetric}>{tokenMetrics.map(([key,label])=><option key={key} value={key}>{tr(label)}</option>)}</InlineSelect></label>
+            {models.length>0 && <label>{tr("模型")}<InlineSelect aria-label={tr("筛选模型")} value={model} onValueChange={setModel}><option value="all">{tr("全部模型")}</option>{models.map(value=><option key={value} value={value}>{value}</option>)}</InlineSelect></label>}
+            {sources.length>0 && <label>{tr("日志来源")}<InlineSelect aria-label={tr("筛选日志来源")} value={source} onValueChange={setSource}><option value="all">{tr("全部来源")}</option>{sources.map(value=><option key={value} value={value}>{data.sources?.[value] || tr("未知配置")}</option>)}</InlineSelect></label>}
+            {clients.length>0 && <label>{tr("运行入口")}<InlineSelect aria-label={tr("筛选运行入口")} value={client} onValueChange={setClient}><option value="all">{tr("全部入口")}</option>{clients.map(([key,label])=><option key={key} value={key}>{tr(label)}</option>)}</InlineSelect></label>}
           </div>
           <button className="token-refresh" disabled={busy || !data?.enabled || !data?.available} onClick={()=>load({action:"refresh"})}><RefreshCw size={14} className={busy?"token-spinning":""}/> {busy?tr("正在读取…"):tr("刷新统计")}</button>
         </div>
@@ -271,10 +295,12 @@ export function TokenUsagePanel({ onConfirm }) {
       </div>
       {breakdown.length>0 && <section className="token-breakdown" aria-labelledby="token-breakdown-title">
         <div className="token-section-heading"><h3 id="token-breakdown-title">{tr("按运行入口分布")}</h3><span>{tr("{0} 年", activeYear)} · {tr(tokenMetrics.find(([key])=>key===metric)?.[1])}</span></div>
-        <table aria-label={tr("运行入口用量")}><thead><tr><th scope="col">{tr("入口")}</th><th scope="col">{tr("Token / 占比")}</th><th scope="col">{tr("请求")}</th></tr></thead>
+        <table aria-label={tr("运行入口用量")}><thead><tr><th scope="col">{tr("入口")}</th><th scope="col">{isCost ? tr("费用 / 占比") : tr("Token / 占比")}</th><th scope="col">{tr("请求")}</th></tr></thead>
           <tbody>{breakdown.map(item=>{const share=classifiedTotal>0?item.value/classifiedTotal*100:0;const percent=share.toLocaleString(locale,{minimumFractionDigits:1,maximumFractionDigits:1});return <tr key={item.client}>
             <th scope="row"><button onClick={()=>setClient(item.client)} aria-label={tr("只看{0}", tr(usageClients.find(([key])=>key===item.client)?.[1]))}>{tr(usageClients.find(([key])=>key===item.client)?.[1])}</button><div className="token-client-track" aria-hidden="true"><span style={{width:`${share}%`}}/></div></th>
-            <td aria-label={tr("{0} Token，占比 {1}%", item.value.toLocaleString(locale), percent)}>{compactTokens(item.value, locale)}<small>{percent}%</small></td><td>{item.requests.toLocaleString(locale)}</td>
+            {isCost ? <td>{formatValue(item.value)}{item.value!==null && <small>{percent}%</small>}</td>
+              : <td aria-label={tr("{0} Token，占比 {1}%", item.value.toLocaleString(locale), percent)}>{compactTokens(item.value, locale)}<small>{percent}%</small></td>}
+            <td>{item.requests.toLocaleString(locale)}</td>
           </tr>;})}</tbody></table>
       </section>}
       <details className="token-settings"><summary>{tr("统计范围与隐私")}</summary>

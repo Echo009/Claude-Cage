@@ -74,3 +74,37 @@ test("heatmap tooltip centers above cells, clamps to container/viewport edges, f
   assert.equal(zoomed.top,6);
   assert.equal(zoomed.arrowLeft,80);
 });
+
+test("estimate uses all five prices, filters before summing and never counts unknown costs as free", async () => {
+  const { priceUsage } = await import("./token-pricing.mjs");
+  const model = "claude-sonnet-4-5-20250929";
+  const rows = priceUsage([
+    {date:"2026-01-01",model,client:"terminal",source:"a",input_tokens:1e6,output_tokens:1e6,cache_read_input_tokens:1e6,cache_creation_input_tokens:3e6,cache_write_5m:1e6,cache_write_1h:2e6},
+    {date:"2026-01-01",model,client:"terminal",source:"b",input_tokens:1e6,cache_creation_input_tokens:400},
+    {date:"2026-01-02",model:"provider/"+model,client:"ide",input_tokens:80},
+    {date:"2026-01-03",model:"constructor",client:"ide",input_tokens:17},
+    {date:"2026-01-04",model:"free",client:"remote",input_tokens:5},
+  ], {free:{input:0,output:0,read:0,write_5m:0,write_1h:0}});
+  const days = summarizeUsage(rows);
+  assert.equal(metricValue(summarizeUsage(rows,{source:"a"}).get("2026-01-01"),"cost"),34.05);
+  assert.equal(metricValue(days.get("2026-01-01"),"total"),7000400);
+  assert.equal(days.get("2026-01-01").unpriced,400);
+  const groups = usageBreakdown(rows,{year:"2026"},"cost");
+  assert.equal(groups.find(group=>group.client==="terminal").value,37.05);
+  assert.equal(groups.find(group=>group.client==="ide").value,null);
+  assert.equal(groups.find(group=>group.client==="remote").value,0);
+  const points = mode=>usageSeries(yearCalendar("2026"),days,"cost",mode,"2026-01-04").map(point=>point.value);
+  assert.deepEqual(points("daily"),[37.05,null,null,0]);
+  assert.deepEqual(points("weekly"),[37.05]);
+  assert.deepEqual(points("cumulative"),[37.05,37.05,37.05,37.05]);
+  assert.equal(heatLevel(.03,.04),3);
+});
+
+test("Haiku tiers apply per request, manual prices replace both tiers, old ambiguous rows stay unpriced", async () => {
+  const { priceUsage } = await import("./token-pricing.mjs");
+  const model = "claude-haiku-5-5";
+  const rows = [false,true,undefined].map(over_100k=>({model,over_100k,input_tokens:1e6,requests:12}));
+  assert.deepEqual(priceUsage(rows).map(row=>row.cost),[.1,.5,null]);
+  assert.deepEqual(priceUsage(rows,{[model]:{input:2,output:1,read:.1,write_5m:3,write_1h:4}}).map(row=>row.cost),[2,2,2]);
+  assert.equal(priceUsage([{model:"claude-opus-4-6",cache_creation_input_tokens:12}])[0].cost,null);
+});

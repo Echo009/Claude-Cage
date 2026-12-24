@@ -127,3 +127,36 @@ func TestTokenUsageRejectsInvalidSnapshotAndFitsWindowsCommand(t *testing.T) {
 		t.Fatal("statistics command exceeds SSH Windows budget")
 	}
 }
+
+func TestTokenPricesAreLocalAndSavedOneModelAtATime(t *testing.T) {
+	s := testServer(t)
+	s.usage().probe = func(context.Context, float64, bool) (tokenUsageSnapshot, error) {
+		t.Fatal("editing a price must not connect to the environment")
+		return tokenUsageSnapshot{}, nil
+	}
+	const rates = `{"input":3,"output":15,"read":0.3,"write_5m":3.75,"write_1h":6}`
+	post := func(body string, code int) {
+		t.Helper()
+		r := request(s, "POST", "/api/token-usage", s.origin, body, true)
+		if r.Code != code {
+			t.Fatalf("got %d %s for %s", r.Code, r.Body, body)
+		}
+	}
+	post(`{"action":"price","model":"provider/a","price":`+rates+`}`, 200)
+	post(`{"action":"price","model":"provider/b","price":`+rates+`}`, 200)
+	post(`{"action":"price","model":"provider/a","price":{"input":9}}`, 400)
+	post(`{"action":"price","model":"provider/a","price":`+strings.Replace(rates, ":3,", ":-1,", 1)+`}`, 400)
+	post(`{"action":"price","model":"bad name","price":`+rates+`}`, 400)
+	post(`{"action":"configure","enabled":false}`, 200)
+	post(`{"action":"reset-price","model":"provider/b"}`, 409)
+	post(`{"action":"reset-price","model":"provider/b","previous":`+rates+`}`, 200)
+	r := request(s, "GET", "/api/token-usage", s.origin, "", true)
+	var result struct {
+		Prices  map[string]map[string]float64 `json:"prices"`
+		Enabled bool                          `json:"enabled"`
+	}
+	if json.Unmarshal(r.Body.Bytes(), &result) != nil || result.Enabled || len(result.Prices) != 1 ||
+		result.Prices["provider/a"]["write_1h"] != 6 || result.Prices["provider/a"]["read"] != .3 {
+		t.Fatal(r.Body)
+	}
+}
