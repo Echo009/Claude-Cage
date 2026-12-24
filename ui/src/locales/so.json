@@ -1,4 +1,12 @@
 {
+  "app.version.certificate": "Lama hubin karin nooca abka kombiyuutarka. Shahaadada adeegaha lama xaqiijin. Hubi saacadda kombiyuutarka iyo dejimaha wakiilka adigoon damin xaqiijinta.",
+  "app.version.forbidden": "Lama hubin karin nooca abka kombiyuutarka. Adeeguhu wuu diiday gelitaanka (HTTP 403). Hubi wakiilka.",
+  "app.version.timeout": "Lama hubin karin nooca abka kombiyuutarka. Waqtigii sugitaanka ayaa dhammaaday. Soo dejinta xirmada rakibiddu ma bilaaban. Mar kale isku day goor dambe.",
+  "app.version.interrupted": "Lama hubin karin nooca abka kombiyuutarka. Xiriirku wuu go’ay. Soo dejinta xirmada rakibiddu ma bilaaban. Mar kale isku day goor dambe.",
+  "app.version.invalid": "Lama hubin karin nooca abka kombiyuutarka. Kaabuhu wuxuu soo celiyey xog nooc oo aan sax ahayn. Hubi in kaabaha la cusboonaysiin karo.",
+  "app.version.failed": "Lama hubin karin nooca abka kombiyuutarka. Soo dejinta xirmada rakibiddu ma bilaaban. Mar kale isku day goor dambe.",
+  "app.download.forbidden": "Xirmada abka lama soo dejin. Bogga rasmiga ah ayaa diiday gelitaanka (HTTP 403). Hubi wakiilka.",
+  "下载桌面应用安装包": "Soo dejinta xirmada abka kombiyuutarka",
   "接回 {0}": "Dib ugu xidh {0}",
   "停止 {0}": "Jooji {0}",
   "账号浏览器": "Biraawsarka koontada",

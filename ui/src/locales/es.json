@@ -1,4 +1,12 @@
 {
+  "app.version.certificate": "No se pudo consultar la versión de la aplicación de escritorio. No se pudo validar el certificado del servidor. Revisa la hora del equipo y el proxy sin desactivar la validación.",
+  "app.version.forbidden": "No se pudo consultar la versión de la aplicación de escritorio. El servidor denegó el acceso (HTTP 403). Revisa el proxy.",
+  "app.version.timeout": "No se pudo consultar la versión de la aplicación de escritorio. Se agotó el tiempo de espera. La descarga del paquete no ha empezado. Inténtalo más tarde.",
+  "app.version.interrupted": "No se pudo consultar la versión de la aplicación de escritorio. Se interrumpió la conexión. La descarga del paquete no ha empezado. Inténtalo más tarde.",
+  "app.version.invalid": "No se pudo consultar la versión de la aplicación de escritorio. El complemento devolvió datos de versión no válidos. Busca una actualización del complemento.",
+  "app.version.failed": "No se pudo consultar la versión de la aplicación de escritorio. La descarga del paquete no ha empezado. Inténtalo más tarde.",
+  "app.download.forbidden": "No se pudo descargar el paquete de la aplicación. El sitio oficial denegó el acceso (HTTP 403). Revisa el proxy.",
+  "下载桌面应用安装包": "Descargar el paquete de la aplicación de escritorio",
   "接回 {0}": "Retomar {0}",
   "停止 {0}": "Detener {0}",
   "账号浏览器": "Navegador de la cuenta",

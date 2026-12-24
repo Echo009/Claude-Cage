@@ -138,6 +138,58 @@ func TestDesktopAppInstallerRefusesUndeclaredDownloads(t *testing.T) {
 	}
 }
 
+func TestDesktopAppInstallerReportsVersionFailureWithoutExposingResolverOutput(t *testing.T) {
+	dir := t.TempDir()
+	target := desktopAppTarget{plugin: "p", dir: dir, id: desktopAppInstance("p", "a"), app: hostbridge.DesktopApp{
+		ID: "a", Title: "A", Command: []string{"app"},
+		Source: hostbridge.AppSource{Type: hostbridge.SourceArchive, Resolve: []string{"resolve.py"}, Hosts: []string{"dl.example.com"}},
+	}}
+	for _, tc := range []struct{ name, source, reason string }{
+		{"temporary disconnect", `raise OSError("UNEXPECTED_EOF_WHILE_READING")`, "连接中断"},
+		{"timeout", `raise TimeoutError("timed out")`, "超时"},
+		{"certificate", `raise OSError("CERTIFICATE_VERIFY_FAILED")`, "证书"},
+		{"denied", `raise OSError("HTTP Error 403: Forbidden")`, "403"},
+		{"other", `raise ValueError("unexpected")`, "未能获取"},
+		{"invalid address", `print('{"version":"1","url":"https://dl.example.com:wrong/a"}')`, "下载地址无效"},
+		{"invalid release", `print("not json")`, "JSON"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code := "import sys\nprint('private-marker https://user:pw@example.invalid/?key=secret', file=sys.stderr)\n" + tc.source
+			if err := os.WriteFile(filepath.Join(dir, "resolve.py"), []byte(code), 0600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runInstaller(t, target)
+			if err == nil || !strings.Contains(out, tc.reason) || strings.Contains(out, "正在从官方站点下载") {
+				t.Fatalf("wrong stage or reason: %v %s", err, out)
+			}
+			for _, forbidden := range []string{"private-marker", "secret", "user:pw", "Traceback", "blocked-privileged-operation"} {
+				if strings.Contains(out, forbidden) {
+					t.Fatalf("unexpected output containing %q", forbidden)
+				}
+			}
+			message := executionFailure("安装或更新环境软件", err, "earlier HTTP 403\n"+out).Error()
+			if !strings.Contains(message, "查询桌面应用版本失败") || !strings.Contains(message, tc.reason) {
+				t.Fatalf("version error lost: %s", message)
+			}
+			if tc.name == "denied" && maintenanceProxyFailure("安装或更新环境软件", err, []string{"dl.example.com"}, "", out) == nil {
+				t.Fatal("lost maintenance proxy rejection")
+			}
+		})
+	}
+	// Warnings on stderr must not corrupt valid JSON on stdout, even
+	// after a resolver has recovered from a failed lookup on its own.
+	code := `import sys
+print("UNEXPECTED_EOF_WHILE_READING private-marker" * 2000, file=sys.stderr)
+print('{"version":"2.0.0","url":"https://dl.example.com/app.tar.gz"}')`
+	if err := os.WriteFile(filepath.Join(dir, "resolve.py"), []byte(code), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := runInstaller(t, target)
+	if strings.Contains(out, "private-marker") || strings.Contains(out, "查询桌面应用版本失败") || !strings.Contains(out, "正在从官方站点下载 2.0.0") {
+		t.Fatal("a recovered version query leaked diagnostics or did not start the download")
+	}
+}
+
 func TestDesktopAppInstallerRefusesAnUnexpectedKey(t *testing.T) {
 	target := desktopAppTarget{plugin: "p", id: desktopAppInstance("p", "a"), app: hostbridge.DesktopApp{
 		ID: "a", Title: "A", Command: []string{"/usr/bin/app"},
@@ -304,8 +356,13 @@ download "$DEST"
 	cmd = exec.Command(shell, "-s")
 	cmd.Stdin = strings.NewReader(failScript)
 	cmd.Env = append(os.Environ(), "HOME="+home, "DEST="+dest)
-	if out, err := cmd.CombinedOutput(); err == nil {
+	out, err = cmd.CombinedOutput()
+	if err == nil {
 		t.Fatalf("403 unexpectedly succeeded: %s", out)
+	}
+	message := executionFailure("安装或更新环境软件", err, string(out)).Error()
+	if !strings.Contains(message, "下载桌面应用安装包失败") || !strings.Contains(message, "403") {
+		t.Fatalf("download stage or HTTP status lost: %s", message)
 	}
 	calls, err := os.ReadFile(filepath.Join(home, "calls"))
 	if err != nil || strings.Count(string(calls), "call") != 1 {
