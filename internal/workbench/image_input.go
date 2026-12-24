@@ -24,6 +24,7 @@ type imageInputRequest struct {
 	Surface  string  `json:"surface,omitempty"`
 	Target   string  `json:"target"`
 	ID       string  `json:"id"`
+	Desktop  string  `json:"desktop,omitempty"`
 	Transfer string  `json:"transfer,omitempty"`
 	Context  string  `json:"context,omitempty"`
 	Window   uint32  `json:"window,omitempty"`
@@ -50,13 +51,18 @@ func (s *Server) pasteInputStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if input.Target == "desktop" {
+		if _, err := desktopFileSocket(input.Desktop); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		body, _ := json.Marshal(map[string]any{"kind": "image", "window": input.Window, "pid": input.PID, "surface": input.Surface})
-		result, err := s.guestFiles(ctx, "desktop", "POST", "/start", bytes.NewReader(body), "")
+		result, err := s.guestFilesForDesktop(ctx, input.Desktop, "desktop", "POST", "/start", bytes.NewReader(body), "")
 		id, _ := result["id"].(string)
 		if err != nil || !desktopclient.BrowserFileID.MatchString(id) {
 			http.Error(w, "粘贴目标未能绑定，请重新点击输入框。旧客机需要先同步环境组件", http.StatusConflict)
 			return
 		}
+		s.bindDesktopFile(id, desktopFileBinding{desktopID: input.Desktop, imagePaste: true})
 		jsonReply(w, map[string]any{"available": true, "transfer": id})
 		return
 	}
@@ -72,16 +78,49 @@ func (s *Server) pasteInputStart(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{"available": true, "context": state.Context})
 }
 
+// A prepared paste belongs to one desktop, including the default desktop.
+// Send and cancel consume the same binding. A wrong target must leave it
+// intact so the original viewer can still finish or cancel the transfer.
+func (s *Server) takeDesktopPaste(w http.ResponseWriter, input imageInputRequest, cancelling bool) bool {
+	if _, err := desktopFileSocket(input.Desktop); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return false
+	}
+	s.mu.Lock()
+	owner, found := s.desktopFileOwners[input.Transfer]
+	matched := owner.imagePaste && owner.desktopID == desktopFileInstance(input.Desktop)
+	if matched {
+		delete(s.desktopFileOwners, input.Transfer)
+	}
+	s.mu.Unlock()
+	if !matched {
+		if cancelling && !found {
+			// The viewer disposes its preparation after a successful paste too.
+			jsonReply(w, map[string]bool{"ok": true})
+		} else {
+			http.Error(w, "图片接收位置已变化，请重新粘贴", http.StatusConflict)
+		}
+	}
+	return matched
+}
+
+func (s *Server) cancelDesktopPaste(input imageInputRequest) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	body, _ := json.Marshal(map[string]string{"id": input.Transfer})
+	_, _ = s.guestFilesForDesktop(ctx, input.Desktop, "desktop", "POST", "/cancel", bytes.NewReader(body), "")
+}
+
 func (s *Server) pasteInputCancel(w http.ResponseWriter, r *http.Request) {
 	var input imageInputRequest
 	if !readJSON(w, r, &input) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
 	if input.Target == "desktop" && desktopclient.BrowserFileID.MatchString(input.Transfer) {
-		body, _ := json.Marshal(map[string]string{"id": input.Transfer})
-		_, _ = s.guestFiles(ctx, "desktop", "POST", "/cancel", bytes.NewReader(body), "")
+		if !s.takeDesktopPaste(w, input, true) {
+			return
+		}
+		s.cancelDesktopPaste(input)
 	}
 	jsonReply(w, map[string]bool{"ok": true})
 }
@@ -208,15 +247,19 @@ func (s *Server) imageInput(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "图片目标尚未绑定，请重新点击输入框后粘贴", http.StatusConflict)
 			return
 		}
-		if _, err = s.guestFiles(ctx, "desktop", "POST", "/upload?id="+input.Transfer, bytes.NewReader(data), "image.png"); err == nil {
+		if !s.takeDesktopPaste(w, input, false) {
+			return
+		}
+		if _, err = s.guestFilesForDesktop(ctx, input.Desktop, "desktop", "POST", guestUploadPath(input.Transfer, "image.png"), bytes.NewReader(data), "image.png"); err == nil {
 			body, _ := json.Marshal(map[string]string{"id": input.Transfer})
 			var result map[string]any
-			result, err = s.guestFiles(ctx, "desktop", "POST", "/finish-image", bytes.NewReader(body), "")
+			result, err = s.guestFilesForDesktop(ctx, input.Desktop, "desktop", "POST", "/finish-image", bytes.NewReader(body), "")
 			if err == nil {
 				jsonReply(w, result)
 				return
 			}
 		}
+		s.cancelDesktopPaste(input)
 		http.Error(w, "图片未能交给原输入位置，请核对窗口和客机组件后重新粘贴", http.StatusConflict)
 		return
 	}

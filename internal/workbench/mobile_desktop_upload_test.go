@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -53,8 +54,10 @@ func TestMobileDesktopPhotoUploadLifecycle(t *testing.T) {
 				return nil, err
 			}
 			uploadedBytes = data
-			if name != "image.png" {
-				t.Errorf("unexpected upload name %q", name)
+			// desktop-files reads the URL query, not the transport's filename argument.
+			u, err := url.Parse(path)
+			if err != nil || u.Query().Get("name") != "image.png" || !desktopclient.BrowserFileID.MatchString(u.Query().Get("id")) {
+				t.Errorf("desktop broker did not receive the image name and transfer: %q", path)
 			}
 			return map[string]any{"ok": true}, nil
 		case path == "/finish-image":

@@ -18,6 +18,7 @@ import { ClaudeDesktop } from "./claude-desktop";
 import { BrowserUploads } from "./browser-uploads";
 import { ProjectDialog } from "./project-dialog";
 import { sendFiles } from "./file-transfer";
+import { prepareClipboardPaste, sendImage } from "./image-transfer";
 import { shareClipboard } from "./shared-clipboard.mjs";
 import { accountTextInput } from "./desktop-text-input.mjs";
 import { desktopInputChannel } from "./desktop-input-channel.mjs";
@@ -766,7 +767,11 @@ export function DesktopPane({
               insertText: native_input || account.browser_profile || account.browser_only
                 ? accountTextInput(client, connection.request, committed => live && (committed || current.current.visible))
                 : text => client.cagePasteContent(Promise.resolve({ text }), undefined, valid),
-              pasteContent: (content) => client.cagePasteContent(
+              // Browser-only and plugin displays have their own input paths.
+              preparePaste: claudeDesktop
+                ? () => prepareClipboardPaste("desktop", undefined, { valid, desktop: account.id })
+                : undefined,
+              pasteContent: (content, prepared) => client.cagePasteContent(
                 content,
                 (payload) => {
                   if (!valid()) throw new Error("输入目标已切换，请重新传递文件");
@@ -776,7 +781,8 @@ export function DesktopPane({
                       desktop: account.id,
                     });
                   }
-                  throw new Error("请从本机复制图片后，在此实例按粘贴快捷键，或以文件方式拖入图片");
+                  if (!prepared) throw new Error("请从本机复制图片后，在此实例按粘贴快捷键，或以文件方式拖入图片");
+                  return sendImage(payload, "desktop", undefined, { prepared });
                 },
                 valid,
               ),
