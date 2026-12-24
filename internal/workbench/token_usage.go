@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"sync"
 	"time"
 
@@ -29,6 +31,9 @@ type tokenUsageDay struct {
 	Output   int64  `json:"output_tokens"`
 	Read     int64  `json:"cache_read_input_tokens"`
 	Write    int64  `json:"cache_creation_input_tokens"`
+	Write5m  int64  `json:"cache_write_5m,omitempty"`
+	Write1h  int64  `json:"cache_write_1h,omitempty"`
+	Over100k *bool  `json:"over_100k,omitempty"`
 	Requests int64  `json:"requests"`
 }
 
@@ -43,10 +48,30 @@ type tokenUsageSnapshot struct {
 	Days      []tokenUsageDay `json:"days"`
 }
 
+// Prices are local overrides in USD per million tokens. Zero is a valid
+// price, so missing and null fields must not be decoded as zero.
+type tokenPrice map[string]*float64
+
+var priceModelID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$`)
+
+func (p tokenPrice) valid() bool {
+	keys := [...]string{"input", "output", "read", "write_5m", "write_1h"}
+	if len(p) != len(keys) {
+		return false
+	}
+	for _, key := range keys {
+		if rate := p[key]; rate == nil || *rate < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 type tokenUsageState struct {
-	Enabled  bool               `json:"enabled"`
-	Cutoff   float64            `json:"cutoff"`
-	Snapshot tokenUsageSnapshot `json:"snapshot"`
+	Prices   map[string]tokenPrice `json:"prices,omitempty"`
+	Enabled  bool                  `json:"enabled"`
+	Cutoff   float64               `json:"cutoff"`
+	Snapshot tokenUsageSnapshot    `json:"snapshot"`
 }
 
 // tokenUsageService is the local usage statistics: the file they are kept
@@ -150,8 +175,11 @@ func (u *tokenUsageService) get(w http.ResponseWriter, r *http.Request) {
 
 func (u *tokenUsageService) mutate(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Action  string `json:"action"`
-		Enabled *bool  `json:"enabled"`
+		Action   string     `json:"action"`
+		Model    string     `json:"model"`
+		Price    tokenPrice `json:"price"`
+		Previous tokenPrice `json:"previous"`
+		Enabled  *bool      `json:"enabled"`
 	}
 	if !readJSON(w, r, &input) {
 		return
@@ -172,6 +200,24 @@ func (u *tokenUsageService) mutate(w http.ResponseWriter, r *http.Request) {
 		if err = u.collect(r.Context(), &state, true); err != nil {
 			requestError(w, err)
 			return
+		}
+	case "price", "reset-price":
+		if !priceModelID.MatchString(input.Model) || input.Model == "unknown" || (input.Action == "price" && !input.Price.valid()) {
+			requestError(w, errors.New("请检查模型名称和五项非负单价"))
+			return
+		}
+		// A concurrent edit must not silently replace the prices just saved.
+		if !reflect.DeepEqual(state.Prices[input.Model], input.Previous) {
+			http.Error(w, "该模型的单价已更改，请重新打开单价设置", http.StatusConflict)
+			return
+		}
+		if input.Action == "reset-price" {
+			delete(state.Prices, input.Model)
+		} else {
+			if state.Prices == nil {
+				state.Prices = make(map[string]tokenPrice)
+			}
+			state.Prices[input.Model] = input.Price
 		}
 	case "configure":
 		if input.Enabled == nil {
@@ -227,7 +273,7 @@ func (u *tokenUsageService) collect(ctx context.Context, state *tokenUsageState,
 		default:
 			return errors.New("运行入口记录校验失败，已保存的统计仍然保留")
 		}
-		if _, e := time.Parse("2006-01-02", d.Date); e != nil || d.Input < 0 || d.Output < 0 || d.Read < 0 || d.Write < 0 || d.Requests < 0 || len(d.Model) > 128 || !(d.Source == "unknown" || validClaudeGuestID(d.Source)) {
+		if _, e := time.Parse("2006-01-02", d.Date); e != nil || d.Input < 0 || d.Output < 0 || d.Read < 0 || d.Write < 0 || d.Write5m < 0 || d.Write1h < 0 || d.Write5m > d.Write-d.Write1h || d.Requests < 0 || len(d.Model) > 128 || !(d.Source == "unknown" || validClaudeGuestID(d.Source)) {
 			return errors.New("用量记录校验失败，已保存的统计仍然保留")
 		}
 	}

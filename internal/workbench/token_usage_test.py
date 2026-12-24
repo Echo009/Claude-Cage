@@ -42,6 +42,28 @@ class UsageTests(unittest.TestCase):
     def collect(self, **kwargs):
         return usage.collect(self.root, self.home, self.accounts, **kwargs)
 
+    def test_pricing_counts_complete_cache_splits_and_separate_prompt_sizes(self):
+        def row(key, read, short, hour):
+            line = self.row(key)
+            line["message"]["usage"].update(
+                cache_read_input_tokens=read,
+                cache_creation={"ephemeral_5m_input_tokens": short, "ephemeral_1h_input_tokens": hour})
+            return line
+        # Count each request once. A later copy without detail must not
+        # discard a complete breakdown or turn unknown writes into 5m writes.
+        self.write([self.row("a"), row("a", 30, 32, 8), self.row("a"),
+                    row("b", 99950, 0, 40), row("c", 99951, 40, 0),
+                    self.row("d"), row("e", 30, 80, 40), row("f", 30, True, 39)])
+        by_size = {day["over_100k"]: day for day in self.collect()["days"]}
+        self.assertEqual(set(by_size), {False, True})
+        self.assertEqual(by_size[True]["requests"], 1)
+        self.assertEqual(by_size[True]["cache_write_5m"], 40)
+        self.assertEqual(by_size[False]["requests"], 5)
+        self.assertEqual(by_size[False]["cache_creation_input_tokens"], 200)
+        self.assertEqual(by_size[False]["cache_write_5m"], 32)
+        self.assertEqual(by_size[False]["cache_write_1h"], 48)
+        self.assertEqual(self.collect(scan=False)["days"], self.collect()["days"])
+
     def test_streaming_copies_subagents_and_restart_preserve_counters_without_content(self):
         row = self.row()
         partial = self.row()
@@ -244,8 +266,35 @@ class UsageTests(unittest.TestCase):
         self.write(records+[original])
         self.assertEqual(result["days"],self.collect()["days"])
 
+    def test_upgrade_rescans_saved_files_once_when_clients_are_already_known(self):
+        row = self.row(entrypoint="claude-desktop")
+        row["message"]["usage"]["cache_creation"] = {"ephemeral_1h_input_tokens": 40}
+        self.write([row])
+        other = self.path.parent / "missing.jsonl"
+        self.write([self.row("deleted", entrypoint="claude-desktop")], other)
+        self.collect()
+        other.unlink()
+        # Simulate the previous release with a complete scan and known clients.
+        with sqlite3.connect(self.root / "counters.sqlite3") as db:
+            db.executescript("""
+                ALTER TABLE requests RENAME TO current_requests;
+                CREATE TABLE requests (id TEXT PRIMARY KEY, stamp REAL, model TEXT, source TEXT,
+                    input INTEGER, output INTEGER, read INTEGER, write INTEGER, client TEXT, client_conflict INTEGER DEFAULT 0);
+                INSERT INTO requests SELECT id,stamp,model,source,input,output,read,write,client,client_conflict FROM current_requests;
+                DROP TABLE current_requests;
+                DELETE FROM summary;
+            """)
+        db.close()
+        rows = self.collect()["days"]
+        self.assertEqual(sum(r["requests"] for r in rows), 2)
+        self.assertEqual(sum(r["cache_creation_input_tokens"] for r in rows), 80)
+        self.assertEqual(sum(r["cache_write_1h"] for r in rows), 40)
+        self.assertEqual(sum(r["cache_write_5m"] for r in rows), 0)
+        self.assertEqual(self.collect()["days"], rows)
+
     def test_old_database_migration_keeps_deleted_history_and_backfills_retained_origins(self):
         row=self.row(entrypoint="claude-desktop")
+        row["message"]["usage"]["cache_creation"] = {"ephemeral_5m_input_tokens": 28, "ephemeral_1h_input_tokens": 12}
         self.write([row])
         self.root.mkdir(mode=0o700)
         db=sqlite3.connect(self.root/"counters.sqlite3")
@@ -267,6 +316,8 @@ class UsageTests(unittest.TestCase):
         self.assertEqual({day["client"]:day["input_tokens"] for day in result["days"]},{"desktop_code":10,"unknown":50})
         self.assertEqual(sum(day["requests"] for day in result["days"]),2)
         self.assertEqual(sum(sum(day[field] for field in usage.FIELDS) for day in result["days"]),150)
+        self.assertEqual(sum(day["cache_write_1h"] for day in result["days"]),12)
+        self.assertEqual(sum(day["cache_write_5m"] for day in result["days"]),28)
         self.assertEqual(self.collect()["days"],result["days"])
 
 

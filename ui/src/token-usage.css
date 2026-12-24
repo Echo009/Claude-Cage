@@ -5,9 +5,9 @@
 .token-refresh { flex: none; display: inline-flex; align-items: center; gap: 6px; align-self: flex-end; }
 .token-totals {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  max-width: 780px;
-  margin: 0 auto 36px;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.45fr);
+  max-width: 960px;
+  margin: 0 auto 10px;
   padding: 16px 6px;
   border: 1px solid var(--line-subtle);
   border-radius: 16px;
@@ -35,6 +35,26 @@
 .token-totals dt { color: var(--muted); font-size: .786rem; font-weight: 450; }
 .token-totals dd { margin: 0; font-size: 1.429rem; font-weight: 620; color: var(--strong); font-variant-numeric: tabular-nums; letter-spacing: -0.02em; line-height: 1.25; }
 .token-totals dd small { font-size: .857rem; font-weight: 450; color: var(--muted); }
+.token-totals > div { min-width: 0; overflow-wrap: anywhere; }
+.token-prices { max-width: 960px; margin: 0 auto 28px; font-size: .857rem; color: var(--muted); line-height: 1.55; }
+.token-price-summary, .token-price-model, .token-price-actions { display: flex; align-items: center; gap: 8px 16px; }
+.token-price-summary { justify-content: space-between; }
+.token-price-summary button { flex: none; font: inherit; }
+.token-prices p { margin: 0; }
+.token-prices .token-unpriced { margin-top: 4px; overflow-wrap: anywhere; color: var(--ink); }
+.token-unpriced summary { cursor: pointer; }
+.token-unpriced p { color: var(--muted); }
+.token-price-editor { display: grid; gap: 12px; padding: 14px 0; }
+.token-price-model { flex-wrap: wrap; align-items: flex-end; }
+.token-price-model label { flex: 1 1 240px; }
+.token-price-editor label { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.token-price-editor input { width: 100%; min-width: 0; max-width: none; font-variant-numeric: tabular-nums; }
+.token-price-model > span { padding-block-end: 6px; }
+.token-price-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,120px),1fr)); gap: 10px; align-items: end; }
+.token-price-actions { gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.token-price-actions button:first-child:nth-last-child(3) { margin-inline-end: auto; }
+.token-cell.token-no-price { border: 1px dashed var(--muted); }
+
 .token-section-heading h3 { margin: 0; color: var(--strong); font-size: 1rem; font-weight: 600; }
 .token-section-heading > span { color: var(--muted); font-size: .857rem; }
 .token-activity { position: relative; }
@@ -169,6 +189,7 @@
   .token-usage { padding: 0; }
   .token-page-heading, .token-section-heading { flex-wrap: wrap; }
   .token-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 8px; }
+  .token-totals > div:last-child { grid-column: 1 / -1; }
   .token-totals > div:nth-child(odd)::before { display: none; }
   .token-controls-bar { flex-direction: column; align-items: stretch; }
   .token-refresh { align-self: flex-start; }

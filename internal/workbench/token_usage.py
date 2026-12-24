@@ -147,7 +147,17 @@ def usage_record(row, cutoff, now):
         model = "unknown"
     entrypoint = row.get("entrypoint")
     client = ENTRYPOINTS.get(entrypoint, "unknown") if isinstance(entrypoint, str) else "unknown"
-    return digest(key), timestamp, model, counters, client
+    # Only price writes when the two lifetimes account for the entire
+    # original counter. Missing detail is not evidence of a five-minute write.
+    hour = None
+    detail = usage.get("cache_creation")
+    if isinstance(detail, dict):
+        short = detail.get("ephemeral_5m_input_tokens", 0)
+        long = detail.get("ephemeral_1h_input_tokens", 0)
+        if (type(short) is int and type(long) is int and short >= 0 and long >= 0
+                and short + long == counters[3]):
+            hour = long
+    return digest(key), timestamp, model, counters, client, hour
 
 
 def timezone_signature():
@@ -163,7 +173,7 @@ def daily_totals(db):
     # Grouping a year of requests takes about a second. Reuse the totals while
     # the requests revision and the local timezone are unchanged.
     revision = db.execute("SELECT value FROM meta WHERE key='revision'").fetchone()
-    key = [revision[0] if revision else 0, timezone_signature()]
+    key = [revision[0] if revision else 0, timezone_signature(), 2]
     cached = db.execute("SELECT value FROM summary WHERE key='daily'").fetchone()
     if cached:
         try:
@@ -176,9 +186,14 @@ def daily_totals(db):
     # including Windows without a separate IANA timezone database.
     daily = []
     for row in db.execute("""SELECT date(stamp,'unixepoch','localtime'),model,source,client,
-            sum(input),sum(output),sum(read),sum(write),count(*)
-            FROM requests GROUP BY 1,2,3,4 ORDER BY 1,2,3,4"""):
-        daily.append(dict(zip(("date", "model", "source", "client", *FIELDS, "requests"), row)))
+            input+read+write>100000, sum(input),sum(output),sum(read),sum(write),count(*),
+            coalesce(sum(write-write_hour),0),coalesce(sum(write_hour),0)
+            FROM requests GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5"""):
+        # Pricing tiers depend on individual prompt lengths, not daily totals.
+        day = dict(zip(("date", "model", "source", "client", "over_100k", *FIELDS, "requests",
+                        "cache_write_5m", "cache_write_1h"), row))
+        day["over_100k"] = bool(day["over_100k"])
+        daily.append(day)
     db.execute("INSERT OR REPLACE INTO summary VALUES ('daily', ?)", (json.dumps({"key": key, "days": daily}, separators=(",", ":")),))
     return daily
 
@@ -222,6 +237,10 @@ def collect(root, home, accounts, cutoff=0, scan=True):
         if "client" not in columns:
             db.execute("ALTER TABLE requests ADD COLUMN client TEXT NOT NULL DEFAULT 'unknown'")
             db.execute("ALTER TABLE requests ADD COLUMN client_conflict INTEGER NOT NULL DEFAULT 0")
+        if "write_hour" not in columns:
+            db.execute("ALTER TABLE requests ADD COLUMN write_hour INTEGER")
+        if "client" not in columns or "write_hour" not in columns:
+            # Rescan surviving files once. Retain old totals and their cutoff.
             db.execute("DELETE FROM files")
         old_cutoff = db.execute("SELECT value FROM meta WHERE key='cutoff'").fetchone()
         cutoff = max(cutoff, old_cutoff[0] if old_cutoff else 0)
@@ -283,9 +302,9 @@ def collect(root, home, accounts, cutoff=0, scan=True):
                                     record = usage_record(json.loads(line), cutoff, now)
                                     if record is None:
                                         continue
-                                    key, timestamp, model, counters, client = record
+                                    key, timestamp, model, counters, client, hour = record
                                     db.execute("""INSERT INTO requests
-                                        (id,stamp,model,source,input,output,read,write,client) VALUES (?,?,?,?,?,?,?,?,?)
+                                        (id,stamp,model,source,input,output,read,write,client,write_hour) VALUES (?,?,?,?,?,?,?,?,?,?)
                                         ON CONFLICT(id) DO UPDATE SET
                                         stamp=min(stamp,excluded.stamp),
                                         source=CASE WHEN source=excluded.source THEN source ELSE 'unknown' END,
@@ -298,8 +317,12 @@ def collect(root, home, accounts, cutoff=0, scan=True):
                                             (client!='unknown' AND excluded.client!='unknown' AND client!=excluded.client)
                                             THEN 1 ELSE 0 END,
                                         input=max(input,excluded.input), output=max(output,excluded.output),
-                                        read=max(read,excluded.read), write=max(write,excluded.write)""",
-                                               (key, timestamp, model, source, *counters, client))
+                                        read=max(read,excluded.read), write=max(write,excluded.write),
+                                        write_hour=CASE
+                                            WHEN excluded.write>write THEN excluded.write_hour
+                                            WHEN excluded.write=write THEN coalesce(write_hour,excluded.write_hour)
+                                            ELSE write_hour END""",
+                                               (key, timestamp, model, source, *counters, client, hour))
                                 except (ValueError, KeyError, TypeError, OverflowError):
                                     invalid += 1
                             current = (signature, offset, info.st_mtime_ns, info.st_size, invalid, int(skipping))
