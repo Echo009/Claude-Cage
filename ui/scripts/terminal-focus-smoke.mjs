@@ -1,22 +1,11 @@
 import assert from "node:assert/strict";
 import { createWorkbench } from "./workbench-fixture.mjs";
 
-const { browser, page, state, errors } = await createWorkbench({ mockWebSockets: false });
-const row = id => page.locator(".workspace-sidebar").getByRole("tab", { name: "终端 " + id, exact: true });
-const view = page.locator('[data-terminal-pane][data-focused="true"] .terminal-view:visible');
-const input = view.locator(".xterm-helper-textarea");
-const focused = locator => locator.evaluate(node => document.activeElement === node);
-const received = [];
-const type = async (id, key) => {
-  assert.ok(await focused(input), "terminal " + id + " did not take keyboard focus");
-  await page.keyboard.press(key);
-  await view.locator(".xterm-rows").getByText("echo-" + key).first().waitFor({ timeout: 3000 });
-  assert.deepEqual(received.splice(0), [[id, key]]);
-};
-try {
-  let showB;
-  const delayed = new Promise(resolve => { showB = resolve; });
-  await page.routeWebSocket("**/api/**", socket => {
+let showB;
+const delayed = new Promise(resolve => { showB = resolve; });
+const { browser, page, state, errors } = await createWorkbench({
+  mockWebSockets: false,
+  beforeNavigate: page => page.routeWebSocket("**/api/**", socket => {
     if (!socket.url().includes("/terminals/")) return socket.close();
     const id = socket.url().split("/terminals/")[1].split("/")[0];
     socket.onMessage(message => {
@@ -32,7 +21,20 @@ try {
         show();
       });
     } else show();
-  });
+  }),
+});
+const row = id => page.locator(".workspace-sidebar").getByRole("tab", { name: "终端 " + id, exact: true });
+const view = page.locator('[data-terminal-pane][data-focused="true"] .terminal-view:visible');
+const input = view.locator(".xterm-helper-textarea");
+const focused = locator => locator.evaluate(node => document.activeElement === node);
+const received = [];
+const type = async (id, key) => {
+  assert.ok(await focused(input), "terminal " + id + " did not take keyboard focus");
+  await page.keyboard.press(key);
+  await view.locator(".xterm-rows").getByText("echo-" + key).first().waitFor({ timeout: 3000 });
+  assert.deepEqual(received.splice(0), [[id, key]]);
+};
+try {
   state.status.ready = state.status.vm_running = true;
   const workspace = state.settings.workspace;
   state.terminals = [
