@@ -336,6 +336,10 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
   const displayName = hideNames ? caption : profile.label || profile.email;
   const fromTerminal = profile.source === "default";
   const isDraft = !fromTerminal && !profile.email && ["pending", "signed_out", "duplicate"].includes(profile.status);
+  const bound = !fromTerminal && !!profile.email;
+  const identityChanged = bound && profile.status === "changed";
+  const loginDisabled = busy || !!environment || active > 0;
+  const changeAccount = () => perform(() => identityChanged ? previewReplacement(profile) : login(profile.id));
   const savedLabel = label.trim() || profile.email;
   const usage = useUsageCheck(profile, usageEnvironment, perform, change);
 
@@ -429,11 +433,16 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
     )}
     {configOpen && (
       <div className="claude-profile-config">
-        <dl className="claude-account-details">
-          {!!profile.number && <div><dt>{tr("Cage 编号")}</dt><dd><bdi>{accountNumber(profile.number)}</bdi></dd></div>}
-          {!hideNames && <div><dt>{tr("Cage ID")}</dt><dd><code dir="ltr">{profile.id}</code></dd></div>}
-          {!hideNames && <div><dt>{tr("Claude 邮箱")}</dt><dd>{profile.email ? <bdi>{profile.email}</bdi> : "—"}</dd></div>}
-        </dl>
+        <div className="claude-account-summary">
+          <dl className="claude-account-details">
+            {!!profile.number && <div><dt>{tr("Cage 编号")}</dt><dd><bdi>{accountNumber(profile.number)}</bdi></dd></div>}
+            {!hideNames && <div><dt>{tr("Cage ID")}</dt><dd><code dir="ltr">{profile.id}</code></dd></div>}
+            {!hideNames && <div><dt>{tr("Claude 邮箱")}</dt><dd>{profile.email ? <bdi>{profile.email}</bdi> : "—"}</dd></div>}
+          </dl>
+          {bound && <button type="button" className="text-button" disabled={loginDisabled || hideNames}
+            title={hideNames ? tr("请先显示账号名以确认接续账号。") : active > 0 ? tr("请先关闭该账号的终端，再更换账号") : undefined}
+            onClick={changeAccount}>{tr("更换账号")}</button>}
+        </div>
         {!hideNames && <AccountNameForm profile={profile} busy={busy} perform={perform} change={change} />}
         <form className="claude-account-setting-form" onSubmit={event => { event.preventDefault(); perform(() => change({action:"update",id:profile.id,handoff_group:group})); }}>
           <label><span>{tr("接续分组")}</span><input aria-label={tr("{0} 的接续分组", (displayName))} value={group} maxLength={32} placeholder={tr("未分组，不跨账号接续")} onChange={event => setGroup(event.target.value)} /></label>
@@ -448,11 +457,10 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
       {profile.status === "changed" ? tr("普通终端已换号，此账号暂不参与分配。新身份将单独归档。") : tr("普通终端已退出。要继续使用此账号，请先重新登录原身份。")}
       {active > 0 && " " + tr("原工作终端仍保留首次分配的标签。请重新打开工作会话确认身份。")}
     </p>}
-    {!fromTerminal && profile.status === "changed" && <div className="claude-rebind-action">
+    {identityChanged && <div className="claude-rebind-action">
       <span>{tr("登录身份已改变")}</span>
       {hideNames ? <span>{tr("请先显示账号名以确认接续账号。")}</span> :
-        <button className="text-button" disabled={busy || !!environment || active > 0}
-          onClick={() => perform(() => previewReplacement(profile))}>{tr("更换绑定账号")}</button>}
+        !configOpen && <button className="text-button" disabled={loginDisabled} onClick={changeAccount}>{tr("更换绑定账号")}</button>}
     </div>}
     {profile.status === "duplicate" && <p className="field-help">{tr("同一订阅只参与一次分配。请在此位置登录另一个账号。")}</p>}
     {profile.desktop_status === "identity_conflict" && <p className="field-help">{desktopStatusTitle}。{tr("请在 Desktop 中登录当前绑定的账号。")}</p>}
@@ -468,7 +476,7 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
         <Monitor size={14} />{tr("打开 Desktop")}
       </button>}
       {fromTerminal ? <span className="claude-profile-source">{tr("普通终端账号")}</span> :
-        <button className="quiet-button" disabled={busy || !!environment || active > 0} onClick={() => perform(() => login(profile.id))}>
+        <button className="quiet-button" disabled={loginDisabled} onClick={() => perform(() => login(profile.id))}>
           <TerminalSquare size={14} />{profile.status === "ready" || profile.status === "changed" ? tr("重新授权 Code") : tr("授权 Code")}</button>}
       <button type="button" className={`quiet-button claude-config-toggle ${configOpen ? "open" : ""}`} aria-expanded={configOpen} onClick={() => setConfigOpen(!configOpen)}>
         <SlidersHorizontal size={13} />{tr("设置")}

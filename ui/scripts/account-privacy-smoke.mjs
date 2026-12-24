@@ -112,6 +112,7 @@ try {
   await toggle.click();
   await page.getByRole("article", { name: "#12", exact: true }).waitFor();
   await verifyHidden();
+  assert.ok(await panel.getByRole("button", { name: "更换账号", exact: true }).isDisabled());
   assert.equal(await editor.count(), 0);
   await toggle.click();
   await card.waitFor();

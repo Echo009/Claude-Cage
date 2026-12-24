@@ -12,6 +12,8 @@
   "稍后": "Dambe",
   "Code 已换号。若 Desktop 仍登录着原账号，请先退出，再登录以下账号。": "Akoonka Code waa la beddelay. Haddii kii hore weli ku jiro Desktop, ka bax oo ku gal akoonka hoose.",
   "未能导入 Desktop 会话。原会话已保留。": "Soo gelinta kulammada Desktop way fashilantay. Kuwii hore waa la hayaa.",
+  "更换账号": "Beddel akoonka",
+  "请先关闭该账号的终端，再更换账号": "Xir terminaallada akoonkan ka hor intaadan beddelin akoonka",
   "更换绑定账号": "Beddel akoonka ku xiran",
   "确认更换": "Xaqiiji beddelka",
   "保留实例、终端命令和设置。继续旧会话时，对话历史会发送给新账号。Desktop 需单独登录。": "Nuqullada, amarrada terminalka iyo dejintu way sii jirayaan. Marka aad sii waddo wada sheekeysi hore, taariikhdiisa waxaa loo dirayaa akoonka cusub. Si gaar ah u gal Desktop.",

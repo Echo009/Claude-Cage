@@ -231,7 +231,9 @@
 }
 .claude-profile-command { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 8px; margin: 8px 0 0; }
 .claude-profile-command code, .claude-account-details dd { color: var(--ink); overflow-wrap: anywhere; }
-.claude-account-details { display: flex; flex-wrap: wrap; grid-column: 1 / -1; gap: 8px 18px; margin: 0; }
+.claude-account-summary { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.claude-account-summary .text-button { max-width: 100%; white-space: normal; font-size: 0.82rem; }
+.claude-account-details { display: flex; flex: 1 1 20rem; min-width: 0; flex-wrap: wrap; gap: 8px 18px; margin: 0; }
 .claude-account-details > div { min-width: 0; max-width: 100%; }
 .claude-account-details dd { margin: 2px 0 0; }
 .claude-config-chips {

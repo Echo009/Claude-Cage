@@ -34,6 +34,23 @@ try {
   };
   const dialog = page.getByRole("dialog", { name: "更换绑定账号" });
   const card = page.getByRole("article", { name: "#02 Work" });
+  const settings = card.getByRole("button", { name: "设置", exact: true });
+  const change = card.getByRole("button", { name: "更换账号", exact: true });
+  // Start from an ordinary signed-in card. The new login must target the
+  // existing profile, and only the later comparison dialog may commit it.
+  profile.status = "ready";
+  replacement = undefined;
+  await open();
+  assert.equal(await change.count(), 0);
+  await settings.click();
+  assert.ok(await change.isVisible(), "missing change-account entry in settings");
+  const login = page.waitForRequest(r => r.url().endsWith("/api/terminals") && r.method() === "POST");
+  await change.click();
+  assert.deepEqual((await login).postDataJSON(), {kind: "claude-login", background_login: true, claude_account_id: profile.id});
+  assert.deepEqual(changes, []);
+  state.terminals = [];
+  profile.status = "changed";
+  replacement = next;
   await open();
   await dialog.getByText(next.email).waitFor();
   const include = dialog.getByRole("checkbox", { name: "带入原 Desktop 的本地 Code 会话" });
@@ -54,12 +71,18 @@ try {
   await open();
   await card.getByRole("button", { name: "更换绑定账号" }).click();
   await dialog.getByText(next.email).waitFor();
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await settings.click();
+  await change.click();
+  await dialog.getByText(next.email).waitFor();
+  assert.deepEqual(changes, []);
   assert.ok(await include.isChecked());
   await dialog.getByRole("button", { name: "确认更换" }).click();
   const guide = page.getByRole("dialog", {name:"登录原 Desktop"});
   await guide.getByText(next.email).waitFor({timeout:5000});
   await guide.getByRole("button", { name: "稍后" }).click();
-  await card.getByText(/replacement@example.test/).waitFor();
+  await card.getByText(next.email, { exact: true }).waitFor();
+  await card.getByText(next.email + " · " + next.organization, { exact: true }).waitFor();
   await card.getByText(/请在 Desktop 中登录当前绑定的账号/).waitFor();
   await card.getByRole("button", { name: "重新授权 Code" }).waitFor();
   assert.deepEqual(changes, [{ action: "rebind", id: profile.id, identity: next.identity, import_desktop_history: true }, { action: "refresh", id: profile.id }]);

@@ -12,6 +12,8 @@
   "稍后": "Más tarde",
   "Code 已换号。若 Desktop 仍登录着原账号，请先退出，再登录以下账号。": "La cuenta de Code ha cambiado. Si la anterior sigue abierta en Desktop, cierra la sesión e inicia sesión con esta cuenta.",
   "未能导入 Desktop 会话。原会话已保留。": "No se pudieron importar las sesiones de Desktop. Se conservan las originales.",
+  "更换账号": "Cambiar cuenta",
+  "请先关闭该账号的终端，再更换账号": "Cierra las terminales de esta cuenta antes de cambiarla",
   "更换绑定账号": "Cambiar cuenta vinculada",
   "确认更换": "Confirmar cambio",
   "保留实例、终端命令和设置。继续旧会话时，对话历史会发送给新账号。Desktop 需单独登录。": "Se conservan las instancias, los comandos de terminal y los ajustes. Al retomar una conversación, su historial se enviará a la nueva cuenta. Inicia sesión en Desktop por separado.",

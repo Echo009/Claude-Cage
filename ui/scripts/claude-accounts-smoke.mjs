@@ -362,6 +362,8 @@ try {
   assert.equal(await desktopOnly.getByRole("button", { name: "检查状态" }).count(), 0);
   assert.ok(await desktopOnly.getByRole("button", { name: "授权 Code", exact: true }).isEnabled());
   assert.equal(await desktopOnly.getByText("请用原账号重新登录。").count(), 0);
+  await desktopOnly.getByRole("button", { name: "设置", exact: true }).click();
+  assert.ok(await desktopOnly.getByRole("button", { name: "更换账号", exact: true }).isEnabled());
   await back();
   profiles.pop();
 
@@ -369,6 +371,8 @@ try {
   profiles.push({ id: "legacy", label: "草稿", status: "pending", enabled: true });
   await openAccounts();
   const draft = profileCard("草稿");
+  await draft.getByRole("button", { name: "设置", exact: true }).click();
+  assert.equal(await draft.getByRole("button", { name: "更换账号", exact: true }).count(), 0);
   await draft.getByRole("button", { name: "撤销添加" }).click();
   const confirmation = page.getByRole("dialog", { name: "撤销添加「草稿」？" });
   await confirmation.getByText(/沿用环境原有的登录/).waitFor();
@@ -453,6 +457,8 @@ try {
   defaultLogin = identityA;
   await openAccounts();
   assert.equal(await card.getByRole("button", { name: "重新授权 Code" }).isEnabled(), false);
+  await card.getByRole("button", { name: "设置", exact: true }).click();
+  assert.ok(await card.getByRole("button", { name: "更换账号", exact: true }).isDisabled());
   const detectedA = profileCard(identityA.email);
   await detectedA.getByTitle("仅手动选择", { exact: true }).waitFor();
   const clawd = await readFile(new URL("../src/claude-account-crab.svg", import.meta.url), "utf8");
