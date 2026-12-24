@@ -614,9 +614,16 @@ def view(config, session_id, path=None):
             turns[-1]["status"] = "running"
             turns[-1]["approval"] = {key: value for key, value in approvals[0].items() if key != "relay_id"}
     shortened = shortened or any(turn.get("prompt_truncated") for turn in turns)
-    while len(turns) > 1 and len(json.dumps(turns, ensure_ascii=False).encode()) > HISTORY_LIMIT:
-        turns.pop(0)
-        shortened = True
+    if len(turns) > 1 and len(json.dumps(turns, ensure_ascii=False).encode()) > HISTORY_LIMIT:
+        # Count the newest complete turns without repeatedly encoding the
+        # entire list. Its brackets and ", " separators add two bytes per turn.
+        remaining = HISTORY_LIMIT
+        for index in range(len(turns) - 1, -1, -1):
+            remaining -= len(json.dumps(turns[index], ensure_ascii=False).encode()) + 2
+            if remaining < 0:
+                del turns[:min(index + 1, len(turns) - 1)]  # Always keep the newest.
+                shortened = True
+                break
     modified = max(path.stat().st_mtime if path else 0, float(state.get("updated_at", 0)))
     notice = state.get("native_ccs_notice", "")
     if state.get("blocked"):
