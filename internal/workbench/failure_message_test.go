@@ -233,3 +233,22 @@ func TestDesktopSigningKeyDenied(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessAccessIsNotAnInstallerPermissionFailure(t *testing.T) {
+	failed := errors.New("exit status 1")
+	for _, line := range []string{
+		vm.ErrProcessAccessDenied.Error(),
+		"Starting VM 'private-name'...\nOpenProcess: Access is denied.",
+		"OpenProcess: 拒绝访问。",
+	} {
+		message := executionFailure("启动环境", failed, line).Error()
+		if !strings.Contains(message, "进程") || !strings.Contains(message, "管理员") || !strings.Contains(message, "保存") ||
+			strings.Contains(message, "安全软件") || strings.Contains(message, "private-name") {
+			t.Errorf("wrong advice for %q: %s", line, message)
+		}
+	}
+	normal := executionFailure("安装程序", failed, "CreateFile: Access is denied.").Error()
+	if !strings.Contains(normal, "安装所需") || strings.Contains(normal, "进程") {
+		t.Errorf("ordinary file permissions misclassified: %s", normal)
+	}
+}

@@ -24,3 +24,11 @@ func TestStartPendingLeavesHostAgentRunning(t *testing.T) {
 		t.Fatalf("pending start: err=%v, calls=%v", err, b.CallLog())
 	}
 }
+
+func TestProcessAccessFailureDoesNotStopAnExistingEnvironment(t *testing.T) {
+	b := &vmtest.Fake{FailOn: map[string]error{"start": vm.ErrProcessAccessDenied}}
+	err := (&app{}).startVM(t.Context(), b, "working", io.Discard)
+	if !errors.Is(err, vm.ErrProcessAccessDenied) || strings.Contains(b.CallLog(), "stop working") {
+		t.Fatalf("process access denied: err=%v, calls=%v", err, b.CallLog())
+	}
+}
