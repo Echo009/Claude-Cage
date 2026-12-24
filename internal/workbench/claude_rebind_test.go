@@ -100,3 +100,37 @@ func TestRebindClaudeAccountInPlace(t *testing.T) {
 		t.Fatal("Desktop did not recover")
 	}
 }
+
+func TestPrepareRebindRefusesBusyAccount(t *testing.T) {
+	s, list := usageServer(t, 1)
+	a := &list.Accounts[0]
+	a.DesktopInstanceID = a.ID
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	input := claudeAccountInput{ID: a.ID, Identity: list.resetIdentity(a)}
+	stops := 0
+	s.desktopAction = func(context.Context, string, claudeAccount, string) error {
+		stops++
+		return context.Canceled
+	}
+	file := newControlledTerminal()
+	close(file.waitRelease)
+	selection := claudeSelection{ID: a.ID, GuestID: a.guestID(), Subject: a.subject()}
+	session, err := s.terminals.startSessionWithPTY(nil, "/project", "claude", selection, nil, func() (terminalPTY, error) { return file, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.prepareClaudeRebind(t.Context(), input)
+	exitNormally(t, session, file)
+	if err == nil || stops != 0 {
+		t.Fatal("cleanup interrupted a running terminal")
+	}
+	if err = s.prepareClaudeRebind(t.Context(), input); err == nil || stops != 1 {
+		t.Fatal("failed display stop allowed cleanup")
+	}
+	after, err := s.loadClaudeAccounts()
+	if err != nil || after.find(a.ID).Status != "ready" {
+		t.Fatal("refused cleanup changed the binding")
+	}
+}

@@ -250,7 +250,7 @@ func (s *Server) loadClaudeAccounts() (claudeAccountList, error) {
 	}
 	// Older registries could discover the first identity before opening its browser.
 	list.claimFirstBrowser()
-	// Assign legacy records in their saved order before a caller can reorder them.
+	// Resolve command names and display numbers without rewriting the registry.
 	if err = list.prepareCLIAccounts(); err != nil {
 		return list, err
 	}

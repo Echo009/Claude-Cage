@@ -25,7 +25,8 @@ type claudeDetected struct {
 
 // The panel adds runtime-only fields to the saved account entries.
 type claudePanelAccount struct {
-	DesktopImportFailed bool `json:"desktop_import_failed,omitempty"`
+	ResetIdentity       string `json:"reset_identity,omitempty"`
+	DesktopImportFailed bool   `json:"desktop_import_failed,omitempty"`
 	claudeAccount
 	Notices []claudeAccountNotice `json:"notices,omitempty"`
 }
@@ -212,6 +213,7 @@ func (s *Server) claudePanelView(ctx context.Context) (claudePanel, claudeAccoun
 	for i := range view.Accounts {
 		view.Accounts[i].claudeAccount = list.Accounts[i]
 		a := &view.Accounts[i]
+		a.ResetIdentity = list.resetIdentity(&a.claudeAccount)
 		if a.Rebind != nil && a.Rebind.Desktop != nil {
 			a.DesktopImportFailed = a.Rebind.Desktop.Failed
 		}

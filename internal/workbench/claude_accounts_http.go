@@ -60,6 +60,8 @@ func (s *Server) mutateClaudeAccounts(w http.ResponseWriter, r *http.Request) {
 	switch input.Action {
 	case "default":
 		err = s.setDefaultAccount(r.Context(), input.ID)
+	case "prepare_rebind":
+		err = s.prepareClaudeRebind(r.Context(), input)
 	case "preview_rebind", "rebind":
 		var preview *claudeReplacement
 		preview, err = s.rebindClaudeAccount(r.Context(), input)

@@ -134,7 +134,8 @@ test("open dialogs and dynamic messages follow the switch in the same render", (
   // Every confirmation that names an account or Desktop carries a masked title.
   const titled = (source) => (source.match(/privateTitle[,:]/g) || []).length;
   assert.equal(titled(read("./account-desktops.jsx")), 1);
-  assert.equal(titled(read("./claude-accounts.jsx")), 2);
+  const profiles = read("./claude-accounts.jsx");
+  assert.equal(titled(profiles), profiles.match(/onConfirm\(\{/g).length);
   assert.equal(titled(main), 1);
   const cards = read("./claude-accounts.jsx");
   for (const field of ["notice.item", "notice.local", "notice.shared", "notice.message"]) {

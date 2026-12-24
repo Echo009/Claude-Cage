@@ -276,7 +276,7 @@ func TestClaudeDraftCancellationRespectsAdmissionsAndBoundIdentities(t *testing.
 	}
 }
 
-func TestClaudeAccountNumbersSurviveLegacyReorderAndRemoval(t *testing.T) {
+func TestClaudeAccountNumbersFollowOrderAndCloseGaps(t *testing.T) {
 	s := testServer(t)
 	a, b, c := strings.Repeat("a", 24), strings.Repeat("b", 24), strings.Repeat("c", 24)
 	original := claudeAccountList{Accounts: []claudeAccount{{ID: a}, {ID: b}}}
@@ -298,8 +298,8 @@ func TestClaudeAccountNumbersSurviveLegacyReorderAndRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list.Accounts[0].Number != 2 || list.Accounts[1].Number != 1 {
-		t.Fatal("reorder changed an account number")
+	if list.find(b).Number != 1 || list.find(a).Number != 2 || list.find(b).Name != "account-2" {
+		t.Fatal("reordering must update the number and preserve the command name")
 	}
 	list.Accounts = list.Accounts[1:]
 	if err := s.saveClaudeAccounts(list); err != nil {
@@ -317,8 +317,40 @@ func TestClaudeAccountNumbersSurviveLegacyReorderAndRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list.find(c).Number != 3 || list.find(a).Number != 1 {
-		t.Fatal("new account reused a retired number")
+	if list.find(c).Number != 2 || list.find(a).Number != 1 {
+		t.Fatal("new account did not follow the remaining account")
+	}
+}
+
+func TestClaudeAccountDeleteCompactsPanelAndCLI(t *testing.T) {
+	s := testServer(t)
+	a, b, c := strings.Repeat("a", 24), strings.Repeat("b", 24), strings.Repeat("c", 24)
+	desktop := strings.Repeat("d", 24)
+	list := claudeAccountList{DefaultAccount: c, Accounts: []claudeAccount{
+		{ID: a}, {ID: b}, {ID: c, DesktopInstanceID: desktop, BrowserProfile: true, BrowserInstanceID: desktop},
+	}}
+	if err := s.saveClaudeAccounts(list); err != nil {
+		t.Fatal(err)
+	}
+	resp := request(s, "POST", "/api/claude-accounts", s.origin, `{"action":"delete","id":"`+b+`"}`, true)
+	var panel claudePanel
+	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &panel) != nil || len(panel.Accounts) != 2 {
+		t.Fatalf("delete: %d %s", resp.Code, resp.Body)
+	}
+	if got := panel.Accounts[1]; panel.Accounts[0].Number != 1 || got.Number != 2 || got.ID != c || got.Name != "account-3" || panel.DefaultAccount != c {
+		t.Fatalf("unexpected panel after removing #02: %s", resp.Body)
+	}
+	saved, err := s.loadClaudeAccounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry := saved.desktopEntry(desktop); entry.Number != 2 || entry.AccountID != c || !entry.BrowserProfile {
+		t.Fatalf("unexpected desktop after removing #02: %+v", entry)
+	}
+	for _, selector := range []string{"#02", "account-3"} {
+		if id, err := resolveCLIAccount(saved, selector); err != nil || id != c {
+			t.Fatalf("selector %q: got %q, %v", selector, id, err)
+		}
 	}
 }
 

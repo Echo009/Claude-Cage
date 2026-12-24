@@ -94,6 +94,7 @@ try {
       deletedIDs.push(body.id);
       const idx = profiles.findIndex((p) => p.id === body.id);
       if (idx >= 0) profiles.splice(idx, 1);
+      profiles.forEach((profile, index) => { profile.number = index + 1; });
       state.status.desktop_catalog_revision++;
     }
     return route.fulfill({
@@ -136,7 +137,7 @@ try {
   assert.equal(await nav.getByRole("button", { name: /未完成草稿/ }).count(), 0);
 
   // Bound account with active terminal has disabled delete button.
-  const workCard = page.getByRole("article", { name: /^#01 / });
+  const workCard = page.getByRole("article", { name: /^#01 (工作账号|研发账号)$/ });
   assert.equal(await workCard.getByRole("button", { name: "删除账号", exact: true }).isEnabled(), false);
 
   // Once terminal closes, delete button becomes enabled; supports cancel, error retry and removal.
@@ -173,13 +174,13 @@ try {
   assert.deepEqual(deletedIDs, [idA]);
   assert.equal(await workCard.count(), 0);
   await shortcut.waitFor({ state: "detached" });
-  await nav.getByRole("button", { name: "打开 claude.ai · #02 personal@example.test" }).waitFor();
+  await nav.getByRole("button", { name: "打开 claude.ai · #01 personal@example.test" }).waitFor();
   assert.equal(await browserGroup.count(), 0);
   assert.equal(await desktopGroup.getAttribute("aria-expanded"), null);
-  assert.match(await desktopGroup.getAttribute("title"), /#02 personal@example.test/);
+  assert.match(await desktopGroup.getAttribute("title"), /#01 personal@example.test/);
 
   // Deleting the last (default-sourced) account shows the last-account warning and leaves empty state.
-  const personalCard = page.getByRole("article", { name: "#02 personal@example.test", exact: true });
+  const personalCard = page.getByRole("article", { name: "#01 personal@example.test", exact: true });
   await personalCard.getByRole("button", { name: "删除账号", exact: true }).click();
   const deleteLastDialog = page.getByRole("dialog", { name: "删除账号「personal@example.test」？" });
   await deleteLastDialog.getByText(/这是列表中的最后一个账号/).waitFor();

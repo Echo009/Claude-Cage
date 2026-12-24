@@ -44,9 +44,14 @@ func TestClaudeCLINamesMigrateWithoutWritingOrChoosingAnAmbiguousLabel(t *testin
 	want := []string{"account-1-3", "account-2", "研究组", "personal", "memo", "account-6", "ACCOUNT-1", "account-1-2", "amy"}
 	check := func(list claudeAccountList) {
 		t.Helper()
+		for i, account := range list.Accounts {
+			if account.Number != uint32(i+1) {
+				t.Fatalf("position %d: wrong display number %d", i+1, account.Number)
+			}
+		}
 		for i, name := range want {
 			a := list.find(id(i + 1))
-			if a == nil || a.Name != name || a.Number != uint32(i+1) {
+			if a == nil || a.Name != name {
 				t.Fatalf("record %d: got %+v, want name %s", i+1, a, name)
 			}
 			selected, err := list.byCLIName(strings.ToUpper(name))
@@ -97,7 +102,7 @@ func TestClaudeCLINamesMigrateWithoutWritingOrChoosingAnAmbiguousLabel(t *testin
 func TestClaudeCLINameRenameUsesAccountIDAndPreservesIdentity(t *testing.T) {
 	s := testServer(t)
 	first := claudeAccount{
-		ID: strings.Repeat("a", 24), Number: 7, Name: "Work", Label: "原有备注",
+		ID: strings.Repeat("a", 24), Number: 1, Name: "Work", Label: "原有备注",
 		Email: "qa@example.org", Organization: "team-a", Source: "managed", Status: "ready", ProfileID: strings.Repeat("b", 24),
 	}
 	other := claudeAccount{ID: strings.Repeat("c", 24), Name: "CAFÉ", Source: "managed", Email: "other@example.org"}
@@ -209,7 +214,7 @@ func TestClaudeCLINameSurvivesCodeAndDesktopReauthentication(t *testing.T) {
 	id, guest := strings.Repeat("a", 24), strings.Repeat("b", 24)
 	reading := claudeGuestSnapshot{LoggedIn: true, Email: "member@example.org", Organization: "team-x"}
 	list := claudeAccountList{Accounts: []claudeAccount{{
-		ID: id, Name: "研究-账号", Number: 8, Label: "保留备注", Source: "managed",
+		ID: id, Name: "研究-账号", Number: 1, Label: "保留备注", Source: "managed",
 		Email: reading.Email, Organization: reading.Organization, CodeUnlinked: true, DesktopInstanceID: "default", DesktopStatus: "ready",
 	}}}
 	selected, err := s.archiveCodeReading(context.Background(), &list, guest, reading)
@@ -231,7 +236,7 @@ func TestClaudeCLINameSurvivesCodeAndDesktopReauthentication(t *testing.T) {
 	}
 	list, err = s.loadClaudeAccounts()
 	a := list.find(id)
-	if err != nil || a == nil || a.Name != "研究-账号" || a.Label != "保留备注" || a.Number != 8 || a.guestID() != guest || a.CodeUnlinked {
+	if err != nil || a == nil || a.Name != "研究-账号" || a.Label != "保留备注" || a.Number != 1 || a.guestID() != guest || a.CodeUnlinked {
 		t.Fatalf("Code or Desktop reconciliation lost the account identity/name: %+v %v", a, err)
 	}
 	for _, update := range []func(*claudeAccount){

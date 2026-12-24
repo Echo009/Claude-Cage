@@ -4,6 +4,7 @@ package workbench
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,6 +166,129 @@ func TestRebindImportsOnlyOnOriginalDesktopLogin(t *testing.T) {
 			observe(next)
 			if _, err := os.Stat(dest); !os.IsNotExist(err) {
 				t.Fatal("resurrected a deleted entry")
+			}
+		})
+	}
+}
+
+// Exercise the panel token, controller and shipped cleanup script together,
+// with a private HOME and no access to the user's clients or subscriptions.
+func TestPrepareRebindClearsOnlySelectedLogin(t *testing.T) {
+	for _, desktop := range []string{"default", strings.Repeat("d", 24)} {
+		t.Run(desktop, func(t *testing.T) {
+			s, list := usageServer(t, 2)
+			list.Scheduling.ManualUsageOnly = true
+			a := &list.Accounts[0]
+			a.Name, a.Label, a.ProfileID = "work", "Work", strings.Repeat("f", 24)
+			a.BrowserProfile, a.BrowserInstanceID = true, strings.Repeat("d", 24)
+			a.DesktopInstanceID, a.DesktopStatus = desktop, "ready"
+			list.DefaultAccount = a.ID
+			if err := s.saveClaudeAccounts(list); err != nil {
+				t.Fatal(err)
+			}
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			put := func(name, data string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(home, name)), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(home, name), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const profiles = ".local/share/desktop-profiles/"
+			base := profiles + a.BrowserInstanceID + "/"
+			firefox := base + "home/.mozilla/firefox/default/"
+			chrome := base + "home/.config/google-chrome/Default/"
+			electron := base + "data/"
+			if desktop == "default" {
+				electron = ".config/Claude/"
+			}
+			code := ".local/share/workbench/claude-accounts/" + a.ProfileID + "/config/"
+			logout := []string{firefox + "cookies.sqlite", firefox + "cookies.sqlite-wal", firefox + "sessionstore-backups/recovery.jsonlz4", firefox + "storage/default/https+++accounts.google.com/ls/data.sqlite", chrome + "Network/Cookies", chrome + "Local Storage/leveldb/data", base + "browser-session.pending", base + "browser-authorization.json", electron + "Cookies", electron + "Session Storage/LOG", code + ".credentials.json"}
+			if desktop != "default" {
+				logout = append(logout, base+"authorization.json")
+			}
+			keep := []string{firefox + "places.sqlite", firefox + "prefs.js", firefox + "storage/default/moz-extension+++id/ls/data.sqlite", chrome + "Bookmarks", chrome + "History", chrome + "Preferences", electron + "claude-code-sessions/old", electron + "claude_desktop_config.json", code + "projects/project/history.jsonl", code + "settings.json", profiles + list.Accounts[1].ID + "/data/Cookies", ".claude/.credentials.json"}
+			for _, name := range append(logout, keep...) {
+				put(name, "unchanged")
+			}
+			put(code+".claude.json", `{"oauthAccount":{"emailAddress":"old"},"theme":"dark"}`)
+			put(electron+"config.json", `{"oauth:tokenCache":"old","theme":"dark"}`)
+			mobileTestSSHRewrite(t, s, home, []string{"HOME=" + home, "PATH=/usr/bin:/bin:/usr/local/bin"}, func(command string) string {
+				if strings.Contains(command, "systemctl show --property=ActiveState") {
+					return "echo inactive"
+				}
+				if strings.Contains(command, "systemctl stop desktop-session.service") {
+					return "exit 0"
+				}
+				return command
+			})
+			stops := 0
+			s.desktopAction = func(ctx context.Context, id string, account claudeAccount, action string) error {
+				if action != "stop" || id != a.BrowserInstanceID {
+					t.Fatalf("unexpected %s on %s", action, id)
+				}
+				stops++
+				return nil
+			}
+			panel, _, err := s.claudePanelView(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := claudeAccountInput{ID: a.ID, Action: "prepare_rebind", Identity: panel.Accounts[1].ResetIdentity}
+			if err := s.prepareClaudeRebind(t.Context(), input); err != errRebindChanged || stops != 0 {
+				t.Fatalf("stale request %v, stopped %d", err, stops)
+			}
+			input.Identity = panel.Accounts[0].ResetIdentity
+			body, _ := json.Marshal(input)
+			result := request(s, "POST", "/api/claude-accounts", s.origin, string(body), true)
+			if result.Code != 200 || stops != 1 {
+				t.Fatalf("%d: %s (stopped %d)", result.Code, result.Body.String(), stops)
+			}
+			if err := s.prepareClaudeRebind(t.Context(), input); err != errRebindChanged || stops != 1 {
+				t.Fatal("reused confirmation stopped the display twice")
+			}
+			for _, name := range logout {
+				if _, err := os.Stat(filepath.Join(home, name)); !os.IsNotExist(err) {
+					t.Errorf("login retained: %s", name)
+				}
+			}
+			for _, name := range keep {
+				if data, err := os.ReadFile(filepath.Join(home, name)); err != nil || string(data) != "unchanged" {
+					t.Errorf("lost %s", name)
+				}
+			}
+			for _, name := range []string{code + ".claude.json", electron + "config.json"} {
+				data, err := os.ReadFile(filepath.Join(home, name))
+				var settings map[string]any
+				if err != nil || json.Unmarshal(data, &settings) != nil || len(settings) != 1 || settings["theme"] != "dark" {
+					t.Errorf("settings or identity in %s", name)
+				}
+			}
+			after, err := s.loadClaudeAccounts()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := after.find(a.ID)
+			if got == nil || got.Status != "signed_out" || got.DesktopStatus != "signed_out" || got.Email != a.Email || got.Name != a.Name || got.ProfileID != a.ProfileID || got.DesktopInstanceID != desktop || got.BrowserInstanceID != a.BrowserInstanceID || after.DefaultAccount != a.ID {
+				t.Fatal("profile changed or still scheduled")
+			}
+			next := claudeGuestSnapshot{LoggedIn: true, Email: "next@example.org", Organization: "new"}
+			s.claudeAccounts.probe = func(_ context.Context, id string) (claudeGuestSnapshot, error) {
+				if id != a.ProfileID {
+					t.Errorf("wrong guest %s", id)
+				}
+				return next, nil
+			}
+			if err := s.confirmClaudeLogin(t.Context(), a.ID); err != nil {
+				t.Fatal(err)
+			}
+			if preview := s.claudeAccounts.replacement; preview == nil || preview.Email != next.Email {
+				t.Fatal("new login did not reach identity confirmation")
 			}
 		})
 	}

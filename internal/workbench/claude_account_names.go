@@ -10,11 +10,22 @@ import (
 
 // A name selects a registry ID. Sessions, guest directories and identity
 // checks continue to use that ID. Legacy names are computed without a write;
-// the next normal registry save records them alongside the stable numbers.
+// the next normal registry save records them. Generate account-N names before
+// renumbering the list so moves and deletions keep command names intact.
 func (list *claudeAccountList) prepareCLIAccounts() error {
 	if err := list.assignNumbers(); err != nil {
 		return err
 	}
+	list.assignCLINames()
+	// LastNumber stays monotonic for account-N names. Only the visible
+	// and CLI-selectable number follows the current list position.
+	for i := range list.Accounts {
+		list.Accounts[i].Number = uint32(i + 1)
+	}
+	return nil
+}
+
+func (list *claudeAccountList) assignCLINames() {
 	claimed := make(map[string]int, len(list.Accounts))
 	for _, a := range list.Accounts {
 		if cagecmd.ValidAccountName(a.Name) {
@@ -22,7 +33,7 @@ func (list *claudeAccountList) prepareCLIAccounts() error {
 		}
 	}
 	if len(claimed) == len(list.Accounts) {
-		return nil
+		return
 	}
 	var pending []int
 	for i := range list.Accounts {
@@ -60,7 +71,6 @@ func (list *claudeAccountList) prepareCLIAccounts() error {
 		a.Name = name
 		claimed[cagecmd.AccountNameKey(name)] = 1
 	}
-	return nil
 }
 
 func (list *claudeAccountList) assignSuggestedNames(claimed map[string]int, suggest func(claudeAccount) string) {

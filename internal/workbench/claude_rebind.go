@@ -94,12 +94,8 @@ func (s *Server) rebindClaudeAccount(parent context.Context, input claudeAccount
 	if preview.Identity != input.Identity {
 		return nil, errRebindChanged
 	}
-	selection := claudeSelection{ID: a.ID, GuestID: a.guestID()}
-	if err := s.checkCLIAccountUse(selection, true); err != nil {
+	if err := s.checkRebindIdle(a); err != nil {
 		return nil, err
-	}
-	if login, err := s.terminals.existingProfileLogin(selection, true); login != nil || err != nil || s.activeAccountRuns()[a.ID] > 0 {
-		return nil, errors.New("请先结束此账号的登录或运行中的终端，再更改登录身份")
 	}
 	// Recheck inside the directory while admission is locked. Private service
 	// authorizations stay outside the new login, even on a repeated attempt.
@@ -193,4 +189,15 @@ func (s *Server) importDesktopHistory(ctx context.Context, a *claudeAccount, ins
 		a.Rebind.ImportedGeneration = observation.Generation
 	}
 	return true
+}
+
+func (s *Server) checkRebindIdle(a *claudeAccount) error {
+	selection := claudeSelection{ID: a.ID, GuestID: a.guestID()}
+	if err := s.checkCLIAccountUse(selection, true); err != nil {
+		return err
+	}
+	if login, err := s.terminals.existingProfileLogin(selection, true); login != nil || err != nil || s.activeAccountRuns()[a.ID] > 0 {
+		return errors.New("请先结束此账号的登录或运行中的终端，再更改登录身份")
+	}
+	return nil
 }

@@ -321,7 +321,7 @@ function AccountNameForm({ profile, busy, perform, change }) {
   </form>;
 }
 
-function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, previewReplacement, cancelDraft, removeAccount, openAccountBrowser, openAccountDesktop, redact }) {
+function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorderable, dragState, onDragStart, onDragOver, onDrop, onDragEnd, onMove, environment, usageEnvironment, busy, active, defaultActive, perform, change, login, prepareReplacement, previewReplacement, cancelDraft, removeAccount, openAccountBrowser, openAccountDesktop, redact }) {
   const tr = useTranslation();
   const [renaming, setRenaming] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
@@ -336,6 +336,9 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
   const displayName = hideNames ? caption : profile.label || profile.email;
   const fromTerminal = profile.source === "default";
   const isDraft = !fromTerminal && !profile.email && ["pending", "signed_out", "duplicate"].includes(profile.status);
+  const bound = !fromTerminal && !!profile.email;
+  const identityChanged = bound && profile.status === "changed";
+  const loginDisabled = busy || !!environment || active > 0;
   const savedLabel = label.trim() || profile.email;
   const usage = useUsageCheck(profile, usageEnvironment, perform, change);
 
@@ -363,10 +366,12 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
         <button
           type="button"
           className="icon-button claude-drag-handle"
-          disabled={busy}
-          aria-label={`${tr("账号优先顺序")} · ${displayName}`}
-          title={tr("拖动调整优先顺序（支持上下方向键）")}
+          aria-disabled={!canDrag}
+          aria-keyshortcuts="ArrowUp ArrowDown"
+          aria-label={`${tr("账号顺序")} · ${displayName}`}
+          title={tr("拖动或按上下方向键调整顺序")}
           onKeyDown={(e) => {
+            if (!canDrag) return;
             if (e.key === "ArrowUp" && index > 0) {
               e.preventDefault();
               onMove?.(index, index - 1);
@@ -376,11 +381,10 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
             }
           }}
         >
-          <GripVertical size={14} />
-          <span className="claude-rank-badge">{index + 1}</span>
+          <GripVertical size={17} />
         </button>
       )}
-      <span className="claude-profile-avatar" aria-hidden="true"><img src={crabIcon} alt="" /></span>
+      <span className="claude-profile-avatar" aria-hidden="true"><img src={crabIcon} draggable={false} alt="" /></span>
       <div className="claude-profile-identity">
         {renaming && !hideNames ? <form className="claude-profile-rename" onSubmit={(e) => {
           e.preventDefault();
@@ -428,11 +432,16 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
     )}
     {configOpen && (
       <div className="claude-profile-config">
-        <dl className="claude-account-details">
-          {!!profile.number && <div><dt>{tr("Cage 编号")}</dt><dd><bdi>{accountNumber(profile.number)}</bdi></dd></div>}
-          {!hideNames && <div><dt>{tr("Cage ID")}</dt><dd><code dir="ltr">{profile.id}</code></dd></div>}
-          {!hideNames && <div><dt>{tr("Claude 邮箱")}</dt><dd>{profile.email ? <bdi>{profile.email}</bdi> : "—"}</dd></div>}
-        </dl>
+        <div className="claude-account-summary">
+          <dl className="claude-account-details">
+            {!!profile.number && <div><dt>{tr("Cage 编号")}</dt><dd><bdi>{accountNumber(profile.number)}</bdi></dd></div>}
+            {!hideNames && <div><dt>{tr("Cage ID")}</dt><dd><code dir="ltr">{profile.id}</code></dd></div>}
+            {!hideNames && <div><dt>{tr("Claude 邮箱")}</dt><dd>{profile.email ? <bdi>{profile.email}</bdi> : "—"}</dd></div>}
+          </dl>
+          {bound && <button type="button" className="text-button" disabled={loginDisabled || hideNames}
+            title={hideNames ? tr("请先显示账号名以确认接续账号。") : active > 0 ? tr("请先关闭该账号的终端，再更换账号") : undefined}
+            onClick={() => perform(() => prepareReplacement(profile))}>{tr("更换账号")}</button>}
+        </div>
         {!hideNames && <AccountNameForm profile={profile} busy={busy} perform={perform} change={change} />}
         <form className="claude-account-setting-form" onSubmit={event => { event.preventDefault(); perform(() => change({action:"update",id:profile.id,handoff_group:group})); }}>
           <label><span>{tr("接续分组")}</span><input aria-label={tr("{0} 的接续分组", (displayName))} value={group} maxLength={32} placeholder={tr("未分组，不跨账号接续")} onChange={event => setGroup(event.target.value)} /></label>
@@ -447,11 +456,10 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
       {profile.status === "changed" ? tr("普通终端已换号，此账号暂不参与分配。新身份将单独归档。") : tr("普通终端已退出。要继续使用此账号，请先重新登录原身份。")}
       {active > 0 && " " + tr("原工作终端仍保留首次分配的标签。请重新打开工作会话确认身份。")}
     </p>}
-    {!fromTerminal && profile.status === "changed" && <div className="claude-rebind-action">
+    {identityChanged && <div className="claude-rebind-action">
       <span>{tr("登录身份已改变")}</span>
       {hideNames ? <span>{tr("请先显示账号名以确认接续账号。")}</span> :
-        <button className="text-button" disabled={busy || !!environment || active > 0}
-          onClick={() => perform(() => previewReplacement(profile))}>{tr("更换绑定账号")}</button>}
+        !configOpen && <button className="text-button" disabled={loginDisabled} onClick={() => perform(() => previewReplacement(profile))}>{tr("更换绑定账号")}</button>}
     </div>}
     {profile.status === "duplicate" && <p className="field-help">{tr("同一订阅只参与一次分配。请在此位置登录另一个账号。")}</p>}
     {profile.desktop_status === "identity_conflict" && <p className="field-help">{desktopStatusTitle}。{tr("请在 Desktop 中登录当前绑定的账号。")}</p>}
@@ -467,7 +475,7 @@ function ProfileCard({ accountBrowsers, isDefault, profile, index, total, reorde
         <Monitor size={14} />{tr("打开 Desktop")}
       </button>}
       {fromTerminal ? <span className="claude-profile-source">{tr("普通终端账号")}</span> :
-        <button className="quiet-button" disabled={busy || !!environment || active > 0} onClick={() => perform(() => login(profile.id))}>
+        <button className="quiet-button" disabled={loginDisabled} onClick={() => perform(() => login(profile.id))}>
           <TerminalSquare size={14} />{profile.status === "ready" || profile.status === "changed" ? tr("重新授权 Code") : tr("授权 Code")}</button>}
       <button type="button" className={`quiet-button claude-config-toggle ${configOpen ? "open" : ""}`} aria-expanded={configOpen} onClick={() => setConfigOpen(!configOpen)}>
         <SlidersHorizontal size={13} />{tr("设置")}
@@ -511,24 +519,21 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
   const [dragState, setDragState] = useState(null);
   const redact = useMemo(() => store.hideNames ? accountRedactor({ accounts, detected,
     values: [[accountLabel, tr("Claude 账号")]] }, tr) : showText, [store.hideNames, accounts, detected, accountLabel, tr]);
-  const reorderable = store.scheduling.mode === "sequential" && (accounts?.length || 0) > 1;
+  const reorderable = accounts?.length > 1;
   const codeAccounts = accounts?.filter(a => a.email) || [];
   const selectedDefault = store.defaultAccount === "auto" || codeAccounts.some(a => a.id === store.defaultAccount)
     ? store.defaultAccount : "";
   const changeScheduling = (scheduling) => perform(() => load({ action: "scheduling", scheduling }));
-  const applyOrder = (order) => {
-    perform(() => load({ action: "scheduling", order }));
-  };
   const moveAccount = (fromIndex, toIndex) => {
     if (!accounts || fromIndex === toIndex || toIndex < 0 || toIndex >= accounts.length) return;
     const order = accounts.map((a) => a.id);
     const [moved] = order.splice(fromIndex, 1);
     order.splice(toIndex, 0, moved);
-    applyOrder(order);
+    perform(() => load({ action: "scheduling", order }));
   };
   const onDragStart = (event, id) => {
     event.dataTransfer.effectAllowed = "move";
-    try { event.dataTransfer.setData("text/plain", id); } catch {}
+    event.dataTransfer.setData("text/plain", "");
     setDragState({ fromId: id, overId: id, position: "before" });
   };
   const onDragOver = (event, id) => {
@@ -547,15 +552,11 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
     const { fromId, position } = dragState;
     setDragState(null);
     if (fromId === targetId) return;
-    const order = accounts.map((a) => a.id);
-    const fromIdx = order.indexOf(fromId);
-    if (fromIdx < 0) return;
-    order.splice(fromIdx, 1);
-    let toIdx = order.indexOf(targetId);
-    if (toIdx < 0) return;
-    if (position === "after") toIdx += 1;
-    order.splice(toIdx, 0, fromId);
-    applyOrder(order);
+    const from = accounts.findIndex(a => a.id === fromId);
+    const target = accounts.findIndex(a => a.id === targetId);
+    if (from < 0 || target < 0) return;
+    const insertion = target + (position === "after" ? 1 : 0);
+    moveAccount(from, from < insertion ? insertion - 1 : insertion);
   };
   const onDragEnd = () => setDragState(null);
   const visibleProfiles = useMemo(() => detected ? [detected, ...(accounts || [])] : accounts, [accounts, detected]);
@@ -654,6 +655,19 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
         await load({ action: "delete", id: profile.id });
       },
     });
+  };
+  const prepareReplacement = async (profile) => {
+    const confirmed = await onConfirm({
+      title: translate("更换账号「{0}」？", profile.email),
+      privateTitle: translate("更换账号「{0}」？", accountCaption(profile, true, tr)),
+      body: translate("请先保存工作。将关闭此账号的浏览器和 Desktop，退出浏览器内所有网站，清除 Claude Code 和 Desktop 的登录凭据，再打开原浏览器。实例、书签、历史和设置会保留。旧登录不会自动恢复。"),
+      confirm: translate("清理并登录"),
+      pendingLabel: translate("正在处理…"),
+      danger: true,
+      submit: () => load({ action: "prepare_rebind", id: profile.id, identity: profile.reset_identity }),
+    });
+    if (confirmed) await login(profile.id, true);
+    else await load();
   };
   const previewReplacement = async (profile) => {
     const next = await api("/claude-accounts", { action: "preview_rebind", id: profile.id });
@@ -789,7 +803,6 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
           {tr("仅手动查询额度")}
         </label>
         {manualUsageOnly && <p className="claude-order-hint">{tr("点击“检查状态”更新额度。没有有效读数时，自动接续会等待。")}</p>}
-        {reorderable && <p className="claude-order-hint">{tr("直接拖动下方账号卡片调整优先顺序。")}</p>}
       </div>
     )}
     {adding && <form className="claude-add-form" onSubmit={event => {
@@ -837,7 +850,7 @@ export function ClaudeAccountsPanel({ loginInBrowser, openDefaultDesktop, restor
           perform={perform} change={load}
           join={() => perform(joinDetected)} />}
         {accounts?.map((profile, index) => <ProfileCard isDefault={profile.id === store.defaultAccount} accountBrowsers={accountBrowsers} key={profile.id} profile={profile} index={index} total={accounts.length} reorderable={reorderable} dragState={dragState} onDragStart={onDragStart} onDragOver={onDragOver} onDrop={onDrop} onDragEnd={onDragEnd} onMove={moveAccount} environment={environment} usageEnvironment={usageEnvironment}
-          busy={busy || environmentBusy || Boolean(enrollmentID)} perform={perform} change={load} login={login} previewReplacement={previewReplacement} cancelDraft={cancelDraft} removeAccount={removeAccount} openAccountBrowser={openAccountBrowser} openAccountDesktop={openAccountDesktop} redact={redact}
+          busy={busy || environmentBusy || Boolean(enrollmentID)} perform={perform} change={load} login={login} prepareReplacement={prepareReplacement} previewReplacement={previewReplacement} cancelDraft={cancelDraft} removeAccount={removeAccount} openAccountBrowser={openAccountBrowser} openAccountDesktop={openAccountDesktop} redact={redact}
           active={activeCounts.get(profile.id)?.all || 0} defaultActive={activeCounts.get(profile.id)?.fromDefault || 0} />)}
       </QuotaClock>
       {accountBrowsers && (openDefaultDesktop || restoreDefaultDesktop) &&

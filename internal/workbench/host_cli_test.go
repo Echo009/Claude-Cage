@@ -69,15 +69,15 @@ func TestHostCLIAccountNamesAndRenaming(t *testing.T) {
 		}
 		return code, string(data), err
 	}
-	if code, _, err := call("account", "use", "#03"); code != 0 || err != nil {
+	if code, _, err := call("account", "use", "#01"); code != 0 || err != nil {
 		t.Fatalf("select display number: %d %v", code, err)
 	}
-	if code, _, err := call("account", "rename", "03", "工作"); code != 0 || err != nil {
+	if code, _, err := call("account", "rename", "01", "工作"); code != 0 || err != nil {
 		t.Fatalf("rename: %d %v", code, err)
 	}
 	code, output, err := call("account", "list")
 	fields := strings.Fields(output)
-	for _, want := range []string{"ID", "NAME", "EMAIL", "#3", a.ID, "工作", a.Email, "[CLI]"} {
+	for _, want := range []string{"ID", "NAME", "EMAIL", "#1", a.ID, "工作", a.Email, "[CLI]"} {
 		if err != nil || code != 0 || !slices.Contains(fields, want) {
 			t.Fatalf("missing %q in account list: %q %d %v", want, output, code, err)
 		}
@@ -97,7 +97,7 @@ func TestHostCLIAccountNamesAndRenaming(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, selector := range []string{a.ID, "3", "#03", "工作", a.Email, a.Label} {
+	for _, selector := range []string{a.ID, "1", "#01", "工作", a.Email, a.Label} {
 		if id, err := resolveCLIAccount(list, selector); err != nil || id != a.ID {
 			t.Fatalf("explicit selector %q: %q %v", selector, id, err)
 		}
@@ -106,7 +106,7 @@ func TestHostCLIAccountNamesAndRenaming(t *testing.T) {
 		t.Fatal("a verified email was implicitly used as a shortcut name")
 	}
 	s.account.lock()
-	if code, _, err := call("account", "rename", "3", "blocked"); code == 0 || err == nil {
+	if code, _, err := call("account", "rename", "1", "blocked"); code == 0 || err == nil {
 		t.Fatal("locked workbench allowed a rename")
 	}
 }

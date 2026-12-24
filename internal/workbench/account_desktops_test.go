@@ -52,10 +52,10 @@ func TestStandaloneBrowserDesktopCallback(t *testing.T) {
 	}
 }
 
-func TestDesktopCatalogUsesStableNumbersWithoutStartingGuest(t *testing.T) {
+func TestDesktopCatalogClosesNumberGapsWithoutReorderingOrStartingGuest(t *testing.T) {
 	s := testServer(t)
 	accounts := []claudeAccount{{ID: strings.Repeat("a", 24), Label: "工作", Number: 9, DesktopDedicatedNetwork: true}, {ID: strings.Repeat("b", 24), Label: "个人", Number: 3}}
-	if err := s.saveClaudeAccounts(claudeAccountList{Accounts: accounts}); err != nil {
+	if err := writePrivate(filepath.Join(s.profile, "claude-accounts.json"), claudeAccountList{Accounts: accounts}); err != nil {
 		t.Fatal(err)
 	}
 	var view struct {
@@ -66,10 +66,10 @@ func TestDesktopCatalogUsesStableNumbersWithoutStartingGuest(t *testing.T) {
 	if resp.Code != http.StatusOK || json.Unmarshal(resp.Body.Bytes(), &view) != nil || !view.Supported || len(view.Accounts) != 2 {
 		t.Fatalf("catalog: %d %s", resp.Code, resp.Body.String())
 	}
-	if a := view.Accounts[0]; a.Number != 9 || a.ID != accounts[0].ID || a.Running || a.Dedicated {
+	if a := view.Accounts[0]; a.Number != 1 || a.ID != accounts[0].ID || a.Running || a.Dedicated {
 		t.Fatalf("incorrect account state: %+v", a)
 	}
-	if a := view.Accounts[1]; a.Number != 3 || a.Dedicated {
+	if a := view.Accounts[1]; a.Number != 2 || a.ID != accounts[1].ID || a.Dedicated {
 		t.Fatalf("second entry: %+v", a)
 	}
 }
@@ -128,7 +128,7 @@ func TestDesktopMetadataRenameHTTP(t *testing.T) {
 		t.Fatalf("missing instance rename: %d", w.Code)
 	}
 	var updated desktopEntry
-	if w := request(s, "POST", "/api/desktop-instances/"+instanceID+"/metadata", s.origin, `{"label":" 研发专用桌面 "}`, true); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &updated) != nil || updated.Label != "研发专用桌面" || updated.Number != 2 {
+	if w := request(s, "POST", "/api/desktop-instances/"+instanceID+"/metadata", s.origin, `{"label":" 研发专用桌面 "}`, true); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &updated) != nil || updated.Label != "研发专用桌面" || updated.Number != 1 {
 		t.Fatalf("rename bound desktop: %d %s", w.Code, w.Body.String())
 	}
 	if w := request(s, "POST", "/api/desktop-instances/default/metadata", s.origin, `{"label":"主力桌面"}`, true); w.Code != http.StatusOK {

@@ -304,20 +304,39 @@ func wrapOfflineAccountNamespace(command string) string {
 }
 
 func (s *Server) accountDesktopsStopped(ctx context.Context, list *claudeAccountList, a *claudeAccount) (bool, error) {
-	id := a.DesktopInstanceID
-	if id == "" {
-		id = a.ID // Directories created by earlier workbenches.
+	// Also check the legacy directory when deleting an unassigned display.
+	if a.DesktopInstanceID == "" {
+		legacy := *a
+		legacy.DesktopInstanceID = a.ID
+		a = &legacy
 	}
-	units := []string{"desktop-" + id + ".service"}
-	if id == "default" {
-		units[0] = "desktop-session.service"
-	} else if list.RestoredDefault != nil && list.RestoredDefault.AccountID == a.ID {
-		units = append(units, "desktop-session.service")
+	return s.displaysStopped(ctx, list.accountDisplayIDs(a))
+}
+
+func (list *claudeAccountList) alsoUsesOriginal(a *claudeAccount) bool {
+	return list.RestoredDefault != nil && list.RestoredDefault.AccountID == a.ID
+}
+
+func (list *claudeAccountList) accountDisplayIDs(a *claudeAccount) []string {
+	var ids []string
+	if a.DesktopInstanceID != "" {
+		ids = append(ids, a.DesktopInstanceID)
 	}
-	if a.BrowserProfile && a.BrowserInstanceID != id {
-		units = append(units, "desktop-"+a.BrowserInstanceID+".service")
+	if list.alsoUsesOriginal(a) {
+		ids = append(ids, "default")
 	}
-	for _, unit := range units {
+	if a.BrowserProfile && a.BrowserInstanceID != a.DesktopInstanceID {
+		ids = append(ids, a.BrowserInstanceID)
+	}
+	return ids
+}
+
+func (s *Server) displaysStopped(ctx context.Context, ids []string) (bool, error) {
+	for _, id := range ids {
+		unit := "desktop-" + id + ".service"
+		if id == "default" {
+			unit = "desktop-session.service"
+		}
 		state, err := s.guest(ctx, "systemctl show --property=ActiveState --value "+unit)
 		if err != nil {
 			return false, err

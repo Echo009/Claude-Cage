@@ -125,7 +125,7 @@ env CLAUDE_CAGE_CONFIG="$HOME/.claude-cage-second/config.json" cage-desktop
 
 ### 选择 Claude 账号
 
-`cage account list` 显示已登记账号的编号、固定 ID、命令行名称、Claude 邮箱和登录状态。先用邮箱确认账号。下面假设编号 `03` 对应 `sarah@example.com`。
+`cage account list` 显示已登记账号的编号、固定 ID、命令行名称、Claude 邮箱和登录状态。拖动排序或删除账号后，编号随列表位置更新，命令行名称和固定 ID 保持不变。使用编号前先核对邮箱。下面假设编号 `03` 对应 `sarah@example.com`。
 
 ```sh
 cage account list
@@ -138,9 +138,9 @@ cage claude                           # 仍使用当前默认账号
 | --- | --- |
 | `cage account use 03` | 将当前环境的默认账号设为 03 |
 | `cage account use auto` | 让后续新会话使用工作台的自动分配规则 |
-| `cage account run 03 -- -p "你好"` | 沿用脚本里的编号或原有选择器，为这次调用选择账号 |
+| `cage account run 03 -- -p "你好"` | 这次调用使用当前编号为 03 的账号。脚本可用固定 ID 代替编号 |
 
-命令行名称可以含中文，也可以用字母、数字及 `-`、`_`、`.`。开头须是字母或数字，名称不能全是数字，也不能与其他账号或 Cage 命令重名。改名后仍可用原编号、固定 ID 或已登记的邮箱运行 `cage account run`。登录凭据留在 Cage 环境里，Claude 使用所选账号的出口和权限设置。一个环境可以同时访问多个已共享项目。[账号分配与会话接续](accounts.md)
+命令行名称可以含中文，也可以用字母、数字及 `-`、`_`、`.`。开头须是字母或数字，名称不能全是数字，也不能与其他账号或 Cage 命令重名。改名后仍可用当前编号、固定 ID 或已登记的邮箱运行 `cage account run`。登录凭据留在 Cage 环境里，Claude 使用所选账号的出口和权限设置。一个环境可以同时访问多个已共享项目。[账号分配与会话接续](accounts.md)
 
 ### 从命令行在项目中运行其他程序
 
