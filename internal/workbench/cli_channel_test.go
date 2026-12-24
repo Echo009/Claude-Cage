@@ -236,14 +236,13 @@ func TestImportedCLIUUIDIsIndependentOfPublicSessionID(t *testing.T) {
 	}
 }
 
-func TestArchivedCLIHistoryIsNotRediscovered(t *testing.T) {
-	s, id, project := metadataFixture(t)
-	home, _ := filepath.EvalSymlinks(t.TempDir())
+func discoverySSHWithoutExternalAgents(t *testing.T, s *Server, home string) {
+	t.Helper()
 	bin := filepath.Join(home, "bin")
 	if err := os.MkdirAll(bin, 0700); err != nil {
 		t.Fatal(err)
 	}
-	// This archived history has no live CLI process. Keep the real discovery
+	// Report no external CLI processes. Keep the real discovery
 	// helper and SSH path independent of a developer's installed Claude CLI.
 	cli := "#!/bin/sh\n[ \"$#\" -eq 2 ] && [ \"$1\" = agents ] && [ \"$2\" = --json ] || exit 64\nprintf '[]\\n'\n"
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(cli), 0700); err != nil {
@@ -253,6 +252,12 @@ func TestArchivedCLIHistoryIsNotRediscovered(t *testing.T) {
 		t.Fatal(err)
 	}
 	mobileTestSSH(t, s, home, []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "CLAUDE_CONFIG_DIR=" + filepath.Join(home, ".claude")})
+}
+
+func TestArchivedCLIHistoryIsNotRediscovered(t *testing.T) {
+	s, id, project := metadataFixture(t)
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	discoverySSHWithoutExternalAgents(t, s, home)
 	record, err := s.mobileCLI.record(s.profile, id)
 	if err != nil {
 		t.Fatal(err)
@@ -444,7 +449,7 @@ func TestSidebarTracksOnlyCurrentApprovals(t *testing.T) {
 	s, id, project := metadataFixture(t)
 	home, _ := filepath.EvalSymlinks(t.TempDir())
 	config := filepath.Join(home, ".claude")
-	mobileTestSSH(t, s, home, []string{"HOME=" + home, "PATH=/usr/bin:/bin:/usr/local/bin", "CLAUDE_CONFIG_DIR=" + config})
+	discoverySSHWithoutExternalAgents(t, s, home)
 	record, err := s.mobileCLI.record(s.profile, id)
 	if err != nil {
 		t.Fatal(err)
