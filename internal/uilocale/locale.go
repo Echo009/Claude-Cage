@@ -26,9 +26,11 @@ func Load(profile string) Preference {
 	return Preference{Language: System}
 }
 
-func (p Preference) Active(system string) string {
+// Active only queries the host for a system preference. On macOS obtaining
+// the display language launches the defaults utility.
+func (p Preference) Active(system func() string) string {
 	if p.Language == System {
-		return system
+		return system()
 	}
 	return p.Language
 }

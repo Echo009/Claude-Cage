@@ -25,7 +25,7 @@ var cliLanguages = func() map[string]cliMessages {
 }()
 
 func hostCLIMessages(profile string) cliMessages {
-	return cliLanguages[uilocale.Load(profile).Active(uilocale.Host())]
+	return cliLanguages[uilocale.Load(profile).Active(uilocale.Host)]
 }
 
 // HostCLIText lets the command entry point render its own messages before

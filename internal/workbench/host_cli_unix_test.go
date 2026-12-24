@@ -74,7 +74,7 @@ func TestHostCLIProtocolRunsNativeArgvAndPipes(t *testing.T) {
 	var out, errorsOut bytes.Buffer
 	pipe := strings.Repeat("流\n", 50_000)
 	t.Setenv("COLORTERM", "truecolor")
-	code, e := cliExchange(ctx, c, hostCLIRequest{Action: "run", Args: args, Directory: dir}, strings.NewReader(pipe), &out, &errorsOut, nil)
+	code, e := hostCLIMessages(s.profile).cliExchange(ctx, c, hostCLIRequest{Action: "run", Args: args, Directory: dir}, strings.NewReader(pipe), &out, &errorsOut, nil)
 	if e != nil || code != 27 || errorsOut.String() != "正在启动 Cage 环境…\n" {
 		t.Fatalf("code=%d err=%v stdout=%q stderr=%q", code, e, out.String(), errorsOut.String())
 	}
@@ -144,7 +144,7 @@ func TestHostCLIFirstLoginWaitsForVerifiedManagedAccount(t *testing.T) {
 			}
 			defer client.Close()
 			var stderr bytes.Buffer
-			code, err := cliExchange(ctx, client, hostCLIRequest{Action: "login"}, strings.NewReader(""), io.Discard, &stderr, nil)
+			code, err := hostCLIMessages(s.profile).cliExchange(ctx, client, hostCLIRequest{Action: "login"}, strings.NewReader(""), io.Discard, &stderr, nil)
 			if !tc.authorized {
 				if err == nil || code == 0 || !strings.Contains(err.Error(), "Claude") || strings.Contains(stderr.String(), "Claude 账号已登录") {
 					t.Fatalf("unexpected result without Claude authorization: %d %v %q", code, err, stderr.String())
@@ -197,7 +197,7 @@ func TestHostCLICancelStopsPipeGuestUnderBackpressure(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = cliExchange(command, client, hostCLIRequest{Action: "run", Directory: project, Args: []string{"-p"}}, io.LimitReader(zeroReader{}, 16<<20), io.Discard, io.Discard, nil)
+		_, _ = hostCLIMessages(s.profile).cliExchange(command, client, hostCLIRequest{Action: "run", Directory: project, Args: []string{"-p"}}, io.LimitReader(zeroReader{}, 16<<20), io.Discard, io.Discard, nil)
 	}()
 	var pid int
 	for pid == 0 {
@@ -768,7 +768,7 @@ func TestHostCLIDebianPassiveProject(t *testing.T) {
 		t.Helper()
 		stdout.Reset()
 		stderr.Reset()
-		code, err := cliExchange(ctx, client, hostCLIRequest{Action: "run", Args: args, Directory: project}, strings.NewReader(""), &stdout, &stderr, nil)
+		code, err := hostCLIMessages(s.profile).cliExchange(ctx, client, hostCLIRequest{Action: "run", Args: args, Directory: project}, strings.NewReader(""), &stdout, &stderr, nil)
 		if err != nil || code != 0 {
 			t.Fatalf("%q: %d %v %s %s", args, code, err, stdout.String(), stderr.String())
 		}
