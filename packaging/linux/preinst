@@ -9,7 +9,7 @@ if [ "${1:-}" = upgrade ] || [ "${1:-}" = install ] || [ "${1:-}" = remove ]; th
     # package scripts. Check the launch path too; never silently bypass a
     # running packaged program just because readlink was denied.
     if [ -z "$executable" ]; then
-      executable=$(tr '\000' '\n' < "$process/cmdline" 2>/dev/null | head -n 1) || executable=
+      executable=$(tr '\000' '\n' 2>/dev/null < "$process/cmdline" | head -n 1) || executable=
     fi
     case "$executable" in
       /usr/bin/claude-cage|/usr/bin/cage-desktop|/usr/lib/claude-cage/cage|/usr/lib/claude-cage/cage-desktop|/usr/lib/claude-cage/mihomo|/usr/lib/claude-cage/*' (deleted)')

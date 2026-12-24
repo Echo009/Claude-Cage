@@ -36,6 +36,19 @@ wait_for_package_exit() {
 export DEBIAN_FRONTEND=noninteractive
 apt-get install --reinstall -y "$package"
 verify_personal_data
+# A PID may disappear after glob expansion. Keep the fallback for processes
+# with a hidden executable link, but do not report a vanished cmdline.
+guard=$(mktemp -d)
+mkdir -p "$guard/proc/101"
+sed "s|/proc/|$guard/proc/|g" /var/lib/dpkg/info/claude-cage.preinst >"$guard/check"
+sh "$guard/check" upgrade 2>"$guard/err"
+if [[ -s "$guard/err" ]]; then cat "$guard/err" >&2; exit 1; fi
+printf '/usr/lib/claude-cage/mihomo\0-f\0config' >"$guard/proc/101/cmdline"
+if sh "$guard/check" remove 2>"$guard/err"; then
+  echo 'FAIL: uninstaller ignored a running proxy with a hidden executable link.' >&2
+  exit 1
+fi
+grep -q 'Cage is running' "$guard/err"
 runuser -u "$test_user" -- /usr/lib/claude-cage/cage-desktop --self-test
 runuser -u "$test_user" -- xvfb-run -a dbus-run-session -- node "$PWD/desktop/linux/test-smoke.mjs" /usr/lib/claude-cage/cage-desktop "$report_dir/first-install.json"
 wait_for_package_exit
