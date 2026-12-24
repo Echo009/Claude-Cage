@@ -527,3 +527,29 @@ proxy-groups: [{name: CAGE, proxies: [exit]}]`
 		t.Fatal(message)
 	}
 }
+
+func TestAnyTLSSessionResolutionReachesProbeWithoutExposingTheEndpoint(t *testing.T) {
+	store := useDiagnosticStore(t)
+	profile := t.TempDir()
+	const config = "proxies: [{name: peer, type: anytls, server: peer.example.invalid, port: 443}]\nproxy-groups: [{name: CAGE, proxies: [peer]}]"
+	if err := managedproxy.Write(filepath.Join(managedproxy.Dir(profile), "config.yaml"), []byte(config)); err != nil {
+		t.Fatal(err)
+	}
+	stream := managedproxy.CoreLogStream(store, profile, "warn")
+	if _, err := stream.Write([]byte("[TCP] dial CAGE (match InUser/cage) 127.0.0.1:50000 --> example.test:443 error: failed to create session: dns resolve failed: couldn't find ip\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	failure, onlyTimeouts := coreDialFailure(time.Now().Add(-time.Minute))
+	if failure == nil {
+		t.Fatal("session DNS failure lost before the probe")
+	}
+	err := dialFailureError(failure, nil, "外网保持关闭。", onlyTimeouts)
+	if !errors.Is(err, ErrProxyResolveFailed) || usererror.Code(err) != "node.resolve.not-found" ||
+		!strings.Contains(err.Error(), "hosts") || !strings.Contains(err.Error(), "节点 DNS") ||
+		strings.Contains(err.Error(), "peer.example.invalid") || strings.Contains(err.Error(), "密码") {
+		t.Fatalf("unexpected session diagnostic: %v", err)
+	}
+}
