@@ -339,6 +339,7 @@
   "使用已授权的 Cage 项目": "Usar un proyecto de Cage autorizado",
   "使用当前系统用户的本机信任凭据进入工作区。": "Entrar en el espacio de trabajo con las credenciales de confianza locales del usuario actual del sistema.",
   "使用恢复密钥重置密码": "Restablecer la contraseña con la clave de recuperación",
+  "在菜单栏显示 Cage 图标": "Mostrar el icono de Cage en la barra de menús",
   "使用指针光标": "Usar cursor de puntero",
   "使用无痕标签页登录 Claude": "Iniciar sesión en Claude con una pestaña de incógnito",
   "使用此位置": "Usar esta ubicación",
