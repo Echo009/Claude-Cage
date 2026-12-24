@@ -25,20 +25,21 @@ import (
 // Config exposes display metadata only. Data and subscription credentials stay
 // on the host; ID is a content-bound, session-specific handle, not a file path.
 type Config struct {
-	ID             string `json:"id"`
-	SourceID       string `json:"-"`
-	Client         string `json:"client"`
-	Name           string `json:"name"`
-	Current        bool   `json:"current"`
-	Nodes          int    `json:"nodes"`
-	Skipped        int    `json:"skipped"`
-	Warning        string `json:"warning,omitempty"`
-	Error          string `json:"error,omitempty"`
-	Refreshable    bool   `json:"refreshable"`
-	MigrationGuide bool   `json:"migration_guide,omitempty"`
-	CheckRequired  bool   `json:"check_required,omitempty"`
-	Data           []byte `json:"-"`
-	URL            string `json:"-"`
+	ID                string `json:"id"`
+	SourceID          string `json:"-"`
+	Client            string `json:"client"`
+	Name              string `json:"name"`
+	Current           bool   `json:"current"`
+	Nodes             int    `json:"nodes"`
+	Skipped           int    `json:"skipped"`
+	Warning           string `json:"warning,omitempty"`
+	Error             string `json:"error,omitempty"`
+	Refreshable       bool   `json:"refreshable"`
+	OptionalRefreshID string `json:"optional_refresh_id,omitempty"`
+	MigrationGuide    bool   `json:"migration_guide,omitempty"`
+	CheckRequired     bool   `json:"check_required,omitempty"`
+	Data              []byte `json:"-"`
+	URL               string `json:"-"`
 }
 
 // Layout selects how a client directory is read. Plain scans top-level
@@ -253,6 +254,12 @@ func scan(locations []Location, key []byte, readShared bool) []Config {
 				c.Refreshable = true
 			}
 			signConfig(&c, identity, key)
+			if loc.Layout == FlClash && c.Error == "" && c.Refreshable {
+				// Bind both choices to the exact same file, metadata and URL.
+				// Old clients use ID and keep only the local copy.
+				c.OptionalRefreshID, c.Refreshable = c.ID, false
+				signConfig(&c, identity, key, "file-only")
+			}
 			return c, true, encrypted
 		}
 		add := func(file, providers, name, remote string, current bool) {
@@ -478,18 +485,29 @@ func scan(locations []Location, key []byte, readShared bool) []Config {
 				if err != nil {
 					continue
 				}
-				count := 0
+				var names []string
 				for _, file := range files {
 					name := file.Name()
 					ext := strings.ToLower(filepath.Ext(name))
 					if file.IsDir() || flutterInternal[strings.ToLower(name)] || (ext != ".yaml" && ext != ".yml" && ext != ".json") {
 						continue
 					}
-					if count >= 32 {
+					names = append(names, name)
+					if len(names) == 32 {
 						break
 					}
-					count++
-					label := name
+				}
+				var profiles map[string]flClashProfile
+				if subdir == "profiles" {
+					profiles = flClashProfiles(root, names)
+				}
+				for _, name := range names {
+					ext := strings.ToLower(filepath.Ext(name))
+					profile := profiles[name]
+					label := profile.label
+					if label == "" {
+						label = name
+					}
 					isCurrent := subdir == "profiles" && current != "" && strings.TrimSuffix(name, filepath.Ext(name)) == current
 					if subdir == "" && (name == "config.yaml" || name == "config.json" || name == "gui-config.json") {
 						isCurrent = true
@@ -497,7 +515,7 @@ func scan(locations []Location, key []byte, readShared bool) []Config {
 							label = "当前生效配置"
 						}
 					}
-					c, ok, _ := build(filepath.Join(subdir, name), subdir, label, "", isCurrent)
+					c, ok, _ := build(filepath.Join(subdir, name), subdir, label, profile.url, isCurrent)
 					// Other Flutter state can also be JSON. Only offer JSON files
 					// with importable nodes, as plain profiles may use this format.
 					if ok && (ext != ".json" || c.Error == "") {

@@ -35,8 +35,11 @@ func (s *Server) localProxyConfig(id string) (proxyInput, error) {
 		return proxyInput{}, err
 	}
 	for _, config := range configs {
-		if config.ID != id {
+		if id == "" || (config.ID != id && config.OptionalRefreshID != id) {
 			continue
+		}
+		if config.OptionalRefreshID != "" && id != config.OptionalRefreshID {
+			config.URL = ""
 		}
 		if config.Error != "" {
 			return proxyInput{}, errors.New(config.Error)

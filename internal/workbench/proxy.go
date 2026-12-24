@@ -482,7 +482,7 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			// Re-importing a saved local source that dropped a hop of the applied
 			// route is confirmed like a source refresh: the reviewed content of
 			// that job replaces the source and the route is cleared (#1574).
-			action, in = "refresh", proxyInput{ID: in.ID, ConfirmRefresh: confirm}
+			action, in.ConfirmRefresh = "refresh", confirm
 		}
 	}
 	if action == "stop" {
@@ -656,7 +656,11 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			} else if in.Content != "" {
 				return errors.New("订阅来源从订阅链接更新，不能用粘贴的内容替换")
 			}
-			in.Name, in.URL, in.Interval = src.Name, src.URL, src.Interval
+			// A local re-import has already resolved the signed choice. Restoring
+			// the previous URL here could silently undo a file-only import.
+			if localHandle == "" {
+				in.Name, in.URL, in.Interval = src.Name, src.URL, src.Interval
+			}
 		} else {
 			data = []byte(in.Content)
 			if action != "import-local" {

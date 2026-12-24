@@ -4,7 +4,7 @@ import { createWorkbench } from "./workbench-fixture.mjs";
 for (const platform of ["darwin", "windows", "linux"]) {
   let imports = 0, applies = 0, scans = 0, stale = true;
   let proxy = { active: false, selected: "", route: [], sources: [], port: 17896, running: false, core_available: true };
-  let openedGuide = "";
+  let openedGuide = "", lastID = "";
   const f = await createWorkbench({
     nativeRequest: async body => { if (body.action === "appReference") openedGuide = body.kind; },
     viewport: { width: platform === "linux" ? 540 : 1280, height: 850 },
@@ -20,6 +20,7 @@ for (const platform of ["darwin", "windows", "linux"]) {
         if (scans === 0) assert.equal(shared, null, "automatic detection read the shared cache");
         scans++;
         const configs = platform === "linux" && scans === 1 ? [] : [{ id: `config-${scans}`, client: "Clash Verge Rev", name: "当前生效配置", current: true, nodes: 1, skipped: 0, refreshable: false }];
+        if (configs.length) configs.push({ id: "fl-file", optional_refresh_id: "fl-subscription", client: "FlClash", name: "上海专线", nodes: 1 });
         if (platform === "darwin") configs.push(shared === "1"
           ? { id: "shared-preview", client: "Vortex (蓝天云 / SakuraCat)", name: "当前生效配置", nodes: 2 }
           : { id: "shared-cache", client: "Vortex (蓝天云 / SakuraCat)", name: "本机配置", error: "测试：私有缓存", migration_guide: true, check_required: true });
@@ -27,6 +28,7 @@ for (const platform of ["darwin", "windows", "linux"]) {
       });
       await page.route("**/api/proxy/import-local", async route => {
         imports++;
+        lastID = route.request().postDataJSON().id;
         assert.deepEqual(Object.keys(route.request().postDataJSON()), ["id"]);
         const job = { id: `import-${imports}`, kind: "proxy", running: true };
         state.status.job = job;
@@ -57,7 +59,8 @@ for (const platform of ["darwin", "windows", "linux"]) {
     if (platform === "darwin") {
       const notice = local.getByRole("listitem").filter({hasText: "Vortex"});
       assert.equal(await notice.getByRole("button", {name:"导入此配置"}).count(), 0);
-      await notice.getByRole("link").click();
+      // WebKit can follow a clicked link without moving keyboard focus to it.
+      await notice.getByRole("link").press("Enter");
       await page.waitForFunction(() => document.activeElement?.tagName === "A");
       assert.equal(openedGuide, "proxy-migration");
       await notice.getByRole("button", {name:"检查状态"}).click();
@@ -65,17 +68,29 @@ for (const platform of ["darwin", "windows", "linux"]) {
       assert.ok(await notice.getByRole("button", {name:"导入此配置"}).isEnabled());
       assert.equal(imports, 0);
     }
-    const button = local.getByRole("listitem").filter({hasText:"Clash Verge Rev"}).getByRole("button", {name:"导入此配置",exact:true});
+    const profile = local.getByRole("listitem").filter({ hasText: "FlClash · 上海专线" });
+    const keep = profile.getByRole("checkbox", { name: "保留订阅链接，可手动更新" });
+    await keep.waitFor({ timeout: 4000 });
+    assert.equal(await keep.isChecked(), false);
+    await keep.press("Space");
+    assert.equal(await keep.isChecked(), true);
+    const button = profile.getByRole("button", { name: "导入此配置", exact: true });
     await button.waitFor();
     await button.evaluate(button => { button.click(); button.click(); });
     await page.getByRole("alert").filter({ hasText: "这份配置已经更新" }).waitFor();
     assert.equal(imports, 1, "double click must submit only one job");
     assert.equal(proxy.sources.length, 0);
+    assert.equal(lastID, "fl-subscription");
     await local.getByRole("button", { name: "重新检测", exact: true }).click();
+    await keep.waitFor();
+    assert.equal(await keep.isChecked(), false, "rescan must discard opt-in even for an unchanged profile");
+    if (platform === "windows") await keep.check();
     stale = false;
-    await button.click();
+    const target = platform === "darwin" ? local.getByRole("listitem").filter({ hasText: "Clash Verge Rev" }).getByRole("button", { name: "导入此配置" }) : button;
+    await target.click();
     await local.getByRole("button", { name: "已导入", exact: true }).waitFor();
     assert.equal(imports, 2);
+    assert.equal(lastID, platform === "darwin" ? `config-${scans}` : platform === "windows" ? "fl-subscription" : "fl-file");
     assert.equal(applies, 0, "import must leave exit selection explicit");
     assert.ok(await page.getByRole("button", { name: "开始安装", exact: true }).isDisabled());
     await page.getByRole("button", { name: "选择节点 独立出口", exact: true }).click();
@@ -111,7 +126,7 @@ for (const platform of ["darwin", "windows", "linux"]) {
     await summary.waitFor({ timeout: 5000 });
     const guide = summary.getByRole("link", { name: "使用文档" });
     assert.ok(await guide.isVisible());
-    await guide.click();
+    await guide.press("Enter");
     await page.waitForFunction(() => document.activeElement?.tagName === "A");
     assert.deepEqual(opened, ["proxy-migration"]);
     assert.ok(await summary.getByRole("button", { name: "导入节点" }).isEnabled());
