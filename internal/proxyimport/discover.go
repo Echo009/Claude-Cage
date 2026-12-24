@@ -846,6 +846,7 @@ func nodeData(root, providers string, data []byte) ([]byte, string, error) {
 	var input struct {
 		Hosts     managedproxy.NodeHosts `yaml:"hosts"`
 		DNS       yaml.Node              `yaml:"dns"`
+		Groups    yaml.Node              `yaml:"proxy-groups"`
 		Proxies   []map[string]any       `yaml:"proxies"`
 		Payload   []map[string]any       `yaml:"payload"`
 		Providers map[string]struct {
@@ -942,20 +943,30 @@ func nodeData(root, providers string, data []byte) ([]byte, string, error) {
 		}
 	}
 	output := map[string]any{"proxies": unique}
-	if len(input.Hosts) != 0 {
-		used := managedproxy.NodeHosts{}
-		for _, node := range unique {
-			input.Hosts.Collect(node, used)
-		}
+	if len(input.Hosts) != 0 || input.Groups.Kind == yaml.SequenceNode {
+		nodes := unique
 		for _, provider := range inline {
 			payload, _ := provider["payload"].([]any)
 			for _, item := range payload {
-				node, _ := item.(map[string]any)
-				input.Hosts.Collect(node, used)
+				if node, ok := item.(map[string]any); ok {
+					nodes = append(nodes, node)
+				}
 			}
 		}
-		if len(used) > 0 {
-			output["hosts"] = used
+		var groups []map[string]any
+		if input.Groups.Kind == yaml.SequenceNode && input.Groups.Decode(&groups) == nil {
+			if kept := managedproxy.ReferencedDialerGroups(groups, nodes); len(kept) > 0 {
+				output["proxy-groups"] = kept
+			}
+		}
+		if len(input.Hosts) != 0 {
+			used := managedproxy.NodeHosts{}
+			for _, node := range nodes {
+				input.Hosts.Collect(node, used)
+			}
+			if len(used) > 0 {
+				output["hosts"] = used
+			}
 		}
 	}
 	if len(inline) > 0 {

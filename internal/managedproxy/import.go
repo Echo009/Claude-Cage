@@ -319,6 +319,71 @@ var ErrRelayRequired = errors.New("请在代理链中为此节点配置中转")
 
 func (n Node) NeedsRelay() bool { return n.Config["dialer-proxy"] == pendingDialer }
 
+func dynamicGroupOption(key string) bool {
+	switch optionKey(key) {
+	case "use", "include-all", "include-all-proxies", "include-all-providers", "filter", "exclude-filter", "exclude-type":
+		return true
+	}
+	return false
+}
+
+// ReferencedDialerGroups keeps just the group definitions needed to resolve
+// dialer-proxy on local import. The normal importer still owns all decisions
+// about duplicates, cycles, automatic switching and unsupported groups.
+func ReferencedDialerGroups(groups, nodes []map[string]any) []map[string]any {
+	if len(groups) == 0 {
+		return nil
+	}
+	// A single-member group can itself name another group. Mark the chain
+	// once, then emit in file order so scanning maps cannot change preview IDs.
+	next := make(map[string]string, len(groups))
+	for _, group := range groups {
+		name, _ := group["name"].(string)
+		raw, _ := group["proxies"].([]any)
+		if _, duplicate := next[name]; !duplicate && len(raw) == 1 {
+			next[name], _ = raw[0].(string)
+		} else {
+			next[name] = ""
+		}
+	}
+	used := map[string]bool{}
+	for _, node := range nodes {
+		for key, value := range node {
+			if optionKey(key) == "dialer-proxy" {
+				for name, _ := value.(string); name != "" && !used[name]; name = next[name] {
+					used[name] = true
+				}
+			}
+		}
+	}
+	var kept []map[string]any
+	for _, group := range groups {
+		name, _ := group["name"].(string)
+		if !used[name] {
+			continue
+		}
+		out := map[string]any{"name": name}
+		// Only presence is significant. Do not copy filter values, provider
+		// names, probe URLs or other client settings into a local snapshot.
+		for key := range group {
+			if dynamicGroupOption(key) {
+				out[optionKey(key)] = nil
+			}
+		}
+		if strategy, _ := group["type"].(string); validRelayStrategy(strategy) {
+			out["type"] = strategy
+		}
+		raw, _ := group["proxies"].([]any)
+		members := make([]string, len(raw))
+		for i, member := range raw {
+			members[i], _ = member.(string)
+		}
+		out["proxies"] = members
+		kept = append(kept, out)
+	}
+	return kept
+}
+
 // importDialerGroups resolves singleton wrappers and the two automatic group
 // strategies supported by Cage. Never forward provider URLs or probe options.
 func importDialerGroups(groups []map[string]any, sourceID string, names map[string]string, direct map[string]bool, relays map[string]*RelayGroup) map[string]string {
@@ -339,9 +404,9 @@ func importDialerGroups(groups []map[string]any, sourceID string, names map[stri
 		raw, _ := g["proxies"].([]any)
 		dynamic := false
 		for key := range g {
-			switch optionKey(key) {
-			case "use", "include-all", "include-all-proxies", "include-all-providers", "filter", "exclude-filter", "exclude-type":
+			if dynamicGroupOption(key) {
 				dynamic = true
+				break
 			}
 		}
 		if dynamic {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1211,6 +1212,90 @@ func TestMacVortexExplicitDetection(t *testing.T) {
 		got = scan(locs, key, true)
 		if len(got) != 1 || got[0].CheckRequired || !got[0].MigrationGuide || got[0].Error == "" || len(got[0].Data) != 0 || strings.Contains(mustJSON(t, got), "fixture-private-token") {
 			t.Fatalf("unexpected private cache preview: %s", mustJSON(t, got))
+		}
+	}
+}
+
+func TestVergePreservesReferencedDialerGroups(t *testing.T) {
+	root := t.TempDir()
+	writeConfig(t, root, "cache.yaml", "payload: [{name: a, type: http, server: 203.0.113.10, port: 8080}]")
+	const config = `proxies:
+  - {name: exit, type: http, server: 203.0.113.12, port: 8080, dialer_proxy: one}
+  - {name: b, type: http, server: 203.0.113.11, port: 8080}
+proxy-providers:
+  local: {path: ./cache.yaml}
+  inline:
+    type: inline
+    payload: [{name: dynamic, type: http, server: 203.0.113.13, port: 8080, dialer-proxy: filtered}]
+proxy-groups:
+  - {name: unused-private, type: select, proxies: [a]}
+  - {name: one, type: select, proxies: [relay]}
+  - {name: filtered, type: select, proxies: [a], filter: private-filter}
+  - {name: relay, type: STRATEGY, proxies: MEMBERS, url: https://probe.invalid/private-probe}
+`
+	for _, tc := range []struct{ strategy, members string }{
+		{"select", "[a]"}, {"url-test", "[b, a]"}, {"fallback", "[b, a]"}, {"select", "[b, a]"},
+	} {
+		t.Run(tc.strategy+tc.members, func(t *testing.T) {
+			writeConfig(t, root, "clash-verge.yaml", strings.NewReplacer("STRATEGY", tc.strategy, "MEMBERS", tc.members).Replace(config))
+			found := Scan([]Location{{"Clash Verge Rev", root, Verge, ""}}, []byte("session"))
+			if len(found) != 1 || found[0].Nodes != 4 || found[0].Skipped != 0 {
+				t.Fatalf("scan dropped a chained exit: %s", mustJSON(t, found))
+			}
+			c := found[0]
+			if strings.Contains(string(c.Data), "private") || strings.Contains(mustJSON(t, found), "relay") {
+				t.Fatal("local import copied unrelated groups, filter contents or probe configuration")
+			}
+			var store managedproxy.Store
+			if err := store.Import(c.Name, "", c.Data, c.SourceID, 0, ""); err != nil {
+				t.Fatal(err)
+			}
+			nodes := map[string]managedproxy.Node{}
+			for _, node := range store.Sources[0].Nodes {
+				nodes[node.Name] = node
+			}
+			if !nodes["dynamic"].NeedsRelay() {
+				t.Fatal("filtered group silently picked a single member")
+			}
+			exit := nodes["exit"]
+			if tc.strategy == "select" && tc.members != "[a]" {
+				if !exit.NeedsRelay() {
+					t.Fatal("multi-member selector should require an explicit relay")
+				}
+				return
+			}
+			store.Selected = exit.ID
+			hops, err := store.ResolveRoute()
+			if err != nil || len(hops) != 2 || hops[1].NodeID != exit.ID {
+				t.Fatalf("unexpected route: %+v, %v", hops, err)
+			}
+			if tc.members == "[a]" {
+				if hops[0].NodeID != nodes["a"].ID {
+					t.Fatalf("missing transit: %+v", hops)
+				}
+			} else if hops[0].Relay == nil || hops[0].Relay.Strategy != tc.strategy || !slices.Equal(hops[0].Candidates, []string{nodes["b"].ID, nodes["a"].ID}) {
+				t.Fatalf("lost strategy or member order: %+v", hops)
+			}
+		})
+	}
+}
+
+func TestLocalImportDoesNotGuessBrokenDialerGroup(t *testing.T) {
+	for _, groups := range []string{
+		"- {name: group, proxies: [group]}",
+		"- {name: group, proxies: [a]}\n- {name: group, proxies: [a]}",
+	} {
+		data, _, err := nodeData("", "", []byte(`proxies:
+- {name: a, type: http, server: 203.0.113.10, port: 8080}
+- {name: exit, type: http, server: 203.0.113.12, port: 8080, dialer-proxy: group}
+proxy-groups:
+`+groups+"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		nodes, err := managedproxy.Parse(data, "local")
+		if err != nil || len(nodes) != 1 || nodes[0].Name != "a" {
+			t.Fatalf("ambiguous or cyclic group yielded a route: %v %v", nodes, err)
 		}
 	}
 }
