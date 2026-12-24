@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -41,7 +42,7 @@ func TestProcessAccessUsesInspectedOwner(t *testing.T) {
 	}
 	defer windows.CloseHandle(h)
 	// Only the owner may query limited information and wait for exit.
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;0x00101000;;;OW)")
+	sd, err := windows.SecurityDescriptorFromString("D:P(D;;0x0400;;;WD)(A;;0x00101000;;;OW)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,6 +68,36 @@ func TestProcessAccessUsesInspectedOwner(t *testing.T) {
 	if err := store.WritePIDFile(pidFile, cmd.Process.Pid); err != nil {
 		t.Fatal(err)
 	}
+	// An elevated test runner may have SeDebugPrivilege enabled, in which
+	// case OpenProcess ignores the DACL. Drop privileges only on a private
+	// copy of this thread's token, never on the runner or the child.
+	runtime.LockOSThread()
+	if err := windows.ImpersonateSelf(windows.SecurityImpersonation); err != nil {
+		runtime.UnlockOSThread()
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := windows.RevertToSelf(); err != nil {
+			t.Error(err)
+			return // Let the runtime retire the still-locked thread.
+		}
+		runtime.UnlockOSThread()
+	}()
+	var token windows.Token
+	if err := windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_ADJUST_PRIVILEGES, true, &token); err != nil {
+		t.Fatal(err)
+	}
+	defer token.Close()
+	if err := windows.AdjustTokenPrivileges(token, true, nil, 0, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if proc, err := os.FindProcess(cmd.Process.Pid); !errors.Is(err, os.ErrPermission) {
+		if proc != nil {
+			_ = proc.Release()
+		}
+		t.Fatalf("fixture must deny a full process query, got %v", err)
+	}
+
 	l := &Lima{}
 	if err := l.Edit(t.Context(), "restricted", Settings{CPUs: 2}); !errors.Is(err, ErrProcessAccessDenied) {
 		t.Fatalf("unmanageable process did not protect the instance: %v", err)
