@@ -47,6 +47,12 @@ func (b *fileControlStderr) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// The desktop broker obtains both values from the query. The separate
+// filename passed to guestFilesForDesktop is only used by terminal uploads.
+func guestUploadPath(id, name string) string {
+	return "/upload?" + url.Values{"id": {id}, "name": {name}}.Encode()
+}
+
 func desktopFileSocket(desktopID string) (string, error) {
 	switch desktopID {
 	case "", "default":
@@ -59,29 +65,43 @@ func desktopFileSocket(desktopID string) (string, error) {
 	}
 }
 
+func desktopFileInstance(desktopID string) string {
+	if desktopID == "default" {
+		return ""
+	}
+	return desktopID
+}
+
+type desktopFileBinding struct {
+	desktopID  string
+	imagePaste bool
+}
+
 func (s *Server) rememberDesktopFileOwner(id, desktopID string) {
+	s.bindDesktopFile(id, desktopFileBinding{desktopID: desktopID})
+}
+
+func (s *Server) bindDesktopFile(id string, binding desktopFileBinding) {
 	if !desktopclient.BrowserFileID.MatchString(id) {
 		return
-	}
-	if desktopID == "default" {
-		desktopID = ""
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.desktopFileOwners == nil {
-		s.desktopFileOwners = map[string]string{}
+		s.desktopFileOwners = map[string]desktopFileBinding{}
 	} else if len(s.desktopFileOwners) >= 1024 {
 		if _, exists := s.desktopFileOwners[id]; !exists {
 			clear(s.desktopFileOwners)
 		}
 	}
-	s.desktopFileOwners[id] = desktopID
+	binding.desktopID = desktopFileInstance(binding.desktopID)
+	s.desktopFileOwners[id] = binding
 }
 
 func (s *Server) desktopFileOwner(id string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.desktopFileOwners[id]
+	return s.desktopFileOwners[id].desktopID
 }
 
 // desktopFilesPollAllScript polls the default Desktop broker (when active) and
@@ -645,7 +665,7 @@ func (s *Server) fileInputUpload(w http.ResponseWriter, r *http.Request) {
 	if target == "desktop" {
 		desktopID = s.desktopFileOwner(id)
 	}
-	result, err := s.guestFilesForDesktop(ctx, desktopID, target, "POST", "/upload?"+url.Values{"id": {id}, "name": {name}}.Encode(), prepared.Body, name)
+	result, err := s.guestFilesForDesktop(ctx, desktopID, target, "POST", guestUploadPath(id, name), prepared.Body, name)
 	if err != nil {
 		requestError(w, err)
 		return

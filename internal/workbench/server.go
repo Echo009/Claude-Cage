@@ -93,7 +93,7 @@ type Server struct {
 	locationError                                    string
 	networkIntentError                               string
 	credentials                                      guestCredentials
-	desktopFileOwners                                map[string]string
+	desktopFileOwners                                map[string]desktopFileBinding
 	terminals                                        terminalManager
 	notifications                                    notificationHub
 	mobileNotifications                              mobileNotificationHub

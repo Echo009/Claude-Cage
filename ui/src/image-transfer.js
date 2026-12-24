@@ -86,9 +86,9 @@ export async function readClipboardContent() {
   return { text: await navigator.clipboard.readText() };
 }
 
-export function prepareClipboardPaste(target, id, { windowTarget, valid = () => true } = {}) {
+export function prepareClipboardPaste(target, id, { windowTarget, desktop, valid = () => true } = {}) {
   let disposed = false, sent = false;
-  const destination = { target, id, pid: windowTarget?.pid, window: windowTarget?.window, surface: windowTarget?.surface };
+  const destination = { target, id, ...(desktop ? { desktop } : {}), pid: windowTarget?.pid, window: windowTarget?.window, surface: windowTarget?.surface };
   const check = () => {
     if (disposed || !valid()) throw new Error("粘贴接收位置已切换，请重新粘贴");
   };

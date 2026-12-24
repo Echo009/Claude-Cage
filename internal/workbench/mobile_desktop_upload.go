@@ -255,7 +255,7 @@ func (s *Server) serveMobileDesktopUpload(w http.ResponseWriter, r *http.Request
 		}
 		deliverCtx, deliverCancel := context.WithTimeout(ctx, 25*time.Second)
 		defer deliverCancel()
-		if _, err := s.desktopUploadGuestFiles(deliverCtx, http.MethodPost, "/upload?id="+transfer, bytes.NewReader(clean), "image.png"); err != nil {
+		if _, err := s.desktopUploadGuestFiles(deliverCtx, http.MethodPost, guestUploadPath(transfer, "image.png"), bytes.NewReader(clean), "image.png"); err != nil {
 			s.cancelDesktopUploadTransfer(transfer)
 			http.Error(w, "图片未能传给远程桌面，请重试", http.StatusBadGateway)
 			return

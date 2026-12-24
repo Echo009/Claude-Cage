@@ -119,3 +119,37 @@ func TestImageInputAuthenticationAndDestination(t *testing.T) {
 		t.Fatal("locked account accepted an image")
 	}
 }
+
+func TestImageInputAccountDesktopValidationAndIsolation(t *testing.T) {
+	s := testServer(t)
+	s.ready = true
+
+	// Invalid desktop ID must be rejected on start and image upload.
+	if w := request(s, "POST", "/api/input/paste/start", s.origin, `{"target":"desktop","desktop":"../escape"}`, true); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid desktop on start, got %d", w.Code)
+	}
+	transferID := "10000000-2222-4333-8444-123456789abc"
+	if w := request(s, "POST", "/api/input/image", s.origin, `{"target":"desktop","desktop":"../escape","transfer":"`+transferID+`","png":"`+testPNG(t)+`"}`, true); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid desktop on image, got %d", w.Code)
+	}
+
+	// Transfer bound to one account desktop must be rejected for a different account desktop.
+	accountA := "4295dfac4ad11cb5923ae09f"
+	accountB := "5295dfac4ad11cb5923ae09e"
+	s.bindDesktopFile(transferID, desktopFileBinding{desktopID: accountA, imagePaste: true})
+	if w := request(s, "POST", "/api/input/image", s.origin, `{"target":"desktop","desktop":"`+accountB+`","transfer":"`+transferID+`","png":"`+testPNG(t)+`"}`, true); w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 for cross-desktop transfer mismatch, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestImageCancelKeepsOrdinaryFileRequest(t *testing.T) {
+	s := testServer(t)
+	s.ready = true
+	const transfer = "10000000-2222-4333-8444-123456789abc"
+	const account = "4295dfac4ad11cb5923ae09f"
+	s.rememberDesktopFileOwner(transfer, account)
+	w := request(s, "POST", "/api/input/paste/cancel", s.origin, `{"target":"desktop","desktop":"`+account+`","transfer":"`+transfer+`"}`, true)
+	if w.Code != http.StatusConflict || s.desktopFileOwner(transfer) != account {
+		t.Fatalf("image cancellation affected a pending file chooser: %d, owner %q", w.Code, s.desktopFileOwner(transfer))
+	}
+}
