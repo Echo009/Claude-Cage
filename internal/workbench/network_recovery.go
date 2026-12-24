@@ -28,6 +28,7 @@ type networkRecovery struct {
 	pressureHost  bool
 	// pressureBackoff is set when a full recheck fails while memory pressure
 	// is current. The next attempt may run before Next once that pressure clears.
+	// Host pressure beside a calm guest keeps the regular retry time instead.
 	pressureBackoff bool
 }
 
@@ -36,6 +37,14 @@ type networkRecovery struct {
 // signal that stays set for hours, as the Windows free-memory ratio does with
 // a running VM, then delays the recheck instead of preventing it.
 const networkRecoveryPressureLimit = 5 * time.Minute
+
+// hostPressureOnly reports host pressure while the latest probe found the guest
+// calm. The full check runs in the guest, so this alone does not postpone it.
+// ReadResourceStatus bounds the age of UpdatedAt. A failed probe refreshes only
+// UpdatedAt, so equal times mean the guest sample is from that latest probe.
+func hostPressureOnly(r cage.ResourceStatus) bool {
+	return r.HostPressure && !r.Pressure && r.Guest != nil && !r.ObservedAt.IsZero() && r.ObservedAt.Equal(r.UpdatedAt)
+}
 
 // Called with s.mu held. Reuse the ordinary network status text on every
 // platform; no independent timer or cached permission is introduced.
@@ -150,7 +159,11 @@ func (s *Server) recoverNetwork() {
 	// by the same tick.
 	resources, err := cage.ReadResourceStatus(s.instanceDir())
 	guestPressure := resources.Pressure && time.Since(resources.ObservedAt) <= 10*time.Second
-	if !advanced && err == nil && (guestPressure || resources.HostPressure) {
+	hostOnly := err == nil && hostPressureOnly(resources)
+	if hostOnly {
+		diagnostics.Log("info", "network", "automatic recheck due; host memory pressure alone does not postpone it "+formatResourcePressure(resources, nil))
+	}
+	if !advanced && !hostOnly && err == nil && (guestPressure || resources.HostPressure) {
 		s.mu.Lock()
 		current := s.recovery == r
 		logWait, waited := false, time.Duration(0)
@@ -256,10 +269,11 @@ func (s *Server) finishNetworkRecovery(expected networkRecovery, err error) erro
 			cancel()
 		}
 	}
-	guestPressure, hostPressure := false, false
+	guestPressure, hostPressure, hostOnly := false, false, false
 	if resources, readErr := cage.ReadResourceStatus(s.instanceDir()); readErr == nil {
 		guestPressure = resources.Pressure && time.Since(resources.ObservedAt) <= 10*time.Second
 		hostPressure = resources.HostPressure
+		hostOnly = hostPressureOnly(resources)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -283,8 +297,10 @@ func (s *Server) finishNetworkRecovery(expected networkRecovery, err error) erro
 	s.recovery.Next = now.Add(delay)
 	s.recovery.pressureLogged = false
 	s.recovery.pressureSince = time.Time{}
-	s.recovery.pressureBackoff = guestPressure || hostPressure
-	if s.recovery.pressureBackoff {
+	s.recovery.pressureBackoff = (guestPressure || hostPressure) && !hostOnly
+	// Count from this failure for host pressure alone as well: guest pressure
+	// that starts during the backoff must not add another full wait.
+	if guestPressure || hostPressure {
 		s.recovery.pressureSince = now
 	}
 	s.recovery.pressureGuest = guestPressure
