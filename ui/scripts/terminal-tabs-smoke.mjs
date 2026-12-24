@@ -54,6 +54,31 @@ for (const [platform, navigatorPlatform, key] of [
     const active = index => strip.getByRole("tab", {selected:true, name:projects[index % 2].split("/").at(-1) + " · " + entries[index].title, exact:true});
     const pane = id => page.locator('[data-terminal-pane="terminal:' + id + '"][data-focused="true"]:visible');
     await pane("tab0").waitFor();
+    const names = list => list.getByRole("tab").allTextContents();
+    const initial = await names(strip), sidebarBefore = await names(sidebar);
+    const moveThird = async cancel => {
+      const from = await strip.getByRole("tab").nth(2).boundingBox();
+      const to = await strip.getByRole("tab").first().boundingBox();
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(to.x + to.width / 4, to.y + to.height / 2, { steps: 6 });
+      if (cancel) await page.keyboard.press("Escape");
+      await page.mouse.up();
+    };
+    await moveThird(false);
+    assert.deepEqual(await names(strip), [initial[2], initial[0], initial[1], ...initial.slice(3)]);
+    await active(0).waitFor();
+    assert.deepEqual(await names(sidebar), sidebarBefore, "moving a terminal must not reorder project history");
+    await page.keyboard.press(key + "+1");
+    await pane("tab2").waitFor();
+    await active(2).press("Alt+ArrowRight");
+    await active(2).press("Alt+ArrowRight");
+    assert.deepEqual(await names(strip), initial);
+    await page.keyboard.press(key + "+1");
+    await pane("tab0").waitFor();
+    await moveThird(true);
+    assert.deepEqual(await names(strip), initial);
+    await active(0).waitFor();
     await page.keyboard.press(key + "+2");
     await pane("tab1").waitFor();
     await active(1).waitFor();
@@ -115,7 +140,32 @@ for (const [platform, navigatorPlatform, key] of [
       return document.documentElement.scrollWidth <= innerWidth && node.contains(document.elementFromPoint(x+width/2,y+height/2));
     }), "the narrow sidebar must not cover the selected terminal tab");
     if (process.env.CAGE_TEST_CAPTURE) await page.screenshot({path:process.env.CAGE_TEST_CAPTURE + "-" + platform + ".png"});
+    // The last tab is offscreen. Holding at the edge must let the user reach it.
+    const beforeDrag = await names(strip);
+    const stripNode = await strip.elementHandle();
+    await page.mouse.move(tab.x + tab.width / 2, tab.y + tab.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + bounds.width - 6, bounds.y + bounds.height / 2, { steps: 8 });
+    await page.waitForFunction(el => el.scrollLeft + el.clientWidth >= el.scrollWidth - 1, stripNode);
+    await page.mouse.up();
+    assert.deepEqual(await names(strip), [beforeDrag[0], ...beforeDrag.slice(2), beforeDrag[1]]);
+    await active(2).waitFor();
+    await page.keyboard.press(key + "+1");
+    await active(0).waitFor();
+    await page.keyboard.press(key + "+9");
+    const ninth = strip.getByRole("tab", {name:/替换后的会话/,selected:true});
+    await ninth.waitFor();
+    await ninth.press("ArrowRight");
+    await active(2).waitFor();
+    // A moved, focused tab must remain visible when the strip overflows.
+    const focused = active(2);
+    await focused.press("Alt+ArrowLeft");
+    await page.waitForFunction(node => {
+      const outer = node.parentElement.getBoundingClientRect(), box = node.getBoundingClientRect();
+      return node === document.activeElement && box.left >= outer.left - 1 && box.right <= outer.right + 1;
+    }, await focused.elementHandle(), { timeout: 1300 });
+    assert.equal((await names(strip))[8], beforeDrag[1]);
     assert.deepEqual(errors,[]);
-    console.log("PASS",platform,"cross-project order, next tab, close, resume, replacement, narrow viewport");
+    console.log("PASS",platform,"cross-project drag, cancel, shortcuts, close, resume, replacement, narrow edge scroll");
   } finally { await browser.close(); }
 }

@@ -36,6 +36,9 @@ try {
     if (route.request().method() !== "DELETE") return route.fallback();
     remove(sessions[0]); await route.fulfill({json:{ok:true}});
   });
+  // The desktop and phone share history. An ended PTY alone has no archive
+  // action; its saved conversation becomes the project history row.
+  await page.route("**/api/cli/sessions", route => route.fulfill({json:{sessions,notice:""}}));
   await page.route("**/api/cli/sessions/*/archive", async route => {
     const target = sessions.find(s => route.request().url().includes(s.id));
     remove(target); await route.fulfill({json:{ok:true}});
@@ -131,7 +134,7 @@ try {
   state.terminals = [{id:"fixture-second",kind:"claude",workspace,title:sessions[0].title,cli_session_id:sessions[0].id,closed:true}];
   await drawer.getByRole("button",{name:"另一段会话",exact:true}).click();
   await phone.getByRole("textbox",{name:"消息"}).waitFor();
-  await page.getByRole("tab",{name:"另一段会话",exact:true}).hover();
+  await page.getByRole("button",{name:"另一段会话",exact:true}).hover();
   await page.getByRole("group",{name:"另一段会话 的操作"}).locator('[aria-haspopup="menu"]').click();
   await page.getByRole("menuitem", { name: "归档", exact: true }).click();
   await page.getByRole("dialog",{name:"归档这段会话？"}).getByRole("button",{name:"归档会话"}).click();

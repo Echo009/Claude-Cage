@@ -92,6 +92,7 @@ import { ProjectDialog } from "./project-dialog";
 import {
   readLocal,
   orderedTabs,
+  moveItem,
   splitTab,
   projectName,
   projectGroups,
@@ -193,6 +194,7 @@ function App() {
     [proxy, setProxy] = useState(null),
     [tabs, setTabs] = useState([]),
     [terminalTabsScope, setTerminalTabsScope] = useState(""),
+    [stripOrder, setStripOrder] = useState({}),
     [browser, setBrowser] = useState({ tabs: [] }),
     [settingsOpen, setSettingsOpen] = useState(false),
     [guestSystem, setGuestSystem] = useState(undefined),
@@ -1938,6 +1940,7 @@ function App() {
     rename,
     showHome,
     savedTabs,
+    stripOrder,
     selectedProject,
     desktopOpen,
     pluginDesktopOpen,
@@ -1963,7 +1966,14 @@ function App() {
   const browserTabs = displayTabs.filter((tab) => tab.kind !== "terminal");
   const editorTabs = browserTabs.filter(tab => tab.kind === "editor");
   // Shortcut order follows the strip, independent of pins and sidebar activity.
-  const openTerminals = terminalTabs(tabs);
+  // The strip belongs to this window. Never write its order into sidebar
+  // metadata or reorder the live terminal panes.
+  const openTerminals = orderedTabs(terminalTabs(tabs), stripOrder.scope === terminalTabsScope ? stripOrder : {});
+  const reorderTerminal = (from, to, after) => {
+    const ids = openTerminals.map(tab => tab.id);
+    const order = moveItem(ids, from, to, after);
+    if (order !== ids) setStripOrder({ scope: terminalTabsScope, order });
+  };
   const switchingTerminals = terminal && !showHome;
   const switchTabs = switchingTerminals ? openTerminals
     : dualBrowser ? browserTabs.filter(tab => current.id === rightId ? tab.id === rightId : tab.id !== rightId) : browserTabs;
@@ -2067,7 +2077,7 @@ function App() {
   };
   const terminalAccountRequest = (path, options) => api("/cli" + path, options.body);
   const terminalStrip = id => openTerminals.length > 1 && <PaneTabs tabs={openTerminals} active={id}
-    label={tr("终端")} onSelect={select} title={item => {
+    label={tr("终端")} onSelect={select} onReorder={reorderTerminal} title={item => {
       const name = tr(projectName(item.workspace, groups));
       return name + " · " + tabName(item, metadata, name, tr);
     }} />;
