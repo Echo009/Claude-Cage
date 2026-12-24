@@ -139,6 +139,15 @@ function useTabDrag({ enabled, onHover, onDrop, clear }) {
 
 const revealTab = button => button?.scrollIntoView({block:"nearest", inline:"nearest"});
 
+// Moving a DOM node can drop focus. Never reclaim it from a newer selection.
+export function restoreReorderFocus(button, reveal) {
+  requestAnimationFrame(() => {
+    if (!button.isConnected) return;
+    if (document.activeElement === document.body) button.focus();
+    if (document.activeElement === button) reveal?.(button);
+  });
+}
+
 // Active content carries the strongest emphasis; titles and actions use the
 // existing paper/selected/muted tokens, 14px type and 8px spacing in both layouts.
 // Only already-open views belong here. Selecting a tab must preserve its
@@ -214,11 +223,7 @@ export function PaneTabs({ tabs, active, label, title, onSelect, onReorder }) {
       const target = tabs[index + (after ? 1 : -1)];
       if (target) {
         onReorder(tabs[index].id, target.id, after);
-        const button = event.currentTarget;
-        requestAnimationFrame(() => {
-          button.focus();
-          revealTab(button);
-        });
+        restoreReorderFocus(event.currentTarget, revealTab);
       }
       return;
     }
@@ -364,8 +369,7 @@ export function WorkspaceTabs({
                     const target = tabs[index + (after ? 1 : -1)];
                     if (target) {
                       onSidebarReorder(tab.id, target.id, after);
-                      const button = event.currentTarget;
-                      requestAnimationFrame(() => button.focus());
+                      restoreReorderFocus(event.currentTarget);
                     }
                     return;
                   }

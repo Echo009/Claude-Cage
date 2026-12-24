@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createWorkbench } from "./workbench-fixture.mjs";
+import { createWorkbench, reorderThenFocus } from "./workbench-fixture.mjs";
 
 for (const [platform, navigatorPlatform, key] of [
   ["darwin", "MacIntel", "Meta"], ["windows", "Win32", "Control"], ["linux", "Linux x86_64", "Control"],
@@ -72,7 +72,8 @@ for (const [platform, navigatorPlatform, key] of [
     await page.keyboard.press(key + "+1");
     await pane("tab2").waitFor();
     await active(2).press("Alt+ArrowRight");
-    await active(2).press("Alt+ArrowRight");
+    assert.ok(await reorderThenFocus(active(2), "ArrowRight", strip.getByRole("tab").first()),
+      "moved terminal stole focus from another tab");
     assert.deepEqual(await names(strip), initial);
     await page.keyboard.press(key + "+1");
     await pane("tab0").waitFor();
