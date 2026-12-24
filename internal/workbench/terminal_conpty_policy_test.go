@@ -23,12 +23,16 @@ func TestSelectConPTYHostKeepsMouseTrackingOnWindows10(t *testing.T) {
 	if _, err = selectConPTYHost(19045, false); !errors.Is(err, errConPTYBundleRequired) {
 		t.Fatalf("Windows 10 without a bundle returned %v", err)
 	}
-	// Server 2022 and Windows 11 already forward the sequences, with or
-	// without the files the installer places beside cage.exe.
+	// Server 2022 and Windows 11 forward mouse reports from either host.
+	// With the bundled pair present they now prefer it (#1948): the inbox
+	// conhost rewrites erase and scroll sequences into buffer redraws that
+	// lose the leftmost column of a scrolling TUI, while the bundled
+	// passthrough-era ConPTY relays them verbatim. Without the pair they
+	// keep the inbox host so bare installs keep working.
 	for _, build := range []uint32{20348, 22000, 26100} {
 		got, err = selectConPTYHost(build, true)
-		if err != nil || got != conptyHostInbox {
-			t.Fatalf("build %d used %v, err %v", build, got, err)
+		if err != nil || got != conptyHostBundled {
+			t.Fatalf("build %d with a bundle used %v, err %v", build, got, err)
 		}
 		got, err = selectConPTYHost(build, false)
 		if err != nil || got != conptyHostInbox {

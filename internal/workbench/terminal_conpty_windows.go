@@ -104,51 +104,45 @@ func bundledConPTYDir() string {
 	return filepath.Join(filepath.Dir(exe), "runtime", "conpty")
 }
 
-var (
-	conptyOnce      sync.Once
-	conptySelected  conptyHost
-	conptySelectErr error
-)
+var conptyForTerminal = sync.OnceValues(func() (conptyHost, error) {
+	host, err := terminalConPTYHost(windows.RtlGetVersion().BuildNumber, bundledConPTYDir())
+	if err != nil {
+		diagnostics.Log("error", "terminal", err.Error())
+	}
+	return host, err
+})
 
-func conptyForTerminal() (conptyHost, error) {
-	conptyOnce.Do(func() {
-		build := windows.RtlGetVersion().BuildNumber
-		dir := bundledConPTYDir()
-		kind, err := selectConPTYHost(build, conptyBundleReady(dir))
-		if err != nil {
-			conptySelectErr = err
-			diagnostics.Log("error", "terminal", err.Error())
-			return
-		}
-		if kind != conptyHostBundled {
-			conptySelected = inboxConPTYHost()
-			return
-		}
-		loaded, err := loadBundledConPTY(dir)
-		if err != nil {
-			// The files were present but the module did not load. The inbox
-			// host is not a substitute: it would hide the broken install and
-			// drop wheel reports.
-			conptySelectErr = fmt.Errorf("load runtime/conpty: %w", err)
-			diagnostics.Log("error", "terminal", conptySelectErr.Error())
-			return
-		}
-		conptySelected = loaded
-	})
-	return conptySelected, conptySelectErr
+func terminalConPTYHost(build uint32, dir string) (conptyHost, error) {
+	kind, err := selectConPTYHost(build, conptyBundleReady(dir))
+	if err != nil {
+		return conptyHost{}, err
+	}
+	if kind == conptyHostInbox {
+		return inboxConPTYHost(), nil
+	}
+	loaded, err := loadBundledConPTY(dir)
+	if err == nil {
+		return loaded, nil
+	}
+	// Apply the same policy to missing and unloadable bundles.
+	if _, missingErr := selectConPTYHost(build, false); missingErr != nil {
+		return conptyHost{}, fmt.Errorf("load runtime/conpty: %w", err)
+	}
+	diagnostics.Log("warn", "terminal", "bundled conpty failed to load, using the inbox host: "+err.Error())
+	return inboxConPTYHost(), nil
 }
 
-// openPseudoConsole returns the host that created the console. A failure of
-// the bundled host is returned to the caller. It is not retried on the inbox
-// host: that host would accept the session and then drop mouse-tracking
-// sequences, which is the bug this package exists to avoid. Packaged installs
-// ship a Microsoft-signed pair, so a missing or unloadable module is a broken
-// install, not a mode the session should hide.
+// Select once, before creating a session. Never retry creation on a different
+// host: resize and close must use the module that owns the console.
 func openPseudoConsole(size windows.Coord, in, out windows.Handle) (windows.Handle, conptyHost, error) {
 	host, err := conptyForTerminal()
 	if err != nil {
 		return 0, conptyHost{}, err
 	}
+	return host.open(size, in, out)
+}
+
+func (host conptyHost) open(size windows.Coord, in, out windows.Handle) (windows.Handle, conptyHost, error) {
 	console, err := host.create(size, in, out, 0)
 	if err != nil {
 		if host.bundled {

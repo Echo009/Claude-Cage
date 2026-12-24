@@ -31,26 +31,20 @@ var errConPTYBundleRequired = errors.New("Windows 10 fullscreen mouse tracking r
 
 // selectConPTYHost chooses the pseudoconsole implementation for a terminal.
 //
-// Builds at or after 20348 already forward mouse tracking. They always use
-// the inbox host, whether or not the bundle sits beside cage.exe. That is
-// the Windows 11 and Windows Server 2022 path, not a fallback for a missing
-// component.
-//
-// Older builds use the bundled OpenConsole. A missing pair returns
-// errConPTYBundleRequired. There is no supported session that substitutes
-// the inbox host on those builds.
+// The bundled OpenConsole preserves erase and scroll-region commands (#1948).
+// Without it only build 20348 and later can forward fullscreen mouse reports.
 //
 // macOS and Linux never call this function. Their terminal is a POSIX PTY
 // (terminal_unix.go) that forwards the same sequences unchanged, so they
 // do not ship or load ConPTY.
 func selectConPTYHost(build uint32, bundled bool) (conptyHostKind, error) {
-	if build >= inboxConPTYForwardsMouseBuild {
-		return conptyHostInbox, nil
+	if bundled {
+		return conptyHostBundled, nil
 	}
-	if !bundled {
+	if build < inboxConPTYForwardsMouseBuild {
 		return 0, errConPTYBundleRequired
 	}
-	return conptyHostBundled, nil
+	return conptyHostInbox, nil
 }
 
 // conptyBundleReady reports whether dir contains the side-by-side pair the
