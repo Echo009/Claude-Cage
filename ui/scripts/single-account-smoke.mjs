@@ -15,6 +15,7 @@ let gate;
 let unavailable = false;
 let registryReads = 0;
 const starts = [];
+let installed = false, installs = 0;
 const { page, browser, state, errors } = await createWorkbench({
   beforeNavigate: async (page, state) => {
     state.status.account_desktops_supported = state.status.vm_running = state.status.ready = true;
@@ -47,7 +48,17 @@ const { page, browser, state, errors } = await createWorkbench({
       links.push(route.request().postDataJSON());
       return route.fulfill({ json: { desktop_instance_id: initial.id } });
     });
-    await page.route("**/api/claude-desktop", route => route.fulfill({ json: { installed: false, running: false } }));
+    await page.route("**/api/claude-desktop", route => route.fulfill({ json: { installed, running: false } }));
+    await page.route("**/api/claude-desktop/install", route => {
+      installs++;
+      installed = true;
+      state.status.job = { id: "install", kind: "claude-desktop-install", running: false };
+      return route.fulfill({ json: state.status.job });
+    });
+    await page.route("**/api/claude-desktop/start", route => {
+      starts.push("default");
+      return route.fulfill({ json: { running: false } });
+    });
     await page.route("**/api/desktop-instances/*/vnc-credentials", route => route.fulfill({ json: { display_scale: 1 } }));
   },
 });
@@ -117,8 +128,24 @@ try {
   await clickDuringLoad(open);
   await work.waitFor();
   assert.equal(links.length, 1);
-  await clickDuringLoad(desktop);
+  // The account browser can be running after a rebuild with no Desktop package.
+  await desktop.click();
+  await install.waitFor();
+  assert.equal(installs, 0);
+  // Finishing another pane's installation must not launch this account.
+  state.status.job = { id: "other", kind: "claude-desktop-install", running: true, message: "其他安装" };
+  await page.getByText("其他安装", { exact: false }).first().waitFor();
+  state.status.job = { ...state.status.job, running: false };
+  await page.getByText("其他安装", { exact: false }).first().waitFor({ state: "hidden" });
+  assert.deepEqual(starts, []);
+  await open.click();
   await work.waitFor();
+  await clickDuringLoad(desktop);
+  await install.waitFor();
+  assert.deepEqual(starts, []);
+  await install.click();
+  await work.waitFor();
+  assert.equal(installs, 1);
   assert.deepEqual(starts, [display.id]);
 
   catalog = { accounts: [owner, other], instances: [signedIn, personal, display] };

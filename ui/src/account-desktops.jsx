@@ -14,6 +14,7 @@ import {
 import RFB from "../.generated/novnc/core/rfb.js";
 import { api, native, nativeAvailable } from "./api";
 import { AccountIconNumber } from "./agent-icon";
+import { ClaudeDesktop } from "./claude-desktop";
 import { BrowserUploads } from "./browser-uploads";
 import { ProjectDialog } from "./project-dialog";
 import { sendFiles } from "./file-transfer";
@@ -22,6 +23,7 @@ import { accountTextInput } from "./desktop-text-input.mjs";
 import { desktopInputChannel } from "./desktop-input-channel.mjs";
 import { installRemoteInput } from "./remote-input";
 import { guestKeys } from "./guest-keys.mjs";
+import { DisplaySizeWarning } from "./display-size-warning";
 import { followDisplaySize, limitDisplayHandshake } from "./remote-display.mjs";
 import { clientStorageKey, isRemoteClient, runtimeSocketURL } from "./client-context.mjs";
 import { translate, useTranslation } from "./interface-language.mjs";
@@ -98,6 +100,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   const [browserWindows, setBrowserWindows] = useState({});
   const [panes, setPanes] = useState([]);
   const [pending, setPending] = useState("");
+  const [installID, setInstallID] = useState("");
   const lock = useRef(false);
   const loading = useRef(null);
   const catalogRef = useRef(catalog);
@@ -178,6 +181,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
     if (lock.current) return;
     // The guest already has a standalone browser window. Only move the
     // workbench viewport; explicit open/URL actions still go through the job.
+    setInstallID("");
     setPanes([originalDesktop(account)]);
     onShow();
     focus(account.id);
@@ -210,13 +214,25 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         account = accountInstance(await api("/desktop-instances", {account_id: account.id}), catalogRef.current?.accounts);
         setPending(account.id);
       }
+      // A retained account or a running browser does not imply that the
+      // Desktop package survived an environment rebuild.
+      if (action === "start" && account.id !== "default" && (!account.running || account.browser_only)) {
+        const desktop = await api("/claude-desktop");
+        if (desktop.installed === false) {
+          setInstallID(account.id);
+          setPanes([account]);
+          onShow();
+          return true;
+        }
+      }
       if (action === "start" && account.id === "default") {
+        setInstallID("");
         setPanes((old) => (beside ? addDesktopBeside(old, account, account) : []));
         onShow();
         focus(account.id);
         return true;
       }
-      if (action === "start" && panesRef.current.some(p => p.id === account.id) && account.running && !account.browser_profile) {
+      if (action === "start" && installID !== account.id && panesRef.current.some(p => p.id === account.id) && account.running && !account.browser_profile) {
         onShow(); focus(account.id); return true;
       }
       const showAccount = (old) => {
@@ -259,6 +275,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
         [account.id]: account.browser_profile && (action.startsWith("browser") || action === "focus"),
       }));
       if (action !== "stop") {
+        setInstallID("");
         setPanes(showAccount);
         onShow();
       } else {
@@ -310,6 +327,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
   return {
     expanded,
     catalog: visibleCatalog,
+    installID,
     isBrowser: pane => pane.browser_only || browserWindows[pane.id],
     panes: visiblePanes,
     pending,
@@ -319,7 +337,7 @@ export function useAccountDesktops(onShow, onHide, notify, confirm, visible, rev
     getCatalog,
     refresh,
     hidePane: (id) => setPanes((old) => removeDesktopPane(old, id)),
-    clear: () => setPanes([]),
+    clear: () => { setInstallID(""); setPanes([]); },
     toggle: () => {
       setExpanded(!expanded);
     },
@@ -869,10 +887,7 @@ export function DesktopPane({
         </div>
       )}
       {sizeError && !message && (
-        <div className="account-desktop-message" role="alert">
-          {tr("画面尺寸未能同步，显示比例可能不准确。")}{" "}
-          <button onClick={() => sizingRef.current?.retry()}>{tr("重试调整")}</button>
-        </div>
+        <DisplaySizeWarning className="account-desktop-message" onRetry={() => sizingRef.current?.retry()} />
       )}
       {message && (
         <div className="account-desktop-message" role="status">
@@ -1089,6 +1104,10 @@ export const DesktopPanes = forwardRef(function DesktopPanes(
             );
           }
           const hidden = background || retainedDisplays.includes(a);
+          if (a.id === model.installID && !hidden) {
+            return <ClaudeDesktop key={a.id} status={status} visible={visible} autoStart={false}
+              onDetails={onDetails} onStatus={onStatus} startAccount={() => model.act(a, "start")} />;
+          }
           return <DesktopPane
             key={a.browser_profile ? accountDisplayKey(a) : a.id}
             background={hidden}

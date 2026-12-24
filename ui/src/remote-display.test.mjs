@@ -409,3 +409,27 @@ test("Linux fractional DPI follows short and narrow browser panes without enlarg
     assert.deepEqual(requests.at(-1), {width: 171, height: 800, scale: 1.0625});
   } finally { sizing.dispose(); }
 });
+
+test("returning to the applied size clears the failed resize without another request", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let failed = false;
+  const requests = [];
+  const sync = displaySizeSync(async ({ width }) => {
+    requests.push(width);
+    if (width === 900) throw new Error("busy");
+  }, { delay: 0, onError: () => { failed = true; }, onSuccess: () => { failed = false; } });
+  const resize = async width => {
+    sync.update({ width, height: 600 });
+    t.mock.timers.tick(0);
+    await Promise.resolve();
+  };
+  try {
+    await resize(800);
+    await resize(900);
+    assert.equal(failed, true);
+    await resize(800);
+    t.mock.timers.tick(1000);
+    assert.equal(failed, false);
+    assert.deepEqual(requests, [800, 900]);
+  } finally { sync.dispose(); }
+});

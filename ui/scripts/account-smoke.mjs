@@ -31,6 +31,20 @@ async function checkMenuLayout() {
   await list.waitFor({state:'hidden'});
   assert.equal(await trigger.evaluate(el => el === document.activeElement), true);
   assert.deepEqual(await projects.boundingBox(), before[2]);
+  const triggerBox = await trigger.boundingBox();
+  await trigger.click({position: {x: triggerBox.width - 8, y: 16}});
+  const hint = page.getByText('任务继续运行', {exact: true});
+  await hint.waitFor();
+  const hintBox = await hint.boundingBox();
+  const sidebar = await page.locator('.workspace-sidebar').boundingBox();
+  assert.ok(hintBox.x + hintBox.width > sidebar.x + sidebar.width);
+  assert.equal(await hint.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return Boolean(hit?.closest('.account-menu'));
+  }), true);
+  await page.keyboard.press('Escape');
+  await list.waitFor({state:'hidden'});
 }
 try {
   Object.assign(state.account, {exists:false,unlocked:false,username:''});

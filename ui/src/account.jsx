@@ -8,6 +8,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import {
   Pencil,
   Check,
@@ -562,17 +563,20 @@ export function AccountMenu({ onSettings, onConfirm, onStatus, busy }) {
   }, [deviceNotice]);
   const [menu, setMenu] = useState(null);
   const root = useRef();
+  const panel = useRef();
   useLayoutEffect(() => {
     if (!menu) return;
-    const panel = root.current.querySelector(".account-menu");
-    const place = () => placeMenu(panel, menu);
+    const node = panel.current;
+    const place = () => placeMenu(node, menu);
     place();
     window.addEventListener("resize", place);
-    root.current.querySelector('[role="menuitem"]').focus();
+    node.querySelector('[role="menuitem"]').focus();
     const dismiss = (event) => {
       if (
         event.key === "Escape" ||
-        (event.type === "click" && !root.current?.contains(event.target))
+        (event.type === "click" &&
+          !root.current?.contains(event.target) &&
+          !node?.contains(event.target))
       ) {
         if (event.key === "Escape") root.current?.querySelector(".account-trigger")?.focus();
         setMenu(null);
@@ -619,8 +623,8 @@ export function AccountMenu({ onSettings, onConfirm, onStatus, busy }) {
         </span>
         <ChevronDown size={15} />
       </button>
-      {menu && (
-        <div className="account-menu" role="menu" aria-label={isRemoteClient() ? tr("云端账户菜单") : tr("本地账户菜单")}
+      {menu && createPortal(
+        <div ref={panel} className="account-menu" role="menu" aria-label={isRemoteClient() ? tr("云端账户菜单") : tr("本地账户菜单")}
           onKeyDown={(event) => {
             if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
             event.preventDefault();
@@ -656,7 +660,8 @@ export function AccountMenu({ onSettings, onConfirm, onStatus, busy }) {
             <LogOut size={16} />
             {tr("退出账户")}
           </button></>}
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
