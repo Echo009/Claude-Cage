@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
-import { createWorkbench } from "./workbench-fixture.mjs";
+import { createWorkbench, reorderThenFocus } from "./workbench-fixture.mjs";
 
 const engine = process.env.CAGE_TEST_BROWSER || "chromium";
 const output = process.env.CAGE_TEST_CAPTURE || "/tmp/cage-session-order";
@@ -76,9 +76,9 @@ try {
   await startDrag(docs, first);
   await page.mouse.up();
   assert.deepEqual(await projectOrder(), [secondProject, firstProject, thirdProject]);
-  await docs.press("Alt+ArrowDown");
+  assert.ok(await reorderThenFocus(docs, "ArrowDown", design), "previous reorder stole focus from the next project");
   assert.deepEqual(await projectOrder(), [firstProject, secondProject, thirdProject]);
-  await design.press("Alt+ArrowUp");
+  await page.keyboard.press("Alt+ArrowUp");
   assert.deepEqual(await projectOrder(), [firstProject, thirdProject, secondProject]);
   await page.waitForFunction(name => document.activeElement.textContent === name, thirdProject);
   assert.deepEqual(await order(), [sessions[1].title, sessions[0].title, sessions[2].title], "project reorder changed session order");
@@ -149,6 +149,8 @@ try {
   await selected.focus(); await selected.press("Alt+ArrowDown");
   assert.deepEqual(await order(),[sessions[1].title,sessions[2].title,sessions[0].title],"keyboard reorder failed");
   await page.waitForFunction(name => document.activeElement.getAttribute("aria-label") === name, sessions[2].title);
+  assert.ok(await reorderThenFocus(selected, "ArrowUp", design), "session reorder stole focus from the project");
+  assert.deepEqual(await order(), [sessions[2].title, sessions[1].title, sessions[0].title]);
   const before = await order();
   await startDrag(selected, design);
   await page.mouse.up();

@@ -407,6 +407,20 @@ export async function createWorkbench({
   return { browser, context, page, state, errors };
 }
 
+// Move focus again before the next paint, as happens when the user starts
+// another shortcut before the previous reorder has restored its focus.
+export async function reorderThenFocus(source, key, destination) {
+  const next = await destination.elementHandle();
+  return source.evaluate(async (row, {key, next}) => {
+    row.focus();
+    row.dispatchEvent(new KeyboardEvent("keydown", { key, altKey: true, bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    next.focus();
+    await new Promise(requestAnimationFrame);
+    return document.activeElement === next;
+  }, {key, next});
+}
+
 export async function chooseInline(picker, value) {
   await picker.click();
   await picker.page().getByRole("option").and(picker.page().locator(`[data-value=${JSON.stringify(String(value))}]`)).click();
