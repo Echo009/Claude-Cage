@@ -31,6 +31,8 @@ type ProxyInput struct {
 	Server       string     `json:"server"`
 	ServerPort   int        `json:"server_port"`
 	RealityMLKEM string     `json:"reality_mlkem"`
+	NodeDNSMode  string     `json:"node_dns_mode,omitempty"`
+	NodeDNS      []string   `json:"node_dns,omitempty"`
 	// Action may repeat the operation named by the request path, which
 	// scripted callers tend to send (#763); a different value is rejected.
 	Action string `json:"action"`

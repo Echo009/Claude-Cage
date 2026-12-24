@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -61,18 +62,19 @@ func retainRealityOverrides(previous, next []Node) {
 }
 
 type Source struct {
-	ID        string                 `json:"id"`
-	Name      string                 `json:"name"`
-	URL       string                 `json:"url,omitempty"`
-	Interval  int                    `json:"interval_hours"`
-	Updated   time.Time              `json:"updated_at"`
-	Attempted time.Time              `json:"attempted_at"`
-	Error     string                 `json:"error,omitempty"`
-	Usage     string                 `json:"usage,omitempty"`
-	Nodes     []Node                 `json:"nodes"`
-	Skipped   []NodeIssue            `json:"skipped,omitempty"`
-	Relays    map[string]*RelayGroup `json:"relays,omitempty"`
-	NodeDNS   []string               `json:"node_dns,omitempty"`
+	ID            string                 `json:"id"`
+	Name          string                 `json:"name"`
+	URL           string                 `json:"url,omitempty"`
+	Interval      int                    `json:"interval_hours"`
+	Updated       time.Time              `json:"updated_at"`
+	Attempted     time.Time              `json:"attempted_at"`
+	Error         string                 `json:"error,omitempty"`
+	Usage         string                 `json:"usage,omitempty"`
+	Nodes         []Node                 `json:"nodes"`
+	Skipped       []NodeIssue            `json:"skipped,omitempty"`
+	Relays        map[string]*RelayGroup `json:"relays,omitempty"`
+	NodeDNS       []string               `json:"node_dns,omitempty"`
+	ManualNodeDNS []string               `json:"manual_node_dns,omitempty"`
 }
 type Store struct {
 	Version      int                          `json:"version"`
@@ -313,6 +315,9 @@ func (s *Store) importSource(name, rawURL string, data []byte, id string, interv
 	src := Source{ID: id, Name: name, URL: rawURL, Interval: interval, Updated: time.Now(), Attempted: time.Now(), Nodes: nodes, Usage: usage, Skipped: skipped, NodeDNS: nodeDNS, Relays: relays}
 	for i := range s.Sources {
 		if s.Sources[i].ID == id {
+			// Refresh the subscription's own list even under an override so
+			// switching back immediately follows its latest settings.
+			src.ManualNodeDNS = slices.Clone(s.Sources[i].ManualNodeDNS)
 			retainRealityOverrides(s.Sources[i].Nodes, src.Nodes)
 			if len(s.RouteHops) > 0 {
 				nextHops, pruned, err := s.refreshRouteHopsForSource(i, src)

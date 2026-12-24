@@ -21,6 +21,23 @@ export const emptyManualDefaults = {
   hostKey: "",
 };
 
+export function hasSourceDNSEdit(form, existing) {
+  if (!form?.id || !existing) return false;
+  const savedMode = existing.node_dns_mode || "source";
+  const nextMode = form.node_dns_mode || savedMode;
+  return nextMode !== savedMode || (nextMode === "custom" && Boolean(form.node_dns_text?.trim()));
+}
+
+export function buildSourceEditDNS(form, existing) {
+  if (!hasSourceDNSEdit(form, existing)) return {};
+  const nextMode = form.node_dns_mode || existing.node_dns_mode || "source";
+  const payload = { node_dns_mode: nextMode };
+  if (nextMode === "custom" && form.node_dns_text?.trim()) {
+    payload.node_dns = form.node_dns_text.split(/\r?\n/);
+  }
+  return payload;
+}
+
 /**
  * Determine whether the source add/edit form has actual user modifications.
  * Opening an untouched "Add source" or "Edit source" form must not block setup.
@@ -34,6 +51,7 @@ export function isSourceFormDirty(form, mode, manual, sources = []) {
     if (Number(form.interval_hours ?? 0) !== Number(existing.interval_hours ?? 0)) return true;
     if (String(form.url ?? "").trim() !== "") return true;
     if (String(form.content ?? "").trim() !== "") return true;
+    if (hasSourceDNSEdit(form, existing)) return true;
     return false;
   }
   if (String(form.name ?? "").trim() !== "") return true;

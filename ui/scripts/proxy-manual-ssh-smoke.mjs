@@ -88,6 +88,7 @@ for (const platform of ["darwin", "windows", "linux"]) {
     await waitDone();
     assert.deepEqual(submissions.at(-1).node, { name: "固定出口", type: "ssh", server: "203.0.113.10", port: 2222, username: "admin", password: "fixture-password", "host-key": ["ssh-ed25519 fixture-first", "ssh-rsa fixture-second"] });
     assert.equal(submissions.at(-1).body.interval_hours, 0);
+    assert(!Object.keys(submissions.at(-1).body).some(key => key.startsWith("node_dns")), "DNS edit fields cannot be sent to import");
 
     await open();
     assert.equal(await protocol.innerText(), "SOCKS5");

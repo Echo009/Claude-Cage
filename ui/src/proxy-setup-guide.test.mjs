@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   appliedRouteTestKey,
+  buildSourceEditDNS,
   emptyFormDefaults,
   emptyManualDefaults,
+  hasSourceDNSEdit,
   isSourceFormDirty,
   nextPickerHopAfterPick,
   resolvePickerHop,
@@ -14,7 +16,7 @@ import {
 } from "./proxy-setup-guide.mjs";
 
 test("isSourceFormDirty ignores untouched new and edit forms while catching real edits", () => {
-  const sources = [{ id: "src-1", name: "测试来源", interval_hours: 24, remote: true }];
+  const sources = [{ id: "src-1", name: "测试来源", interval_hours: 24, remote: true, node_dns_mode: "source" }];
   assert.equal(isSourceFormDirty(null, "url", emptyManualDefaults, sources), false);
   assert.equal(isSourceFormDirty({ ...emptyFormDefaults }, "url", emptyManualDefaults, sources), false);
   assert.equal(isSourceFormDirty({ ...emptyFormDefaults }, "file", emptyManualDefaults, sources), false);
@@ -46,6 +48,26 @@ test("isSourceFormDirty ignores untouched new and edit forms while catching real
   assert.equal(
     isSourceFormDirty({ ...emptyFormDefaults, id: "src-1", name: "测试来源", interval_hours: 24, url: "https://example.com/sub" }, "url", emptyManualDefaults, sources),
     true,
+  );
+  assert.equal(
+    isSourceFormDirty({ ...emptyFormDefaults, id: "src-1", name: "测试来源", interval_hours: 24, node_dns_mode: "keep_current" }, "url", emptyManualDefaults, sources),
+    true,
+  );
+  assert.deepEqual(
+    buildSourceEditDNS({ ...emptyFormDefaults, id: "src-1", node_dns_mode: "source" }, sources[0]),
+    {},
+  );
+  assert.deepEqual(
+    buildSourceEditDNS({ ...emptyFormDefaults, id: "src-1", node_dns_mode: "keep_current" }, sources[0]),
+    { node_dns_mode: "keep_current" },
+  );
+  assert.equal(
+    hasSourceDNSEdit({ ...emptyFormDefaults, id: "src-1", node_dns_mode: "custom", node_dns_text: "" }, { ...sources[0], node_dns_mode: "custom" }),
+    false,
+  );
+  assert.deepEqual(
+    buildSourceEditDNS({ ...emptyFormDefaults, id: "src-1", node_dns_mode: "custom", node_dns_text: "https://a.example.test/q\nhttps://b.example.test/q" }, sources[0]),
+    { node_dns_mode: "custom", node_dns: ["https://a.example.test/q", "https://b.example.test/q"] },
   );
 });
 

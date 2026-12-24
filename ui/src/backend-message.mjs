@@ -249,6 +249,16 @@ export const backendMessageKeys = [
   "订阅的节点 DNS 最多支持 4 个 HTTPS DoH 地址",
   "订阅的第 {0} 个节点 DNS 需要远程 HTTPS DoH 地址，不支持用户名、密码或 # 路由参数",
   "订阅的第 {0} 个节点 DNS 端口无效",
+  "节点 DNS 最多支持 4 个 HTTPS DoH 地址",
+  "第 {0} 行节点 DNS 需要远程 HTTPS DoH 地址，不支持用户名、密码或除 #DIRECT 外的 # 参数",
+  "第 {0} 行节点 DNS 不能使用本机或内网地址",
+  "第 {0} 行节点 DNS 端口无效",
+  "当前来源没有可保留的节点 DNS 地址，请改用手动指定",
+  "请填写至少 1 个远程 HTTPS DoH 地址",
+  "仅 proxy.edit 支持设置来源的节点 DNS",
+  "设置 node_dns 时需要将 node_dns_mode 设为 custom",
+  "node_dns_mode 为 source 或 keep_current 时不能同时提供 node_dns",
+  "node_dns_mode 只能选择 source、custom 或 keep_current",
   "多个来源对同一节点域名指定了不同 DNS，无法隔离解析；请统一这些来源的节点 DNS 或移除冲突来源，原配置已保留",
   "使用订阅节点 DNS 时，节点服务器必须是具体域名或 IP，不能包含通配符或匹配规则",
   // Proxy fetch, store, core, delay & workbench errors
@@ -318,6 +328,7 @@ export const backendMessageKeys = [
   "节点已应用，正在重新检查环境出口…",
   "节点已应用；启动 Cage 环境后完成联网检查",
   "代理节点已保存，外网尚未恢复；请重新检查联网条件：{0}",
+  "设置已保存，外网尚未恢复；请重新检查联网条件：{0}",
   "随附的 Mihomo 核心未通过配置校验，请核对节点协议和参数；可在设置的“日志与诊断”中导出诊断包查看校验记录；原配置已保留",
   "代理核心未能完成配置校验，请重试或查看“日志与诊断”。",
   "Cage 代理端口已被占用，请更换独立端口",
@@ -570,6 +581,9 @@ export function localizeBackendMessage(message, localize = translate) {
   if ((m = trimmed.match(/^代理节点已保存，外网尚未恢复；请重新检查联网条件：([\s\S]+)$/))) {
     return translateTemplate(localize, "代理节点已保存，外网尚未恢复；请重新检查联网条件：{0}", localizeBackendMessage(m[1], localize)) ?? trimmed;
   }
+  if ((m = trimmed.match(/^设置已保存，外网尚未恢复；请重新检查联网条件：([\s\S]+)$/))) {
+    return translateTemplate(localize, "设置已保存，外网尚未恢复；请重新检查联网条件：{0}", localizeBackendMessage(m[1], localize)) ?? trimmed;
+  }
   if ((m = trimmed.match(/^订阅服务器返回 HTTP (\d+)$/))) {
     return translateTemplate(localize, "订阅服务器返回 HTTP {0}", m[1]) ?? trimmed;
   }
@@ -611,6 +625,15 @@ export function localizeBackendMessage(message, localize = translate) {
   }
   if ((m = trimmed.match(/^订阅的第 (\d+) 个节点 DNS 端口无效$/))) {
     return translateTemplate(localize, "订阅的第 {0} 个节点 DNS 端口无效", m[1]) ?? trimmed;
+  }
+  if ((m = trimmed.match(/^第 (\d+) 行节点 DNS 需要远程 HTTPS DoH 地址，不支持用户名、密码或除 #DIRECT 外的 # 参数$/))) {
+    return translateTemplate(localize, "第 {0} 行节点 DNS 需要远程 HTTPS DoH 地址，不支持用户名、密码或除 #DIRECT 外的 # 参数", m[1]) ?? trimmed;
+  }
+  if ((m = trimmed.match(/^第 (\d+) 行节点 DNS 不能使用本机或内网地址$/))) {
+    return translateTemplate(localize, "第 {0} 行节点 DNS 不能使用本机或内网地址", m[1]) ?? trimmed;
+  }
+  if ((m = trimmed.match(/^第 (\d+) 行节点 DNS 端口无效$/))) {
+    return translateTemplate(localize, "第 {0} 行节点 DNS 端口无效", m[1]) ?? trimmed;
   }
   if ((m = trimmed.match(/^([\s\S]+)。请在原软件中把节点 DNS（dns\.proxy-server-nameserver）改为远程 HTTPS DoH 地址后重新导出，或在 Cage 中手动添加节点$/))) {
     return translateTemplate(
