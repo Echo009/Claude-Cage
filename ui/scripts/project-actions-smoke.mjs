@@ -50,7 +50,9 @@ try {
       };
       await checkMenu(actionMenu, more);
       await actionMenu.getByRole("menuitem", { name: "打开文件", exact: true }).click();
-      await page.getByRole("tab", { name: "文件 · alpha" }).waitFor();
+      const editor = page.locator(".editor-header:visible");
+      await editor.getByRole("button", { name: "恢复编辑器", exact: true }).waitFor();
+      assert.equal(await editor.getByRole("tablist").count(), 0, "a single editor needs no tab strip");
       assert.equal(state.tabs.find(tab => tab.kind === "editor").workspace, projectA);
       // Pin beta via right-click context menu on the project disclosure.
       await betaRegion.locator(".project-disclosure").click({ button: "right" });
@@ -149,7 +151,7 @@ try {
       await removeDialog.getByRole("button", { name: "取消", exact: true }).click();
       await more.click();
       await actionMenu.getByRole("menuitem", { name: "打开文件", exact: true }).click();
-      await page.getByRole("button", { name: "关闭 文件 · alpha", exact: true }).click();
+      await editor.getByRole("button", { name: "关闭", exact: true }).click();
       await page.getByRole("dialog").getByRole("button", { name: "关闭编辑器", exact: true }).click();
       // Window 1 sets alpha's colour, then Window 2 removes alpha: alpha's stored marker is cleared while beta's green survives.
       appearance = await openAppearance("alpha");

@@ -1,7 +1,7 @@
 import { SidebarActionMenu } from "./sidebar-action-menu";
 import { menuAnchor } from "./anchored-menu.mjs";
 import { rememberDragRelease, reorderedTap } from "./reordered-tap.mjs";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   FileCode2,
   Archive,
@@ -70,6 +70,39 @@ function TerminalRowActions({ tab, title, pinned, busy, opening, onPin, onRename
 
 // Active content carries the strongest emphasis; titles and actions use the
 // existing paper/selected/muted tokens, 14px type and 8px spacing in both layouts.
+// Only already-open views belong here. Selecting a tab must preserve its
+// page and unsaved edits, including when the project is no longer expanded.
+export function PaneTabs({ tabs, active, label, title, onSelect }) {
+  const strip = useRef(null);
+  useLayoutEffect(() => {
+    const list = strip.current;
+    if (!list) return;
+    const reveal = () => list.querySelector('[aria-selected="true"]')?.scrollIntoView({block:"nearest", inline:"nearest"});
+    reveal();
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [active, tabs.length]);
+  if (tabs.length < 2) return null;
+  const keydown = (event, index) => {
+    const reverse = document.dir === "rtl";
+    const step = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+    if (!step && event.key !== "Home" && event.key !== "End") return;
+    event.preventDefault();
+    const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 :
+      (index + (reverse ? -step : step) + tabs.length) % tabs.length;
+    strip.current.children[next].focus();
+    onSelect(tabs[next].id, false);
+  };
+  return <div className="pane-tabs" role="tablist" aria-label={label} ref={strip}>
+    {tabs.map((tab,index) => <button key={tab.id} role="tab" type="button"
+      aria-selected={active === tab.id} tabIndex={active === tab.id ? 0 : -1}
+      title={tab.workspace} onKeyDown={event => keydown(event,index)} onClick={() => onSelect(tab.id)}>
+      {title(tab)}
+    </button>)}
+  </div>;
+}
+
 export function WorkspaceTabs({
   tabs,
   saved,
