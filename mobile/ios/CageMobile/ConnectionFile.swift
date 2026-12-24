@@ -44,6 +44,15 @@ struct Invitation: Decodable {
 struct HostAccess: Codable {
     let host: Host
     let lookup: String
+    // Local display metadata only. The paired host still supplies exactly
+    // the original four connection fields, and the lookup never enters a view.
+    var name: String?
+}
+
+struct SavedComputer: Identifiable {
+    let host: Host
+    let name: String
+    var id: String {host.relay + "|" + host.pin}
 }
 
 enum ConnectionFile {
@@ -133,9 +142,25 @@ enum HostKeychain {
         var records = try readAll(); records.removeAll {$0.host == record.host}; records.append(record)
         try store(records)
     }
-    static func forget(host: Host? = nil) throws {
+    static func rememberName(_ name: String, for host: Host) throws {
         var records = try readAll()
-        if let host {records.removeAll {$0.host == host}} else {records = []}
+        guard let index = records.firstIndex(where: {$0.host == host}), records[index].name != name else {return}
+        records[index].name = name
+        try store(records)
+    }
+    static func computers() throws -> [SavedComputer] {
+        let records = try readAll()
+        return records.reversed().map { record in
+            var name = record.name ?? ""
+            if name.isEmpty || records.contains(where: {$0.host != record.host && $0.name == name}) {
+                name += (name.isEmpty ? "" : " · ") + String(record.host.pin.dropFirst(7).prefix(8))
+            }
+            return SavedComputer(host: record.host, name: name)
+        }
+    }
+    static func forget(host: Host) throws {
+        var records = try readAll()
+        records.removeAll {$0.host == host}
         // Writing the collection also prevents an old v1 record from reappearing.
         try store(records)
     }

@@ -155,7 +155,12 @@ final class ConnectionModel: ObservableObject {
         } catch { status = "文件无效或临时邀请已过期，请重新导入。" }
     }
     func forget() {
-        do { try HostKeychain.forget(host: trusted) } catch { status = "移除未完成，请解锁手机后重试。"; return }
+        guard let trusted else {return}
+        forgetComputer(trusted)
+    }
+    func forgetComputer(_ host: Host) {
+        do { try HostKeychain.forget(host: host) } catch { status = "移除未完成，请解锁手机后重试。"; return }
+        guard trusted == host else {status = "已忘记主机。"; return}
         UserDefaults.standard.removeObject(forKey: trustKey)
         trusted = nil; imported = nil; invitation = nil; relay = UserDefaults.standard.string(forKey:"preferred-relay") ?? CMConnection.defaultRelay(); pin = ""
         hasSaved = false; needsTrust = false; verified = false; hasInvitation = false
@@ -232,9 +237,11 @@ final class ConnectionModel: ObservableObject {
         guard let index = devices.firstIndex(where: {$0.id == id}) else {return}
         let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, devices[index].name != name else {return}
-        devices[index].name = String(name.prefix(120)); publishDevices()
+        devices[index].name = String(name.prefix(120))
+        if let host = devices[index].host {try? HostKeychain.rememberName(devices[index].name, for: host)}
+        publishDevices()
     }
-    private func addDevice(_ connection: CMConnection, host: Host) {
+    private func addDevice(_ connection: CMConnection, host: Host, name: String? = nil) {
         let id = host.relay + "|" + host.pin
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -258,7 +265,7 @@ final class ConnectionModel: ObservableObject {
         web.navigationDelegate = delegate
         // WKWebView holds its navigation delegate weakly.
         navigationDelegates[id] = delegate
-        devices.append(ConnectedDevice(id: id, name: "已连接电脑", host: host, connection: connection, webView: web))
+        devices.append(ConnectedDevice(id: id, name: name ?? "已连接电脑", host: host, connection: connection, webView: web))
         selectDevice(id)
         let entry = WorkspaceNavigation.entry(connection.launchURL, archived: openArchivedAfterConnect)
         openArchivedAfterConnect = false
@@ -299,6 +306,13 @@ final class ConnectionModel: ObservableObject {
     }
     func disconnect() {if let id = selectedDeviceID {disconnectDevice(id)}}
     func reconnect() {disconnect(); connect()}
+    func reconnectComputer(_ computer: SavedComputer) {
+        if devices.contains(where: {$0.id == computer.id}) {selectDevice(computer.id); return}
+        connectSavedHost(computer.host)
+    }
+    func needsDefaultReconnect(_ computers: [SavedComputer]) -> Bool {
+        hasInvitation || (hasSaved && !computers.contains(where: {$0.host == trusted}))
+    }
     func reconnectSaved() {
         if let host = trusted {
             let id = host.relay + "|" + host.pin
@@ -321,26 +335,27 @@ final class ConnectionModel: ObservableObject {
         linkQueue.async {
             let result = Result {
                 guard let saved = try HostKeychain.read(host: host), saved.host == host else { throw InputError.unavailable }
-                return try CMConnection.connectSaved(relay: host.relay, lookup: saved.lookup, pin: host.pin, assets: directory.path)
+                let session = try CMConnection.connectSaved(relay: host.relay, lookup: saved.lookup, pin: host.pin, assets: directory.path)
+                return (session, saved.name)
             }
             DispatchQueue.main.async {
                 guard attempt == self.generation else {
-                    if case .success(let old) = result { DispatchQueue.global().async { old.close() } }
+                    if case .success((let old, _)) = result { DispatchQueue.global().async { old.close() } }
                     return
                 }
                 self.connecting = false
                 guard workspace == self.workspaceRevision else {
-                    if case .success(let old) = result { self.linkQueue.async { old.close() } }
+                    if case .success((let old, _)) = result { self.linkQueue.async { old.close() } }
                     self.status = ""
                     return
                 }
                 switch result {
-                case .success(let session):
+                case .success((let session, let name)):
                     self.status = ""
                     if self.didBackground {
                         self.linkQueue.async { session.suspend() }
                     }
-                    self.addDevice(session, host: host)
+                    self.addDevice(session, host: host, name: name)
                 case .failure(let error): self.status = error.localizedDescription
                 }
             }
@@ -715,6 +730,11 @@ private struct ConnectionSheet: View {
     @State private var manual = false
     @State private var scanning = false
     @State private var disconnecting: ConnectedDevice?
+    @State private var computers: [SavedComputer] = []
+    @State private var forgetting: SavedComputer?
+    private var offline: [SavedComputer] {
+        computers.filter {computer in !model.devices.contains(where: {$0.id == computer.id})}
+    }
     @State private var previewScanned = false
     @State private var code = ""
     var body: some View {
@@ -739,7 +759,16 @@ private struct ConnectionSheet: View {
                         }
                     } label: {ActionLabel(title: "扫码连接", symbol: "qrcode.viewfinder")}
                     Button {manual = true} label: {ActionLabel(title: "使用配对码", symbol: "key", primary: false)}
-                    if model.hasSaved || model.hasInvitation {
+                    ForEach(offline) { computer in
+                        Button {model.reconnectComputer(computer)} label: {
+                            Text("重新连接 · " + computer.name).frame(minHeight: 44)
+                        }
+                        .disabled(model.needsTrust || model.fingerprint.isEmpty)
+                        .contextMenu {
+                            Button("忘记主机", role: .destructive) {forgetting = computer}
+                        }
+                    }
+                    if model.needsDefaultReconnect(offline) {
                         Button("重新连接", action: model.reconnectSaved).frame(minHeight: 44).disabled(!model.canConnect)
                     }
                     if !model.devices.isEmpty {
@@ -772,6 +801,16 @@ private struct ConnectionSheet: View {
                         if !model.status.isEmpty {Section {status}}
                     }.buttonStyle(.automatic).navigationTitle("配对码")
                 }
+                .onAppear {computers = (try? HostKeychain.computers()) ?? []}
+                .alert("忘记主机？", isPresented: Binding(get: {forgetting != nil}, set: {if !$0 {forgetting = nil}}), presenting: forgetting) { computer in
+                    Button("忘记主机", role: .destructive) {
+                        model.forgetComputer(computer.host)
+                        computers = (try? HostKeychain.computers()) ?? []
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: { computer in
+                    Text("移除「" + computer.name + "」的地址、指纹和重连凭据？")
+                }
                 .sheet(item: $disconnecting) {device in
                     VStack(spacing: 20) {
                         Text("取消连接？").font(.title2.bold())
@@ -780,6 +819,7 @@ private struct ConnectionSheet: View {
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         Button("取消连接", role: .destructive) {
                             model.disconnectDevice(device.id)
+                            computers = (try? HostKeychain.computers()) ?? []
                             disconnecting = nil
                         }.frame(maxWidth: .infinity, minHeight: 48)
                         Button("保留连接") {disconnecting = nil}.frame(minHeight: 44)

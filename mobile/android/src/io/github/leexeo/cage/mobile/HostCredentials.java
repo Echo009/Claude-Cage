@@ -8,7 +8,11 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import org.json.JSONObject;
 import java.security.MessageDigest;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -21,6 +25,15 @@ import javax.crypto.spec.GCMParameterSpec;
 final class HostCredentials {
     private static final String ALIAS = "cage-mobile-saved-host-aes-v1";
     private static final String SEALED = "sealed-lookup-v1";
+    // Only public host metadata is indexed. Reconnecting still requires the
+    // separately sealed lookup credential for this exact relay and pin.
+    private static final String LABEL = "computer-name-";
+    static final class NamedHost {
+        final String relay, pin, name;
+        NamedHost(String relay, String pin, String name) {
+            this.relay = relay; this.pin = pin; this.name = name;
+        }
+    }
     private final SharedPreferences prefs;
     HostCredentials(SharedPreferences prefs) { this.prefs = prefs; }
     boolean saved() { return prefs.contains(SEALED); }
@@ -34,6 +47,30 @@ final class HostCredentials {
     private static String entry(String relay, String pin) throws Exception {
         byte[] digest = MessageDigest.getInstance("SHA-256").digest(context(relay, pin));
         return "host-lookup-v2-" + Base64.encodeToString(digest, Base64.NO_WRAP | Base64.URL_SAFE);
+    }
+
+    synchronized void rememberName(String relay, String pin, String name) {
+        if (!saved(relay, pin)) return;
+        try {
+            String key = LABEL + entry(relay, pin);
+            String value = new JSONObject().put("relay", relay).put("pin", pin).put("name", name).toString();
+            if (!value.equals(prefs.getString(key, null))) prefs.edit().putString(key, value).apply();
+        } catch (Exception ignored) { /* A missing label must not affect enrollment. */ }
+    }
+    synchronized List<NamedHost> namedHosts() {
+        List<NamedHost> hosts = new ArrayList<>();
+        for (Map.Entry<String, ?> item : prefs.getAll().entrySet()) {
+            if (!item.getKey().startsWith(LABEL) || !(item.getValue() instanceof String)) continue;
+            try {
+                JSONObject value = new JSONObject((String)item.getValue());
+                String relay = Invitation.relay(value.getString("relay")), pin = Invitation.pin(value.getString("pin"));
+                if (item.getKey().equals(LABEL + entry(relay, pin)) && saved(relay, pin)) {
+                    hosts.add(new NamedHost(relay, pin, value.getString("name")));
+                }
+            } catch (Exception ignored) { /* Ignore malformed display metadata. */ }
+        }
+        hosts.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
+        return hosts;
     }
 
     private static KeyStore store() throws Exception {
@@ -57,7 +94,12 @@ final class HostCredentials {
     synchronized void save(String relay, String pin, String lookup) throws Exception {
         SharedPreferences.Editor change = prefs.edit().putString("relay", relay).putString("pin", pin);
         String previousRelay = prefs.getString("relay", ""), previousPin = prefs.getString("pin", "");
-        if (prefs.contains(SEALED)) change.putString(entry(previousRelay, previousPin), prefs.getString(SEALED, ""));
+        if (prefs.contains(SEALED)) {
+            String old = entry(previousRelay, previousPin);
+            change.putString(old, prefs.getString(SEALED, ""));
+            // An older version may know only the last host's public address.
+            if (!matches(relay, pin) && !prefs.contains(LABEL + old)) rememberName(previousRelay, previousPin, "");
+        }
         if (lookup != null) {
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.ENCRYPT_MODE, key(true));
@@ -87,9 +129,11 @@ final class HostCredentials {
             return token;
         } finally { Arrays.fill(plain, (byte) 0); }
     }
-    synchronized void forget() throws Exception {
+    synchronized void forget(String relay, String pin) throws Exception {
         // Other computers share the encryption key. Forget only the selected host.
-        if (!prefs.edit().remove(entry(prefs.getString("relay", ""), prefs.getString("pin", "")))
-                .remove(SEALED).remove("relay").remove("pin").commit()) throw new IOException("无法移除主机。");
+        String key = entry(relay, pin);
+        SharedPreferences.Editor change = prefs.edit().remove(key).remove(LABEL + key);
+        if (matches(relay, pin)) change.remove(SEALED).remove("relay").remove("pin");
+        if (!change.commit()) throw new IOException("无法移除主机。");
     }
 }

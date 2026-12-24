@@ -84,6 +84,10 @@ keywords: 云端 远程部署 VPS SSH macOS Mac 无KVM rootless 服务器 主机
   <figcaption>远程主机地址、认证与私钥路径表单。截图版本：0.1.6-alpha-preview（开发构建） · macOS 原生应用 · 2026-11-07。<a href="../../www/public/docs/screenshots/ssh-host-form.jpg" target="_blank" rel="noopener">查看原图（2560 × 1764） ↗</a></figcaption>
 </figure>
 
+## 用手机连接云主机
+
+在已解锁的云端工作台打开“设置 → 远程连接”，核对主机名，再按[手机连接指南](mobile.md)单独配对。云主机通过自己的网络连接中继。断开桌面 SSH 后，只要云主机仍在线、已解锁且能连接中继，手机就可以重新连接。依赖本机共享的目录或插件仍需保持原连接。
+
 ## 服务器项目与本机共享
 
 远端工作台可选择服务器目录。云端账户、浏览资料、保险箱、节点与系统语言属于该服务器，本机已有配置不会自动复制过去。操作前看清当前主机名称。
