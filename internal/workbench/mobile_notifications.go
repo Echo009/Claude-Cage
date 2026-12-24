@@ -37,6 +37,7 @@ func (h *mobileNotificationHub) publish(ev mobilelink.TaskEvent) {
 	}
 	h.seq++
 	ev.Seq = h.seq
+	ev.OccurredMS = time.Now().UnixMilli()
 	if len(h.events) == mobileNotificationCapacity {
 		h.events = h.events[1:]
 	}
@@ -145,6 +146,7 @@ func (s *Server) mobileNotificationPoll(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if ctx.Err() == nil {
+		reply.SentMS = time.Now().UnixMilli()
 		jsonReply(w, reply)
 	}
 }

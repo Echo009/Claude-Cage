@@ -3,10 +3,12 @@ package io.github.leexeo.cage.mobile;
 import android.os.Handler;
 import android.os.Looper;
 import cagemobile.Client;
+import cagemobile.NotificationBatch;
 import cagemobile.Notifications;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.Executor;
 
 // The activity and service share one controller on the main thread. Only the
@@ -17,7 +19,6 @@ final class TaskMonitor {
     private final Executor lifecycle;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<String, Host> hosts = new HashMap<>();
-    private String visibleHost;
     private boolean background, running;
 
     TaskMonitor(TaskNotifications alerts, Executor lifecycle) {
@@ -26,7 +27,6 @@ final class TaskMonitor {
     }
 
     void sync(Map<String, Client> clients, String visibleHost) {
-        this.visibleHost = visibleHost;
         for (String key : new HashSet<>(hosts.keySet())) {
             if (clients.get(key) != hosts.get(key).client) {
                 hosts.remove(key).stop();
@@ -36,11 +36,14 @@ final class TaskMonitor {
         for (Map.Entry<String, Client> entry : clients.entrySet()) {
             if (!hosts.containsKey(entry.getKey())) hosts.put(entry.getKey(), new Host(entry.getKey(), entry.getValue()));
         }
+        for (Host host : hosts.values()) host.setVisible(host.key.equals(visibleHost));
         update();
     }
 
     // A task may finish during the Home transition, before onStop runs.
-    void pause() { visibleHost = null; }
+    void pause() {
+        for (Host host : hosts.values()) host.setVisible(false);
+    }
 
     void setBackground(boolean background) {
         this.background = background;
@@ -70,6 +73,7 @@ final class TaskMonitor {
         boolean supported = false;
         for (Host host : hosts.values()) if (!host.unsupported) supported = true;
         if (!supported || !alerts.canMonitor()) {
+            for (Host host : hosts.values()) host.forget();
             NotificationMonitorService.stop(this);
         } else if (running) {
             for (Host host : hosts.values()) host.start();
@@ -100,6 +104,9 @@ final class TaskMonitor {
         final String key;
         final Client client;
         boolean unsupported;
+        private boolean visible;
+        private final TreeMap<Long, Boolean> visibility = new TreeMap<>();
+        private NotificationBatch delivered;
         volatile Notifications reader;
         Thread worker;
 
@@ -108,9 +115,30 @@ final class TaskMonitor {
             this.client = client;
         }
 
+        void setVisible(boolean value) {
+            if (visible == value) return;
+            visible = value;
+            // A reply can span several foreground/background transitions.
+            // Keep a bounded timeline only for the life of this connection.
+            visibility.put(System.currentTimeMillis(), value);
+            if (visibility.size() > 128) visibility.pollFirstEntry();
+        }
+
+        private boolean visibleAt(long time) {
+            Map.Entry<Long, Boolean> state = visibility.floorEntry(time);
+            return state != null ? state.getValue() : visible;
+        }
+
+        void forget() {
+            delivered = null;
+            visibility.clear();
+        }
+
         void start() {
-            if (unsupported || reader != null) return;
-            Notifications current = client.notifications();
+            if (unsupported) return;
+            if (visibility.isEmpty()) visibility.put(System.currentTimeMillis(), visible);
+            if (reader != null) return;
+            Notifications current = client.notifications(delivered);
             reader = current;
             worker = new Thread(() -> poll(current), "task-notifications");
             worker.start();
@@ -127,21 +155,26 @@ final class TaskMonitor {
         private void poll(Notifications current) {
             long retry = 2000;
             while (reader == current && !Thread.currentThread().isInterrupted()) {
-                int status;
+                NotificationBatch response;
                 try {
-                    status = (int) current.poll((kind, session, result) -> main.post(() -> {
-                        if (reader != current) return;
-                        // Opening via the launcher leaves the previous alert in the shade.
-                        if (key.equals(visibleHost)) alerts.clearSession(key, session);
-                        else alerts.post(key, kind, session, result);
-                    }));
+                    response = current.poll();
                 } catch (Exception offline) {
-                    status = 0;
+                    response = null;
                 }
                 if (reader != current) return;
-                final int code = status;
+                final NotificationBatch batch = response;
+                final int code = batch == null ? 0 : (int) batch.getStatus();
                 main.post(() -> {
                     if (reader != current) return;
+                    if (code == 200) {
+                        batch.deliver((kind, session, result, when) -> {
+                            if (visibleAt(when)) alerts.clearSession(key, session);
+                            else alerts.post(key, kind, session, result);
+                        });
+                        delivered = batch;
+                    } else if (code == 401 || code == 403 || code == 404 || code == 423) {
+                        forget();
+                    }
                     // Removing a paired phone can close its transport before
                     // a rejection arrives. Retire old taps on lost contact,
                     // but allow a temporary network outage to recover.
@@ -153,12 +186,12 @@ final class TaskMonitor {
                     }
                     update();
                 });
-                if (status == 401 || status == 403 || status == 404) return;
-                if (status == 200) {
+                if (code == 401 || code == 403 || code == 404) return;
+                if (code == 200) {
                     retry = 2000;
                     continue;
                 }
-                try { Thread.sleep(status == 423 ? 15000 : retry); }
+                try { Thread.sleep(code == 423 ? 15000 : retry); }
                 catch (InterruptedException stopped) { return; }
                 retry = Math.min(30000, retry * 2);
             }

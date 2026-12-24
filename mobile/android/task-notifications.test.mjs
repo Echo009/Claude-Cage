@@ -14,6 +14,7 @@ test("Android routes alerts per computer and cancels stale and disabled readers"
   writeFileSync(join(dir, "Probe.java"), `import java.util.*;
 import java.util.concurrent.*;
 ${source}
+class System { static long now = 10; static long currentTimeMillis() { return now; } }
 class Looper { static Looper getMainLooper() { return new Looper(); } }
 class Handler {
     static final BlockingQueue<Runnable> ui = new LinkedBlockingQueue<>();
@@ -41,25 +42,41 @@ class Client {
     int suspended;
     Notifications reader;
     void suspend() { suspended++; }
-    Notifications notifications() { return reader = new Notifications(); }
+    NotificationBatch resumed;
+    Notifications notifications(NotificationBatch previous) {
+        resumed = previous;
+        return reader = new Notifications();
+    }
 }
-class Notifications {
-    interface Listener { void onTask(String kind, String session, String status); }
-    final BlockingQueue<String> replies = new LinkedBlockingQueue<>();
-    boolean closed;
-    void close() { closed = true; }
-    int poll(Listener listener) throws Exception {
-        String value = replies.take();
+class NotificationBatch {
+    interface Listener { void onTask(String kind, String session, String status, long when); }
+    final String value;
+    final long when;
+    NotificationBatch(String value, long when) { this.value = value; this.when = when; }
+    long getStatus() {
         if (value.equals("old-server")) return 404;
-        if (value.equals("unreachable")) throw new java.io.IOException();
-        if (value.startsWith("done:")) listener.onTask("turn_completed", value.substring(5), "completed");
-        else listener.onTask("approval_requested", value, "");
+        if (value.equals("locked")) return 423;
         return 200;
     }
-    void send(String session) throws Exception {
-        replies.add(session);
-        Handler.dispatch(); // Event
-        Handler.dispatch(); // Poll status
+    void deliver(Listener listener) {
+        if (value.startsWith("done:")) listener.onTask("turn_completed", value.substring(5), "completed", when);
+        else listener.onTask("approval_requested", value, "", when);
+    }
+}
+class Notifications {
+    final BlockingQueue<NotificationBatch> replies = new LinkedBlockingQueue<>();
+    boolean closed;
+    void close() { closed = true; }
+    NotificationBatch poll() throws Exception {
+        NotificationBatch batch = replies.take();
+        if (batch.value.equals("unreachable")) throw new java.io.IOException();
+        return batch;
+    }
+    void enqueue(String session) { replies.add(new NotificationBatch(session, 0)); }
+    void send(String session) throws Exception { send(session, 0); }
+    void send(String session, long when) throws Exception {
+        replies.add(new NotificationBatch(session, when));
+        Handler.dispatch();
     }
 }
 public class Probe {
@@ -87,19 +104,51 @@ public class Probe {
             a.reader.send("done:going-home");
             assert !alerts.posted.containsKey("A") && "other".equals(alerts.posted.get("B"));
             monitor.pause();
+            System.now = 20;
+            monitor.setBackground(true);
+            System.now = 30;
+            monitor.setBackground(false);
+            monitor.sync(clients, "A");
+            System.now = 40;
+            monitor.sync(clients, "A"); // A refresh is not another resume.
+            a.reader.send("done:late", 25);
+            assert "late".equals(alerts.posted.get("A"));
+            a.reader.send("done:late", 31);
+            assert !alerts.posted.containsKey("A");
+            // A delayed foreground task stays silent after Home, too.
+            System.now = 45;
+            monitor.pause();
+            a.reader.send("done:foreground", 42);
+            assert !alerts.posted.containsKey("A");
+            monitor.sync(clients, "A");
+            a.reader.send("done:older", 22); // two transitions in flight
+            assert "older".equals(alerts.posted.get("A"));
+            // The OS stopped just the service, with one undelivered read.
+            a.reader.enqueue("unhandled");
+            Runnable retired = Handler.ui.poll(3, TimeUnit.SECONDS);
+            NotificationMonitorService.stop(monitor);
+            monitor.sync(clients, "A");
+            retired.run();
+            assert a.resumed != null && "done:older".equals(a.resumed.value);
+            assert "older".equals(alerts.posted.get("A"));
+            a.reader.send("locked");
+            NotificationMonitorService.stop(monitor);
+            monitor.sync(clients, "A");
+            assert a.resumed == null && !alerts.posted.containsKey("A");
+            monitor.pause();
             a.reader.send("before-disconnect");
             assert "before-disconnect".equals(alerts.posted.get("A"));
-            a.reader.replies.add("unreachable");
+            a.reader.enqueue("unreachable");
             Handler.dispatch();
             assert !alerts.posted.containsKey("A") && monitor.keeping("A");
-            b.reader.replies.add("obsolete");
+            b.reader.enqueue("obsolete");
             Runnable delayed = Handler.ui.poll(3, TimeUnit.SECONDS);
             clients.put("B", other);
             monitor.sync(clients, null);
             delayed.run();
             assert b.reader.closed && !alerts.posted.containsKey("B");
             monitor.setBackground(true);
-            other.reader.replies.add("old-server");
+            other.reader.enqueue("old-server");
             while (monitor.keeping("B")) Handler.dispatch();
             assert other.suspended == 1 && other.reader.closed;
             assert monitor.keeping("A") && !a.reader.closed;
@@ -110,6 +159,7 @@ public class Probe {
             monitor.setBackground(false);
             monitor.setEnabled(true);
             assert !monitor.hasUnsupportedHost() && monitor.keeping("B");
+            assert a.resumed == null && other.resumed == null;
             other.reader.send("updated");
             assert "updated".equals(alerts.posted.get("B"));
         } finally { monitor.close(); }

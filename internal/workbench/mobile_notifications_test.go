@@ -220,3 +220,40 @@ func TestMobileNotificationClientResyncAndRetry(t *testing.T) {
 		t.Fatal("retained cursor on account lock")
 	}
 }
+
+func TestMobileNotificationRetainsCompletionTimeOnDelayedRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := pairedNotificationPhone(t)
+		var phone mobilelink.NotificationCursor
+		read := func(cursor mobilelink.TaskEvents, delay time.Duration) (mobilelink.TaskEvents, []mobilelink.TaskEvent) {
+			t.Helper()
+			batch := p.read(t, cursor)
+			// Desktop and phone clocks differ by an hour. The delivery
+			// delay is in addition to the time offline before this read.
+			const skew = int64(time.Hour / time.Millisecond)
+			batch.SentMS += skew
+			for i := range batch.Events {
+				batch.Events[i].OccurredMS += skew
+			}
+			body, err := json.Marshal(batch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(delay)
+			events, err := phone.Read(&mobilelink.Reply{Status: http.StatusOK, Body: body})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return batch, events
+		}
+		cursor, _ := read(mobilelink.TaskEvents{}, 0)
+		time.Sleep(time.Minute)
+		when := time.Now().UnixMilli()
+		p.emit("done", "turn_completed")
+		time.Sleep(2 * time.Minute)
+		_, events := read(cursor, 3*time.Minute)
+		if len(events) != 1 || events[0].OccurredMS != when {
+			t.Fatalf("expected the original completion at %d, got %+v", when, events)
+		}
+	})
+}
