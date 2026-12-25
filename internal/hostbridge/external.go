@@ -962,3 +962,17 @@ func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
 }
+
+// PythonHelper uses the same interpreter discovery and environment as a host
+// plugin's MCP server, including the Windows Python launcher.
+func PythonHelper(ctx context.Context, dir, file, action, executable string) (*exec.Cmd, error) {
+	env := withEnv(userEnv(), []string{"WORKBENCH_EXECUTABLE=" + executable})
+	program, prefix, err := resolveHostCommand(ctx, "python3", env)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, program, append(prefix, "-I", "-B", file, action)...)
+	cmd.Dir, cmd.Env = dir, env
+	hideWindow(cmd)
+	return cmd, nil
+}

@@ -1,3 +1,5 @@
+import { SSHMigration } from "./ssh-migration";
+import { useSSHNavigation } from "./remote-hosts";
 import { menuAnchor } from "./anchored-menu.mjs";
 import { TerminalSplitView } from "./terminal-split-view";
 import { rememberDragRelease, reorderedTap } from "./reordered-tap.mjs";
@@ -156,7 +158,8 @@ function App() {
     return () => document.removeEventListener("scroll", onScroll, { capture: true });
   }, []);
   const claudeProfiles = useClaudeAccounts();
-  const [managementPage, setManagementPage] = useState("");
+  const sshNavigation = useSSHNavigation();
+  const [managementPage, setManagementPage] = useState(() => getClientContext().migration_pending ? "ssh-migration" : "");
   const [pluginPage, setPluginPage] = useState(null);
   const [pluginSidebar, setPluginSidebar] = useState(false);
   // pluginView is the plugin page open in the workspace: "<plugin>/<view id>".
@@ -416,6 +419,10 @@ function App() {
           : [...current, page.key],
       );
       if (window.matchMedia("(max-width: 520px)").matches) setSidebarCollapsed(true);
+      return;
+    }
+    if (currentClient.migration_pending && page.plugin === "environment-import") {
+      setManagementPage("ssh-migration");
       return;
     }
     setPluginView(page.key); setManagementPage("plugin-view");
@@ -2470,11 +2477,14 @@ function App() {
               {!pluginDesktopOpen && (
                 <header className="chrome management-header">
                   {sidebarButton()}
-                  <h1 id={managementPage + "-title"} tabIndex={-1}>{managementPage === "tailscale" ? "Tailscale" : managementPage === "plugins" && pluginPage ? pluginPageTitle(hostPlugins, pluginPage) : managementPage === "plugin-view" ? openPage?.title || tr("插件页面") : tr("Claude 账号管理")}</h1>
+                  <h1 id={managementPage + "-title"} tabIndex={-1}>{managementPage === "ssh-migration" ? tr("容器迁移") : managementPage === "tailscale" ? "Tailscale" : managementPage === "plugins" && pluginPage ? pluginPageTitle(hostPlugins, pluginPage) : managementPage === "plugin-view" ? openPage?.title || tr("插件页面") : tr("Claude 账号管理")}</h1>
+                  {managementPage === "plugin-view" && openPage?.plugin === "environment-import" && sshNavigation?.migrate &&
+                    <button className="migration-start" onClick={sshNavigation.migrate}>{tr("迁移到 SSH 主机")}</button>}
                 </header>
               )}
               <div className="management-content">
-                {pluginDesktopOpen ? <PluginDesktopApp key={`${currentClient.connection_id || "local"}:${pluginView}`}
+                {managementPage === "ssh-migration" ? <SSHMigration host={currentClient.name} onConfirm={confirm} onClose={() => setManagementPage("")} />
+                : pluginDesktopOpen ? <PluginDesktopApp key={`${currentClient.connection_id || "local"}:${pluginView}`}
                   titleId={managementPage + "-title"}
                   autoStart={!pluginDesktopStopped[openPage.key]}
                   refreshSignal={pluginDesktopSignal}

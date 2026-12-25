@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/controlapi"
 	"github.com/Lee-xeo/Claude-Cage/internal/desktop"
 	"github.com/Lee-xeo/Claude-Cage/internal/remotehost"
 )
@@ -113,6 +114,10 @@ func (s *Endpoint) ClientRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/client/")
+	if path == "migration" {
+		s.clientMigration(w, r)
+		return
+	}
 	if path == "ssh-config" {
 		s.clientSSHConfig(w, r)
 		return
@@ -133,7 +138,7 @@ func (s *Endpoint) ClientRequest(w http.ResponseWriter, r *http.Request) {
 		defer g.DrainClosedClientShares()
 		defer g.drainClosedRemotePluginServices()
 	}
-	if g.Desktop != nil && g.Desktop.handle(path, w, r) {
+	if g.Desktop != nil && g.Desktop.handle(path, w, r, s) {
 		return
 	}
 	switch {
@@ -291,7 +296,7 @@ func (s *Endpoint) RouteRemote(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, "请在本机 Cage 窗口处理授权请求", http.StatusForbidden)
 		return true
 	}
-	if remote && (r.URL.Path == "/api/projects/client-share" || r.URL.Path == "/api/host-tools/approvals/channel" || r.URL.Path == "/api/host-tools/approvals/events" || strings.HasPrefix(r.URL.Path, "/api/host-tools/approvals/") || r.URL.Path == "/api/host-tools/client-bridge") {
+	if remote && (r.URL.Path == controlapi.SSHImportPath || r.URL.Path == "/api/projects/client-share" || r.URL.Path == "/api/host-tools/approvals/channel" || r.URL.Path == "/api/host-tools/approvals/events" || strings.HasPrefix(r.URL.Path, "/api/host-tools/approvals/") || r.URL.Path == "/api/host-tools/client-bridge") {
 		http.NotFound(w, r)
 		return true
 	}

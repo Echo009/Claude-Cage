@@ -9,6 +9,8 @@ import (
 const ConnectionHeader = "X-Cage-Connection"
 
 type ClientContext struct {
+	MigrationPending bool `json:"migration_pending,omitempty"`
+
 	DesktopGateway  bool                       `json:"desktop_gateway,omitempty"`
 	WindowOnly      bool                       `json:"window_only,omitempty"`
 	Candidate       *DesktopCandidate          `json:"candidate,omitempty"`

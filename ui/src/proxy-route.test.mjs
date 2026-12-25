@@ -33,6 +33,7 @@ test("an imported exit preserves every local relay and leaves absent relays empt
     assert.deepEqual(routeWithImportedExit(proxy, "new-exit"), [relayHop(), nodeHop("new-exit")]);
   }
   assert.deepEqual(routeWithImportedExit({}, ""), [relayHop(), nodeHop("")]);
+  assert.deepEqual(routeWithImportedExit({ selected: "existing" }, ""), [nodeHop("existing")]);
   const relay = { strategy: "url-test", node_ids: ["a", "b"] };
   const proxy = { route_hops: [{ relay }, { node_id: "middle" }, { node_id: "old-exit" }] };
   assert.deepEqual(serializeHopsForAPI(routeWithImportedExit(proxy, "new-exit")), {

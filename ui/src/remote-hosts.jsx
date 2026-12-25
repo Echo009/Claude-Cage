@@ -21,6 +21,7 @@ import { isWindowVisible, subscribeWindowVisibility } from "./window-visibility"
 import { setClientContext } from "./client-context.mjs";
 import { Modal } from "./modal";
 import { applyInterfaceLanguage } from "./interface-language.mjs";
+import { MigrationChoice } from "./ssh-migration";
 import { HostForm } from "./remote-host-form";
 import { SSHConfigImport } from "./ssh-config-import";
 import logo from "./logo.png";
@@ -191,6 +192,7 @@ function Environment({ context, refresh, children }) {
   const localLost =
     gateway && local && context.connection?.state !== "connected";
   const ready = (local && !localLost) || active;
+  const [migrating, setMigrating] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [hosts, setHosts] = useState([]);
   const [chosen, setSelected] = useState(context.host_id || recent());
@@ -352,6 +354,7 @@ function Environment({ context, refresh, children }) {
   }
   const closeSidebar = () => {
     secretForTrust.current = null;
+    setMigrating(false);
     setExpanded(false);
     setPassword("");
     setError("");
@@ -377,12 +380,13 @@ function Environment({ context, refresh, children }) {
     setPassword("");
     await refresh();
   };
-  async function commit(pending, action, status) {
+  async function commit(pending, action, status, migration) {
     try {
       await api("/client/commit", {
         ...route(),
         candidate_id: pending.id,
         local_action: action,
+        migration,
         ...(action === "stop"
           ? { local_controller_id: status?.controller_id }
           : {}),
@@ -416,6 +420,14 @@ function Environment({ context, refresh, children }) {
     await refresh();
   }
   async function verified(pending) {
+    if (pending.mode === "remote" && local && migrating) {
+      const destination = hosts.find(h => h.id === pending.connection.host_id);
+      if (!destination || !pending.connection.manifest?.capabilities?.ssh_import)
+        throw new Error(tr("请更新远端 Cage 后再迁移。"));
+      const { accounts } = await api("/claude-accounts");
+      setDecision({ pending, destination, accounts: accounts || [] });
+      return;
+    }
     if (pending.mode === "remote") {
       const status = await readLocal();
       if (!status.known || occupied(status)) {
@@ -582,6 +594,7 @@ function Environment({ context, refresh, children }) {
   const access = {
     expanded: showHosts,
     open: openSidebar,
+    migrate: local && gateway ? () => { setMigrating(true); openSidebar(); } : undefined,
     reconnectLocal: gateway ? () => act("local", () => requestTarget("local", { cancelled: true })) : undefined,
   };
   const showBackground =
@@ -659,7 +672,7 @@ function Environment({ context, refresh, children }) {
             <div className="sidebar-top">
               <span className="sidebar-brand">
                 <Server size={18} />
-                {tr("SSH 主机")}
+                {tr(migrating ? "目标主机" : "SSH 主机")}
               </span>
               {ready && (
                 <button
@@ -802,7 +815,7 @@ function Environment({ context, refresh, children }) {
                 </div>
               )}
               {!context.client_only && local && (
-                <p className="ssh-help">{tr("云端连接就绪后再切换工作台。")}</p>
+                <p className="ssh-help">{tr(migrating ? "连接后选择要迁移的本机账号。" : "云端连接就绪后再切换工作台。")}</p>
               )}
               {error && !decision && !stop && !remove && (
                 <p className="error-message" role="alert">
@@ -989,7 +1002,10 @@ function Environment({ context, refresh, children }) {
           </div>
         </Modal>
       )}
-      {decision && (
+      {decision?.destination && <MigrationChoice host={decision.destination} accounts={decision.accounts}
+        busy={decisionBusy} error={error} onCancel={cancelDecision}
+        onPrepare={account => act("commit", () => commit(decision.pending, "keep", null, account))} />}
+      {decision && !decision.destination && (
         <Modal
           title={tr("切换到 SSH 主机")}
           onClose={decisionBusy ? undefined : cancelDecision}

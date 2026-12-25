@@ -83,3 +83,17 @@
   .client-toolbar, .local-background { padding:6px 10px; }
   .local-background span { display:block; margin:0; }
 }
+
+.migration-choice { display:flex; gap:10px; padding:10px 12px; border-radius:8px; align-items:center; cursor:pointer; overflow-wrap:anywhere; }
+.migration-choice:hover { background:var(--hover); }
+.migration-choice:has(input:checked) { background:var(--selected); }
+.migration-choice input { accent-color:var(--accent); }
+.migration-choice small { display:block; color:var(--muted); margin-top:3px; }
+.migration-choice + p { margin-top:16px; }
+.ssh-migration { width:min(100%,520px); margin:clamp(8px,8vh,80px) auto; line-height:1.65; overflow-wrap:anywhere; }
+.ssh-migration p { color:var(--muted); }
+.ssh-migration strong, .ssh-migration bdi { color:var(--strong); }
+.ssh-migration dl > div, .ssh-migration footer { display:flex; align-items:center; justify-content:space-between; padding:12px 0; border-top:1px solid var(--line); }
+.ssh-migration footer { justify-content:flex-end; gap:10px; flex-wrap:wrap; }
+.ssh-migration .error-message { color:var(--danger); }
+.management-header .migration-start { margin-inline-start:auto; }

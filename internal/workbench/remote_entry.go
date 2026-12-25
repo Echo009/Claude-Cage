@@ -63,6 +63,7 @@ func (s *Server) remoteManifest(w http.ResponseWriter, r *http.Request) {
 		Capabilities: map[string]bool{
 			"projects_browse":      true,
 			"client_project_share": runtime.GOOS == "linux" && kind == "container",
+			"ssh_import":           true,
 			"remote_plugins":       true,
 			"remote_approvals":     true,
 			"client_plugin_bridge": true,

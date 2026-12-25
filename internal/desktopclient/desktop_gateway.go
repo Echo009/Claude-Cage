@@ -44,6 +44,7 @@ var (
 // One target per connection generation. An SSH candidate has its own manager,
 // so opening a second host never closes or reroutes the current workbench.
 type DesktopTarget struct {
+	migration migrationSlot
 	Id, Mode  string
 	Remote    *remotehost.Manager
 	Ctx       context.Context
@@ -90,6 +91,7 @@ func (t *DesktopTarget) Close() {
 	if t == nil {
 		return
 	}
+	t.migration.discard()
 	t.Cancel()
 	if t.Remote != nil {
 		_ = t.Remote.Close()
@@ -144,6 +146,7 @@ func (d *DesktopGateway) Context() ClientContext {
 		return c
 	}
 	c.Mode, c.State = active.Mode, active.state()
+	c.MigrationPending = active.migration.pending()
 	c.HostID, c.InstanceID = c.State.HostID, c.State.InstanceID
 	if active.Mode == "local" {
 		c.Name, c.ServerPlatform = "本机环境", runtime.GOOS
@@ -164,6 +167,8 @@ func (d *DesktopGateway) Context() ClientContext {
 }
 
 type SwitchRequest struct {
+	Migration *MigrationSelection `json:"migration,omitempty"`
+
 	MacConfirmation   string `json:"mac_confirmation,omitempty"`
 	ConnectionID      string `json:"connection_id"`
 	CandidateID       string `json:"candidate_id,omitempty"`
@@ -373,6 +378,10 @@ func (d *DesktopGateway) LeaveLocal(ctx context.Context, in SwitchRequest, old *
 }
 
 func (d *DesktopGateway) Commit(ctx context.Context, in SwitchRequest) error {
+	return d.commit(ctx, in, nil)
+}
+
+func (d *DesktopGateway) commit(ctx context.Context, in SwitchRequest, prepare func(context.Context, MigrationSelection) (*PreparedMigration, error)) error {
 	d.change.Lock()
 	defer d.change.Unlock()
 	t, err := d.matchesCandidate(in)
@@ -383,6 +392,33 @@ func (d *DesktopGateway) Commit(ctx context.Context, in SwitchRequest) error {
 		return errors.New("候选工作台尚未连接，当前工作台已保留")
 	}
 	old := d.Active
+	var data *PreparedMigration
+	if in.Migration != nil {
+		if prepare == nil || old == nil || old.Mode != "local" || t.Mode != "remote" || in.LocalAction != "keep" || in.Migration.ID == "" {
+			return errors.New("请从本机容器迁移页面选择账号和 SSH 主机")
+		}
+		source, e := old.acquire()
+		if e != nil {
+			return ErrViewChanged
+		}
+		target, e := t.acquire()
+		if e != nil || target.Manifest.InstanceID == source.Manifest.InstanceID || !target.Manifest.Capabilities["ssh_import"] {
+			return errors.New("请连接支持 SSH 导入的其他 Cage 实例，请检查远端版本。")
+		}
+		data, err = prepare(ctx, *in.Migration)
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil || source.Context.Err() != nil || target.Context.Err() != nil {
+			clear(data.Transfer)
+			return ErrViewChanged
+		}
+		defer func() {
+			if data != nil {
+				clear(data.Transfer)
+			}
+		}()
+	}
 	if old != nil && old.Mode == "local" {
 		resume := d.freezeView()
 		defer resume()
@@ -392,8 +428,13 @@ func (d *DesktopGateway) Commit(ctx context.Context, in SwitchRequest) error {
 			return err
 		}
 	}
-	if _, err = t.acquire(); err != nil {
+	target, err := t.acquire()
+	if err != nil {
 		return errors.New("候选工作台连接已中断，请重新连接")
+	}
+	if data != nil {
+		t.migration.store(target, data)
+		data = nil
 	}
 	d.Mu.Lock()
 	d.Generation, d.Active, d.Pending = t.Id, t, nil
@@ -485,7 +526,7 @@ func (d *DesktopGateway) Close() {
 	}
 }
 
-func (d *DesktopGateway) handle(path string, w http.ResponseWriter, r *http.Request) bool {
+func (d *DesktopGateway) handle(path string, w http.ResponseWriter, r *http.Request, s *Endpoint) bool {
 	if path == "trusted-login" {
 		d.trustedLogin(w, r)
 		return true
@@ -531,7 +572,11 @@ func (d *DesktopGateway) handle(path string, w http.ResponseWriter, r *http.Requ
 			return true
 		}
 	case "commit":
-		err = d.Commit(r.Context(), in)
+		if in.Migration != nil && !s.approvalFromWindow(r) {
+			http.Error(w, "请在本机桌面窗口迁移", 403)
+			return true
+		}
+		err = d.commit(r.Context(), in, s.PrepareMigration)
 	case "cancel":
 		err = d.CancelCandidate(in)
 	case "disconnect":

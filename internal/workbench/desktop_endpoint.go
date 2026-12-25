@@ -11,7 +11,8 @@ import (
 // changes. The workload owns its lifetime, accounts and environment.
 func (s *Server) endpoint() *desktopclient.Endpoint {
 	return &desktopclient.Endpoint{
-		Updater: managed.Updater(), State: &s.clientState, Remote: s.remote, Profile: s.profile,
+		PrepareMigration: s.prepareSSHMigration,
+		Updater:          managed.Updater(), State: &s.clientState, Remote: s.remote, Profile: s.profile,
 		ConfigPath: s.configPath, AppUpdateConfigPath: s.appUpdateConfigPath,
 		Origin: s.origin, Token: s.token, Session: s.session,
 		Identity: s.identity, DesktopEntry: s.desktopEntry, ClientOnly: s.clientOnly,

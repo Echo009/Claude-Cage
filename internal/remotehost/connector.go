@@ -374,7 +374,7 @@ func (t *sessionTransport) RoundTrip(request *http.Request) (*http.Response, err
 		req.AddCookie(cookie)
 	}
 	transport := t.base
-	if req.Method == http.MethodPost && req.URL.Path == controlapi.HostViewCallPath {
+	if req.Method == http.MethodPost && (req.URL.Path == controlapi.HostViewCallPath || req.URL.Path == controlapi.SSHImportPath) {
 		transport = t.pageCalls
 	}
 	response, err := transport.RoundTrip(req)
