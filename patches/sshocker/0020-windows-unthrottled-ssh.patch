@@ -1,0 +1,82 @@
+diff --git a/pkg/reversesshfs/reversesshfs.go b/pkg/reversesshfs/reversesshfs.go
+index 4aae8ea3..447c5db2 100644
+--- a/pkg/reversesshfs/reversesshfs.go
++++ b/pkg/reversesshfs/reversesshfs.go
+@@ -255,6 +255,7 @@ func (rsf *ReverseSSHFS) Start() error {
+ 		}
+ 		return err
+ 	}
++	KeepFullSpeed(rsf.sshCmd.Process)
+ 	logrus.Debugf("starting sftp server for %v", rsf.LocalPath)
+ 	switch driver {
+ 	case DriverBuiltin:
+diff --git a/pkg/reversesshfs/throttling_other.go b/pkg/reversesshfs/throttling_other.go
+new file mode 100644
+index 00000000..540f5dca
+--- /dev/null
++++ b/pkg/reversesshfs/throttling_other.go
+@@ -0,0 +1,8 @@
++//go:build !windows
++
++package reversesshfs
++
++import "os"
++
++// KeepFullSpeed does nothing: only Windows throttles processes without a window.
++func KeepFullSpeed(*os.Process) {}
+diff --git a/pkg/reversesshfs/throttling_windows.go b/pkg/reversesshfs/throttling_windows.go
+new file mode 100644
+index 00000000..a74dd243
+--- /dev/null
++++ b/pkg/reversesshfs/throttling_windows.go
+@@ -0,0 +1,50 @@
++package reversesshfs
++
++import (
++	"fmt"
++	"os"
++	"unsafe"
++
++	"github.com/sirupsen/logrus"
++	"golang.org/x/sys/windows"
++)
++
++// PROCESS_POWER_THROTTLING_STATE and its constants, which x/sys/windows lacks.
++const (
++	processPowerThrottling                = 4
++	processPowerThrottlingCurrentVersion  = 1
++	processPowerThrottlingExecutionSpeed  = 0x1
++	processPowerThrottlingStateStructSize = unsafe.Sizeof(processPowerThrottlingState{})
++)
++
++type processPowerThrottlingState struct{ Version, ControlMask, StateMask uint32 }
++
++var procSetProcessInformation = windows.NewLazySystemDLL("kernel32.dll").NewProc("SetProcessInformation")
++
++// KeepFullSpeed opts the ssh process that carries a share out of execution speed
++// throttling (EcoQoS). Windows 11 applies it to background processes without a
++// window, whatever the power plan, and every byte of the share passes through ssh.
++// The share works without it, so a failure is only logged.
++func KeepFullSpeed(p *os.Process) {
++	if err := keepFullSpeed(p); err != nil {
++		logrus.WithError(err).Warnf("failed to opt ssh (pid %d) out of power throttling, shared files may be slow", p.Pid)
++	}
++}
++
++func keepFullSpeed(p *os.Process) error {
++	// p holds a handle of its own, so the PID cannot have been reused.
++	h, err := windows.OpenProcess(windows.PROCESS_SET_INFORMATION, false, uint32(p.Pid))
++	if err != nil {
++		return fmt.Errorf("OpenProcess: %w", err)
++	}
++	defer windows.CloseHandle(h)
++	if err := procSetProcessInformation.Find(); err != nil {
++		return err
++	}
++	// A set control bit with a clear state bit means: never throttle.
++	state := processPowerThrottlingState{Version: processPowerThrottlingCurrentVersion, ControlMask: processPowerThrottlingExecutionSpeed}
++	if ok, _, err := procSetProcessInformation.Call(uintptr(h), processPowerThrottling, uintptr(unsafe.Pointer(&state)), processPowerThrottlingStateStructSize); ok == 0 {
++		return fmt.Errorf("SetProcessInformation: %w", err)
++	}
++	return nil
++}

@@ -183,6 +183,7 @@ func startProjectTransport(cmd *exec.Cmd, path string, owner *reversesshfs.Owner
 		_ = share.transport.Close()
 		return nil, err
 	}
+	reversesshfs.KeepFullSpeed(cmd.Process)
 	go func() {
 		defer close(share.done)
 		if owner != nil {

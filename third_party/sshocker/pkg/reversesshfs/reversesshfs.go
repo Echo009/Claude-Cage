@@ -255,6 +255,7 @@ func (rsf *ReverseSSHFS) Start() error {
 		}
 		return err
 	}
+	KeepFullSpeed(rsf.sshCmd.Process)
 	logrus.Debugf("starting sftp server for %v", rsf.LocalPath)
 	switch driver {
 	case DriverBuiltin:
