@@ -1,12 +1,22 @@
 package limaembed
 
 import (
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/lima-vm/lima/v2/pkg/networks/usernet"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/netguard"
 )
 
 // The copy of limactl's hostagent command differs from it only as its
@@ -59,5 +69,104 @@ func TestHostagentMemoryFailureReachesStartupLog(t *testing.T) {
 	events, err := os.ReadFile(filepath.Join(profile, "logs", "events.jsonl"))
 	if err != nil || !strings.Contains(string(events), "WHPX: initializing partition") || strings.Contains(string(events), "private-token") {
 		t.Fatalf("incorrect diagnostics: %s, %v", events, err)
+	}
+}
+
+func TestInstallManagedGuestGateWiresNetstackAndProtectsControllerPort(t *testing.T) {
+	savedOutbound, savedDial := usernet.Outbound, usernet.GuestDial
+	t.Cleanup(func() {
+		usernet.Outbound, usernet.GuestDial = savedOutbound, savedDial
+	})
+
+	profile, stateDir := t.TempDir(), t.TempDir()
+	// Pre-seed a custom origin port outside 17777..17807 and verify ListenController
+	// and installManagedGuestGate agree on the same recorded port.
+	probeLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	customControlPort := probeLn.Addr().(*net.TCPAddr).Port
+	probeLn.Close()
+	if err := os.WriteFile(filepath.Join(profile, "control-port.json"), []byte(fmt.Sprintf(`{"port":%d}`, customControlPort)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	controllerLn, boundPort, err := desktopclient.ListenController(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer controllerLn.Close()
+
+	serviceLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serviceLn.Close()
+	go func() {
+		for {
+			c, err := serviceLn.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = c.Write([]byte("ok"))
+			_ = c.Close()
+		}
+	}()
+	servicePort := serviceLn.Addr().(*net.TCPAddr).Port
+
+	networkFile := fmt.Sprintf("allow localhost:%d\nallow 127.0.0.1:%d\ndomain example.com\n", servicePort, boundPort)
+	if err := os.WriteFile(filepath.Join(stateDir, netguard.FileName), []byte(networkFile), 0600); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := netguard.Load(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := cage.DefaultConfig()
+	gate, err := cage.NewEgressGate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close("test complete")
+
+	installManagedGuestGate(profile, gate, policy)
+
+	allowedDst := netip.MustParseAddrPort(fmt.Sprintf("127.0.0.1:%d", servicePort))
+	controlDst := netip.MustParseAddrPort(fmt.Sprintf("127.0.0.1:%d", boundPort))
+	if usernet.Outbound("tcp", allowedDst) {
+		t.Fatal("managed VM allowed host loopback before safety report grant")
+	}
+
+	if err := gate.BeginCheck(); err != nil {
+		t.Fatal(err)
+	}
+	status := gate.Status()
+	report := cage.SafetyReport{
+		Policy: cage.SafetyPolicyVersion, ID: "report-1", RunID: status.RunID,
+		CheckID: status.CheckID, Configuration: status.Configuration, CreatedAt: time.Now(),
+	}
+	for _, id := range []string{"egress_policy", "proxy_transport", "dns_transport", "guest_settings", "browser_settings", "filesystem_boundary", "management_boundary", "fail_closed", "udp_policy", "ipv6_policy", "exit_consistency"} {
+		report.Checks = append(report.Checks, cage.SafetyCheck{ID: id, Title: id, Critical: true, State: cage.CheckPassed, Evidence: "ok", CheckedAt: report.CreatedAt})
+	}
+	if err := gate.Grant(report); err != nil {
+		t.Fatal(err)
+	}
+
+	if !usernet.Outbound("tcp", allowedDst) {
+		t.Fatal("managed VM denied configured host loopback port after grant")
+	}
+	if usernet.Outbound("tcp", controlDst) {
+		t.Fatalf("managed VM allowed recorded controller port %d", boundPort)
+	}
+
+	conn, err := usernet.GuestDial(t.Context(), "tcp", allowedDst.String())
+	if err != nil {
+		t.Fatalf("usernet.GuestDial failed: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+	got, err := io.ReadAll(conn)
+	if err != nil || string(got) != "ok" {
+		t.Fatalf("read = %q, err = %v", got, err)
 	}
 }

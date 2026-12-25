@@ -27,6 +27,7 @@ import (
 	"github.com/lima-vm/sshocker/pkg/reversesshfs"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/desktopclient"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/guard"
 	"github.com/Lee-xeo/Claude-Cage/internal/netguard"
@@ -118,7 +119,7 @@ func Run(args []string) bool {
 			if stopGateControl, err = cage.StartGateControl(path, filepath.Join(string(st), "lima", name), gate); err != nil {
 				logrus.Fatal(err)
 			}
-			usernet.Outbound, usernet.GuestDial = gate.Allows, gate.DialContext
+			installManagedGuestGate(filepath.Dir(path), gate, policy)
 			usernet.DNSExchange, dns.Exchange = gate.ExchangeDNS, gate.ExchangeDNS
 		}
 		if err := cfg.RecordRunning(string(st), args[len(args)-1]); err != nil {
@@ -170,6 +171,22 @@ func Run(args []string) bool {
 	}
 	os.Exit(0)
 	return true
+}
+
+// installManagedGuestGate wires the project VM's netstack to gate, carrying
+// over only explicit host loopback TCP ports from policy.
+func installManagedGuestGate(profile string, gate *cage.EgressGate, policy *netguard.Policy) {
+	if policy != nil {
+		for _, skipped := range gate.SetHostLoopbackAllow(policy.Allow, func(port uint16) bool {
+			return desktopclient.IsControllerPort(profile, port)
+		}) {
+			logrus.Warnf("netguard: %s", skipped)
+		}
+		if len(policy.Domains) > 0 {
+			logrus.Warn("netguard: 'domain' rules are ignored in managed Cage environments")
+		}
+	}
+	usernet.Outbound, usernet.GuestDial = gate.GuestAllows, gate.DialGuestContext
 }
 
 // Managed hostagents log to the profile store. Forward the allocation failure

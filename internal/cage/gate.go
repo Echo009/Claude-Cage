@@ -5,13 +5,18 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"reflect"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/netguard"
 	"github.com/miekg/dns"
 )
 
@@ -25,6 +30,8 @@ const (
 )
 
 var ErrGateClosed = errors.New("Cage 外网未放行，请在工作台完成关键检查")
+
+var hostLoopbackAddr = netip.AddrFrom4([4]byte{127, 0, 0, 1})
 
 type GateCounters struct {
 	TCPDenied     uint64 `json:"tcp_denied"`
@@ -74,6 +81,8 @@ type EgressGate struct {
 	timer                             *time.Timer
 	connections                       map[*gateConn]struct{}
 	probeRequests                     int
+	hostPorts                         map[uint16]struct{}
+	reservedLoopbackPort              func(uint16) bool
 }
 
 func NewEgressGate(cfg Config) (*EgressGate, error) {
@@ -336,7 +345,103 @@ func (g *EgressGate) armReportLeaseLocked(report SafetyReport) {
 	g.armUntilLocked(now.Add(remaining))
 }
 
+// SetHostLoopbackAllow configures explicit 127.0.0.1 TCP ports that the VM
+// gateway may reach directly while the gate is open. Management and local
+// proxy ports, portless wildcards, and non-loopback rules are rejected and
+// returned as human-readable skip reasons.
+func (g *EgressGate) SetHostLoopbackAllow(rules []netguard.Rule, reserved func(uint16) bool) []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.reservedLoopbackPort = reserved
+	if len(rules) == 0 {
+		g.hostPorts = nil
+		return nil
+	}
+	loopback4Prefix := netip.PrefixFrom(hostLoopbackAddr, 32)
+	loopback6Prefix := netip.PrefixFrom(netip.IPv6Loopback(), 128)
+	hasLoopback4 := make(map[uint16]bool, len(rules))
+	for _, r := range rules {
+		if r.Net == loopback4Prefix {
+			hasLoopback4[r.Port] = true
+		}
+	}
+	ports := make(map[uint16]struct{})
+	var skipped []string
+	for _, r := range rules {
+		// netguard expands 'localhost' into both 127.0.0.1/32 and ::1/128.
+		if r.Net == loopback6Prefix && hasLoopback4[r.Port] {
+			continue
+		}
+		if !r.Net.Addr().Is4() || !r.Net.Contains(hostLoopbackAddr) {
+			skipped = append(skipped, fmt.Sprintf("allow %s (port %d): ignored in Cage; only 127.0.0.1:<port> or localhost:<port> host loopback rules apply", r.Net, r.Port))
+			continue
+		}
+		if r.Port == 0 {
+			skipped = append(skipped, fmt.Sprintf("allow %s: ignored in Cage; an explicit TCP port is required", r.Net))
+			continue
+		}
+		if g.isReservedLoopbackPortLocked(r.Port, reserved) {
+			skipped = append(skipped, fmt.Sprintf("allow 127.0.0.1:%d: ignored in Cage; reserved management or proxy port", r.Port))
+			continue
+		}
+		ports[r.Port] = struct{}{}
+	}
+	if len(ports) == 0 {
+		g.hostPorts = nil
+	} else {
+		g.hostPorts = ports
+	}
+	return skipped
+}
+
+func (g *EgressGate) isReservedLoopbackPortLocked(port uint16, reserved func(uint16) bool) bool {
+	if port == 0 || port == 17777 {
+		return true
+	}
+	if p := proxyLoopbackPort(g.config); p != 0 && port == p {
+		return true
+	}
+	return reserved != nil && reserved(port)
+}
+
+func proxyLoopbackPort(cfg Config) uint16 {
+	u, err := url.Parse(cfg.ProxyURL)
+	if err != nil {
+		return 0
+	}
+	host := u.Hostname()
+	ip := net.ParseIP(host)
+	if !strings.EqualFold(host, "localhost") && (ip == nil || (!ip.IsLoopback() && !ip.IsUnspecified())) {
+		return 0
+	}
+	p, err := strconv.ParseUint(u.Port(), 10, 16)
+	if err != nil {
+		return 0
+	}
+	return uint16(p)
+}
+
+func (g *EgressGate) hostLoopbackAllowedLocked(network string, dst netip.AddrPort) bool {
+	if network != "tcp" || len(g.hostPorts) == 0 || dst.Addr().Unmap() != hostLoopbackAddr {
+		return false
+	}
+	if _, ok := g.hostPorts[dst.Port()]; !ok {
+		return false
+	}
+	return !g.isReservedLoopbackPortLocked(dst.Port(), g.reservedLoopbackPort)
+}
+
 func (g *EgressGate) Allows(network string, dst netip.AddrPort) bool {
+	return g.allows(network, dst, false)
+}
+
+// GuestAllows extends Allows with any explicit host loopback TCP ports
+// configured for the VM gateway while the gate is open.
+func (g *EgressGate) GuestAllows(network string, dst netip.AddrPort) bool {
+	return g.allows(network, dst, true)
+}
+
+func (g *EgressGate) allows(network string, dst netip.AddrPort, allowHostLoopback bool) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	active := g.validLocked(g.epoch)
@@ -344,7 +449,7 @@ func (g *EgressGate) Allows(network string, dst netip.AddrPort) bool {
 		return true
 	}
 	public := g.raw.Allows(network, dst)
-	if active && g.state.Mode == GateOpen && public {
+	if active && g.state.Mode == GateOpen && (public || (allowHostLoopback && g.hostLoopbackAllowedLocked(network, dst))) {
 		return true
 	}
 	switch network {
@@ -411,6 +516,49 @@ func (g *EgressGate) DialContext(ctx context.Context, network, addr string) (net
 		return nil, ErrGateClosed
 	}
 	return g.dialDNS(ctx, network, addr)
+}
+
+// DialGuestContext dials guest TCP connections, routing configured host
+// loopback ports directly on 127.0.0.1 under the same gate lease as proxy traffic.
+func (g *EgressGate) DialGuestContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	dst, err := netip.ParseAddrPort(addr)
+	if err != nil || (network != "tcp" && network != "tcp4" && network != "tcp6") {
+		return nil, ErrGateClosed
+	}
+	if addr == DiagnosticAddress {
+		return g.dialDiagnostic(ctx)
+	}
+	g.mu.Lock()
+	hostLoopback := g.hostLoopbackAllowedLocked("tcp", dst)
+	g.mu.Unlock()
+	if hostLoopback {
+		return g.dialHostLoopback(ctx, dst)
+	}
+	if !g.raw.Allows("tcp", dst) {
+		return nil, ErrGateClosed
+	}
+	return g.dialDNS(ctx, network, addr)
+}
+
+func (g *EgressGate) dialHostLoopback(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+	ctx, done, epoch, err := g.operation(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	addr := netip.AddrPortFrom(hostLoopbackAddr, dst.Port()).String()
+	c, err := (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp4", addr)
+	if err != nil {
+		return nil, err
+	}
+	g.mu.Lock()
+	allowed := g.hostLoopbackAllowedLocked("tcp", dst)
+	g.mu.Unlock()
+	if !allowed {
+		_ = c.Close()
+		return nil, ErrGateClosed
+	}
+	return g.track(c, epoch)
 }
 
 // Shared guarded dial; the resolver is the only caller allowed to supply names.

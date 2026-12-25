@@ -17,13 +17,32 @@ type controllerPortRecord struct {
 	Port int `json:"port"`
 }
 
+// RecordedControllerPort returns this profile's saved loopback origin port, or 0.
+func RecordedControllerPort(profile string) int {
+	var record controllerPortRecord
+	b, err := os.ReadFile(filepath.Join(profile, "control-port.json"))
+	if err != nil || json.Unmarshal(b, &record) != nil || record.Port < 1024 || record.Port > 65535 {
+		return 0
+	}
+	return record.Port
+}
+
+// IsControllerPort reports whether port is in the default controller range or
+// recorded as this profile's controller origin.
+func IsControllerPort(profile string, port uint16) bool {
+	if port >= ControllerFirstPort && port < ControllerFirstPort+ControllerPortCount {
+		return true
+	}
+	recorded := RecordedControllerPort(profile)
+	return recorded != 0 && int(port) == recorded
+}
+
 // Reuse this profile's previous origin when its port is still available.
 func ListenController(profile string) (net.Listener, int, error) {
 	path := filepath.Join(profile, "control-port.json")
-	var record controllerPortRecord
-	if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &record) == nil && record.Port >= 1024 && record.Port <= 65535 {
-		if listener, err := ListenLoopback(record.Port); err == nil {
-			return listener, record.Port, nil
+	if port := RecordedControllerPort(profile); port != 0 {
+		if listener, err := ListenLoopback(port); err == nil {
+			return listener, port, nil
 		}
 	}
 	// Keep the existing preferred range for profiles upgrading without a

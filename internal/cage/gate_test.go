@@ -3,9 +3,12 @@ package cage
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -15,6 +18,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/netguard"
 )
 
 func fixtureSafetyReport(g *EgressGate) SafetyReport {
@@ -406,5 +411,139 @@ func TestGateElapsedDeadlineStillAppliesAfterWallClockMovesBack(t *testing.T) {
 	}
 	if got := g.Status(); got.Mode != GateClosed {
 		t.Fatal("expired monotonic deadline did not close the gate")
+	}
+}
+
+func TestGuestHostLoopbackObeysGateLifecycleAndExcludesBrowserProxy(t *testing.T) {
+	service, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	go func() {
+		for {
+			c, err := service.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_, _ = io.Copy(c, c)
+			}()
+		}
+	}()
+	serviceAddr := netip.MustParseAddrPort(service.Addr().String())
+
+	stateDir := t.TempDir()
+	const proxyPort = 17899
+	policyText := fmt.Sprintf(
+		"allow localhost:%d\nallow 127.0.0.1:17777\nallow 127.0.0.1:%d\nallow localhost\nallow 192.168.1.10:5432\n",
+		serviceAddr.Port(), proxyPort,
+	)
+	if err := os.WriteFile(filepath.Join(stateDir, netguard.FileName), []byte(policyText), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pol, err := netguard.Load(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.ProxyURL = fmt.Sprintf("http://127.0.0.1:%d", proxyPort)
+	g, err := NewEgressGate(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close("test complete")
+
+	skipped := g.SetHostLoopbackAllow(pol.Allow, func(p uint16) bool { return p == 17778 })
+	if len(skipped) != 4 {
+		t.Fatalf("got %d skipped rules (%v), want 4", len(skipped), skipped)
+	}
+
+	// Closed and checking states must deny the whitelisted port and still count
+	// private denials so safety checks observe an intact boundary.
+	before := g.Status()
+	if !before.PolicyVerified {
+		t.Fatal("host loopback allow broke PolicyVerified")
+	}
+	if g.GuestAllows("tcp", serviceAddr) {
+		t.Fatal("closed gate allowed host loopback")
+	}
+	if _, err := g.DialGuestContext(t.Context(), "tcp", serviceAddr.String()); !errors.Is(err, ErrGateClosed) {
+		t.Fatalf("closed gate dial error = %v, want ErrGateClosed", err)
+	}
+	if err := g.BeginCheck(); err != nil {
+		t.Fatal(err)
+	}
+	if g.GuestAllows("tcp", serviceAddr) {
+		t.Fatal("checking gate allowed host loopback")
+	}
+	afterDenied := g.Status()
+	if afterDenied.Counters.TCPDenied < before.Counters.TCPDenied+2 || afterDenied.Counters.PrivateDenied < before.Counters.PrivateDenied+2 {
+		t.Fatalf("denied loopback probes did not advance counters: before=%+v after=%+v", before.Counters, afterDenied.Counters)
+	}
+
+	if err := g.Grant(fixtureSafetyReport(g)); err != nil {
+		t.Fatal(err)
+	}
+	if !g.GuestAllows("tcp", serviceAddr) {
+		t.Fatal("open gate denied configured host loopback TCP port")
+	}
+	if g.Allows("tcp", serviceAddr) {
+		t.Fatal("public gate policy allowed host loopback")
+	}
+	for _, denied := range []struct {
+		network string
+		dst     netip.AddrPort
+	}{
+		{"udp", serviceAddr},
+		{"tcp", netip.MustParseAddrPort("127.0.0.1:17777")},
+		{"tcp", netip.MustParseAddrPort("127.0.0.1:17778")},
+		{"tcp", netip.MustParseAddrPort(fmt.Sprintf("127.0.0.1:%d", proxyPort))},
+		{"tcp", netip.MustParseAddrPort("192.168.1.10:5432")},
+	} {
+		if g.GuestAllows(denied.network, denied.dst) {
+			t.Fatalf("unexpectedly allowed %s %s", denied.network, denied.dst)
+		}
+	}
+
+	// Browser proxy sessions must never inherit direct host loopback access.
+	token := strings.Repeat("b", 64)
+	proxyHandler, err := GateProxy(g, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodConnect, "http://"+serviceAddr.String(), nil)
+	req.Host = serviceAddr.String()
+	req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("proxy:"+token)))
+	rec := httptest.NewRecorder()
+	proxyHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("GateProxy CONNECT to host loopback returned %d, want 403", rec.Code)
+	}
+
+	// Guest dial reaches the host loopback service directly without touching the
+	// unreachable upstream proxy, and gate closure revokes the live connection.
+	conn, err := g.DialGuestContext(t.Context(), "tcp", serviceAddr.String())
+	if err != nil {
+		t.Fatalf("DialGuestContext failed: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(time.Second))
+	if _, err := conn.Write([]byte("cdp")); err != nil {
+		t.Fatal(err)
+	}
+	var echo [3]byte
+	if _, err := io.ReadFull(conn, echo[:]); err != nil || string(echo[:]) != "cdp" {
+		t.Fatalf("loopback round-trip = %q, err = %v", echo, err)
+	}
+
+	g.Close("manual pause")
+	if _, err := conn.Write([]byte("after-close")); err == nil {
+		t.Fatal("closed gate retained established host loopback connection")
+	}
+	if _, err := g.DialGuestContext(t.Context(), "tcp", serviceAddr.String()); !errors.Is(err, ErrGateClosed) {
+		t.Fatalf("post-close dial error = %v, want ErrGateClosed", err)
 	}
 }
