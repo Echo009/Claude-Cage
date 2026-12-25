@@ -4,6 +4,12 @@ import (
 	"net/http"
 )
 
+const HostBrowserPath = "/api/host-browser"
+
+func (s *Endpoint) CanUseHostBrowser(r *http.Request) bool {
+	return s.HasTrustedView(r) && RequestInitiator(r) == JobInitiatorDesktop
+}
+
 func (s *Endpoint) HasTrustedView(r *http.Request) bool {
 	c, err := r.Cookie(s.CookieName() + "-desktop")
 	return err == nil && EqualSecret(c.Value, TrustedViewProof(s.Token))

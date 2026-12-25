@@ -406,6 +406,13 @@ func (b *workspaceControlBridge) handleExtensions(w http.ResponseWriter, r *http
 			http.Error(w, "invalid extension name", http.StatusBadRequest)
 			return
 		}
+		// Plugin admission and disable must not cross. Avoid waiting on a
+		// reload that may itself be stopping the calling extension.
+		if !s.hostPagesMu.TryLock() {
+			http.Error(w, "extension change in progress", http.StatusConflict)
+			return
+		}
+		defer s.hostPagesMu.Unlock()
 		if err := s.setHostPluginOn(targetName, body.Action == "enable"); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

@@ -273,25 +273,30 @@ func TestCompletedDownloadsRemainAvailableAfterVMStops(t *testing.T) {
 	}
 }
 
-func TestNativeSaveUsesAuthenticatedControllerAndPersistsChosenPath(t *testing.T) {
-	s := testServer(t)
+func serveFileController(t *testing.T, s *Server, handler http.Handler) {
+	t.Helper()
 	lock, err := desktopclient.OpenControllerLock(s.profile, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Close()
+	t.Cleanup(func() { lock.Close() })
 	if err := desktopclient.LockController(lock); err != nil {
 		t.Fatal(err)
 	}
-	defer desktopclient.UnlockController(lock)
-	server := httptest.NewServer(s.handler())
-	defer server.Close()
+	t.Cleanup(func() { desktopclient.UnlockController(lock) })
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
 	endpoint, _ := url.Parse(server.URL)
 	port, _ := strconv.Atoi(endpoint.Port())
 	s.origin = "http://localhost:" + endpoint.Port()
 	if err := writePrivate(filepath.Join(s.profile, "control.json"), desktopclient.ControlFile{Port: port, Token: s.token, PID: os.Getpid()}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestNativeSaveUsesAuthenticatedControllerAndPersistsChosenPath(t *testing.T) {
+	s := testServer(t)
+	serveFileController(t, s, s.handler())
 	directory, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

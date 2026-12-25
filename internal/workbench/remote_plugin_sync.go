@@ -129,6 +129,10 @@ func (s *Server) syncHostPlugin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "插件包校验失败："+err.Error(), http.StatusBadRequest)
 		return
 	}
+	if manifest.Contributes != nil && manifest.Contributes.HostBrowser != "" {
+		http.Error(w, "浏览器仅在本机工作台运行", http.StatusConflict)
+		return
+	}
 	if s.hostIsHeadless() && hostbridge.RequiresGUI(manifest) {
 		http.Error(w, "远程主机无图形桌面，不支持需要屏幕或键鼠权限的主机插件", http.StatusConflict)
 		return

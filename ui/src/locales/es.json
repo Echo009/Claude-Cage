@@ -3924,5 +3924,12 @@
   "可重试，已恢复的数据会保留。": "Puedes reintentarlo. Se conservarán los datos restaurados.",
   "仅添加账号，保留远端设备和网络。不传代理、项目或磁盘。15 分钟后或断开 SSH 时失效。": "Solo se añade la cuenta. Se mantienen el dispositivo y la red remotos. No se transfieren el proxy, los proyectos ni el disco. Caduca en 15 minutos o al desconectar SSH.",
   "请只向可信服务器发送登录数据。取消不会撤销网络更改。": "Envía los datos de inicio de sesión solo a servidores de confianza. Cancelar no revierte los cambios de red.",
-  "发送并导入": "Enviar e importar"
+  "发送并导入": "Enviar e importar",
+  "浏览器下载或校验失败，请检查主机网络和可用空间。": "No se pudo descargar o verificar el navegador. Comprueba la red del equipo y el espacio disponible.",
+  "网页未能打开，请检查地址和网络。": "No se pudo abrir la página. Comprueba la dirección y la conexión.",
+  "无法添加文件，请选择普通文件后重试。": "No se pudo añadir el archivo. Elige un archivo normal y vuelve a intentarlo.",
+  "临时文件，关闭浏览器前请另存为。": "Archivo temporal. Usa «Guardar como» antes de cerrar el navegador.",
+  "请先关闭部分标签页。": "Cierra primero algunas pestañas.",
+  "无法打开本机浏览器资料，请检查原目录和访问权限。": "No se pudo abrir el perfil del navegador local. Comprueba la carpeta original y los permisos de acceso.",
+  "内容过长，请分段输入。": "El contenido es demasiado largo. Introdúcelo por partes."
 }

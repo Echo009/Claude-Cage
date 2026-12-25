@@ -295,6 +295,7 @@ func TestRemotePluginAutoSyncIncrementalAndDataPreservation(t *testing.T) {
 	defer cancel()
 
 	localPlugins := filepath.Join(t.TempDir(), "plugins")
+	installBrowserManifest(t, localPlugins)
 	writeRemoteTestPlugin(t, localPlugins, "guest-ok", "1.2.0", hostbridge.KindGuest, []string{}, nil, "print('v2')\n")
 	writeRemoteTestPlugin(t, localPlugins, "host-cli", "0.5.0", hostbridge.KindHost, []string{"commands"}, []string{runtime.GOOS}, "print('cli')\n")
 	writeRemoteTestPlugin(t, localPlugins, "host-gui", "0.5.0", hostbridge.KindHost, []string{"screen"}, []string{runtime.GOOS}, "print('gui')\n")
@@ -320,8 +321,11 @@ func TestRemotePluginAutoSyncIncrementalAndDataPreservation(t *testing.T) {
 	if len(st.Synced) != 2 {
 		t.Fatalf("expected 2 synced plugins (guest-ok, host-cli), got %+v", st.Synced)
 	}
-	if len(st.Skipped) != 1 || st.Skipped[0].Name != "host-gui" {
-		t.Fatalf("expected host-gui skipped on headless remote, got %+v", st.Skipped)
+	if len(st.Skipped) != 2 || st.Skipped[0].Name != "camoucat" || st.Skipped[1].Name != "host-gui" {
+		t.Fatalf("expected local browser and GUI plugins skipped, got %+v", st.Skipped)
+	}
+	if _, err := os.Stat(filepath.Join(remote.hostPluginDir(), "camoucat")); !os.IsNotExist(err) {
+		t.Fatal("local browser was synced to another host")
 	}
 
 	// Verify remote-only plugin was preserved (incremental, non-destructive).

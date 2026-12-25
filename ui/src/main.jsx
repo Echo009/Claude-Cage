@@ -127,6 +127,8 @@ import { stopAndExit } from "./quit";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 
+const HostBrowser = React.lazy(() => import("./host-browser"));
+
 function readStoredProjectAppearances(key) {
   try { return readProjectAppearances(key); }
   catch { return {}; }
@@ -164,6 +166,7 @@ function App() {
   const [pluginSidebar, setPluginSidebar] = useState(false);
   // pluginView is the plugin page open in the workspace: "<plugin>/<view id>".
   const [pluginView, setPluginView] = useState("");
+  const [hostBrowserMounted, setHostBrowserMounted] = useState(false);
   // floatingPluginViews holds open floating plugin view keys in z-order (last is topmost).
   const [floatingPluginViews, setFloatingPluginViews] = useState([]);
   const [tailnetLogin, setTailnetLogin] = useState(null);
@@ -283,6 +286,7 @@ function App() {
   const [dropTarget, setDropTarget] = useState(null);
   const terminalControls = useRef(new Map());
   const pluginDesktopControl = useRef(null);
+  const hostBrowserControl = useRef(null);
   const handlePluginDesktopControl = useCallback((control) => {
     pluginDesktopControl.current = control;
   }, []);
@@ -404,6 +408,14 @@ function App() {
   const hostPlugins = useHostPlugins(pluginsAvailable && (pluginSidebar || managementPage === "plugins" ? true : "light"));
   const { pages, openPage, desktopAppPages } = pluginNavigation(pluginPages(hostPlugins), pluginView, status);
   const pluginDesktopOpen = managementPage === "plugin-view" && openPage?.kind === "desktop-app";
+  const hostBrowserPage = pages.find(page => page.kind === "host-browser");
+  const hostBrowserOpen = managementPage === "plugin-view" && openPage?.kind === "host-browser";
+  useEffect(() => {
+    if (!hostBrowserPage && hostBrowserMounted) {
+      setHostBrowserMounted(false);
+      if (managementPage === "plugin-view" && pluginView.startsWith("browser:")) setManagementPage("");
+    }
+  }, [hostBrowserPage, hostBrowserMounted, managementPage, pluginView]);
   const floatingPages = floatingPluginViews
     .map(key => pages.find(page => page.key === key && page.floating))
     .filter(Boolean);
@@ -425,6 +437,7 @@ function App() {
       setManagementPage("ssh-migration");
       return;
     }
+    if (page.kind === "host-browser") setHostBrowserMounted(true);
     setPluginView(page.key); setManagementPage("plugin-view");
     if (window.matchMedia("(max-width: 520px)").matches) setSidebarCollapsed(true);
   };
@@ -1726,6 +1739,8 @@ function App() {
       // Workbench shortcuts can stop the event before remote input sees it.
       window.dispatchEvent(new Event("cage-input-interrupted"));
       const targetEl = event.target instanceof Element ? event.target : null;
+      if (targetEl?.closest(".host-browser") && !dialog && !settingsOpen &&
+          (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "w") return;
       const inDesktopPane = Boolean(targetEl?.closest(".account-desktop-screen, .desktop-screen"));
       // A resuming CLI may still be preparing its terminal, leaving focus on
       // the document. Use the same terminal shortcuts as the pane header.
@@ -1822,6 +1837,7 @@ function App() {
         terminalChoice ||
         rename
       );
+      if (hostBrowserOpen && !blocked) return hostBrowserControl.current?.edit(command) || false;
       const target = resolveDesktopEditTarget({
         blocked,
         showHome,
@@ -1846,6 +1862,9 @@ function App() {
         if (!projectDialog && !rename && !dialog) openSettings();
         return;
       }
+      if (hostBrowserOpen && ["newTab", "closeTab"].includes(command) &&
+          !settingsOpen && !dialog && !safetyOpen && !document.querySelector('[role="dialog"]') &&
+          sendTabCommand(command)) return;
       if (storageRecovery && ["openProject", "newTab", "newTerminal"].includes(command)) {
         openSettings("project");
         return;
@@ -1951,6 +1970,7 @@ function App() {
     selectedProject,
     desktopOpen,
     pluginDesktopOpen,
+    hostBrowserOpen,
     viewingAccountDesktop,
     terminalChoice,
   ]);
@@ -2472,7 +2492,21 @@ function App() {
               </button>
             </div>
           )}
-          {managementPage && (
+          {hostBrowserMounted && hostBrowserPage && <React.Suspense fallback={null}>
+            <HostBrowser control={hostBrowserControl} key={clientConnectionId} page={hostBrowserPage} onStatus={notify}
+              open={hostBrowserOpen} visible={hostBrowserOpen && windowVisible && !settingsOpen && !safetyOpen && !dialog}
+              sidebarButton={sidebarButton()} network={network} ip={status.safety?.exit_ip || status.location?.ip}
+              busy={busy || Boolean(connectionError)}
+              onNetwork={() => {
+                if (running) setSafetyOpen(true);
+                else if (setupProxy) openSettings("network");
+                else if (status.local_vm_storage && (!account?.guest_system && guestSystem === undefined || !validGuestChoice(guestSystem))) {
+                  setManagementPage(""); setHome(true);
+                } else startEnvironment(guestSystem ? { guest_system: guestSystem.guest_system } : {});
+              }}
+              onClose={() => { setHostBrowserMounted(false); setManagementPage(""); }} />
+          </React.Suspense>}
+          {managementPage && !hostBrowserOpen && (
             <main className="management-page" aria-labelledby={managementPage + "-title"}>
               {!pluginDesktopOpen && (
                 <header className="chrome management-header">

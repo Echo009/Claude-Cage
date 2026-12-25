@@ -3924,5 +3924,12 @@
   "可重试，已恢复的数据会保留。": "Mar kale isku day. Xogta la soo celiyey way sii jiraysaa.",
   "仅添加账号，保留远端设备和网络。不传代理、项目或磁盘。15 分钟后或断开 SSH 时失效。": "Koontada keliya ayaa lagu darayaa. Qalabka iyo shabakadda seerfarku isma beddelayaan. Wakiilka, mashaariicda iyo diskiga lama dirayo. Wuxuu dhacayaa 15 daqiiqo kadib ama marka SSH go’o.",
   "请只向可信服务器发送登录数据。取消不会撤销网络更改。": "Xogta gelitaanka u dir keliya seerfar aad ku kalsoon tahay. Joojintu ma celinayso isbeddellada shabakadda.",
-  "发送并导入": "Dir oo soo deji"
+  "发送并导入": "Dir oo soo deji",
+  "浏览器下载或校验失败，请检查主机网络和可用空间。": "Soo dejinta ama xaqiijinta biraawsarka waa fashilantay. Hubi shabakadda kombiyuutarka iyo booska bannaan.",
+  "网页未能打开，请检查地址和网络。": "Bogga lama furi karin. Hubi cinwaanka iyo xiriirka shabakadda.",
+  "无法添加文件，请选择普通文件后重试。": "Faylka laguma darin. Dooro fayl caadi ah oo mar kale isku day.",
+  "临时文件，关闭浏览器前请另存为。": "Fayl ku meel gaar ah. Isticmaal “Ku kaydi magac kale” ka hor intaadan xirin biraawsarka.",
+  "请先关闭部分标签页。": "Marka hore xidh qaar ka mid ah tabyada.",
+  "无法打开本机浏览器资料，请检查原目录和访问权限。": "Lama furi karo xogta biraawsarka kombiyuutarka. Hubi galka asalka ah iyo oggolaanshaha gelitaanka.",
+  "内容过长，请分段输入。": "Qoraalku aad buu u dheer yahay. Qaybo u geli."
 }

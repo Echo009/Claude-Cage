@@ -46,6 +46,12 @@ func (target NativeFiles) open() (*Controller, ClientContext, error) {
 		c.Close()
 		return nil, ClientContext{}, err
 	}
+	// The picker authenticates separately from the web view. Its short-lived
+	// local file client needs the same desktop proof to answer a host chooser.
+	if view.Mode == "local" && !target.clientOnly {
+		origin, _ := url.Parse(c.Origin) // ConnectController checked the loopback origin.
+		c.SetTrustedViewCookie(origin)
+	}
 	return c, view, nil
 }
 

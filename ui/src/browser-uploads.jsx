@@ -6,7 +6,8 @@ import { Modal } from "./views";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 
-function uploadAction(request, name) {
+async function uploadAction(request, name) {
+  if (typeof request.respond === "function") return request.respond(name);
   const path = !request.target || request.target === "browser" ? `/browser/upload-${name}` : `/input/files/${name}`;
   return api(path, fileInputActionPayload(request));
 }

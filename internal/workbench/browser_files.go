@@ -25,39 +25,44 @@ func (s *Server) browserUpload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "每个文件不能超过 2 GB", 413)
 		return
 	}
-	s.mu.Lock()
-	ready, token := s.ready, s.credentials.Token
-	s.mu.Unlock()
-	if !ready {
-		http.Error(w, "环境尚未就绪", 409)
-		return
-	}
-	// Never accept a file without a live chooser owned by the remote browser.
-	snapshot, err := s.guestAPI(r.Context(), token, "GET", "/tabs", nil)
-	var state struct {
-		Uploads []struct {
-			ID string `json:"id"`
-		} `json:"uploads"`
-	}
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
-	}
-	if json.Unmarshal(snapshot, &state) != nil {
-		http.Error(w, "无法连接上传窗口", 502)
-		return
-	}
-	found := false
-	for _, upload := range state.Uploads {
-		if upload.ID == id {
-			found = true
+	files := s.browserFiles(r)
+	local := files != nil && files.HasUpload(id)
+	var token string
+	if !local {
+		s.mu.Lock()
+		ready := s.ready
+		token = s.credentials.Token
+		s.mu.Unlock()
+		if !ready {
+			http.Error(w, "环境尚未就绪", 409)
+			return
+		}
+		// Never accept a file without a live chooser owned by the remote browser.
+		snapshot, err := s.guestAPI(r.Context(), token, "GET", "/tabs", nil)
+		var state struct {
+			Uploads []struct {
+				ID string `json:"id"`
+			} `json:"uploads"`
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		if json.Unmarshal(snapshot, &state) != nil {
+			http.Error(w, "无法连接上传窗口", 502)
+			return
+		}
+		found := false
+		for _, upload := range state.Uploads {
+			if upload.ID == id {
+				found = true
+			}
+		}
+		if !found {
+			http.Error(w, "上传窗口已关闭，请重新点击网页上传按钮", 409)
+			return
 		}
 	}
-	if !found {
-		http.Error(w, "上传窗口已关闭，请重新点击网页上传按钮", 409)
-		return
-	}
-	query := url.Values{"id": {id}, "name": {name}}
 	r.Body = http.MaxBytesReader(w, r.Body, desktopclient.BrowserFileLimit)
 	prepared, err := transfermeta.Prepare(name, r.Body, r.ContentLength, s.transferOptions())
 	if err != nil {
@@ -68,6 +73,15 @@ func (s *Server) browserUpload(w http.ResponseWriter, r *http.Request) {
 	if prepared.Unclean {
 		w.Header().Set("X-Cage-Metadata-Warning", "metadata-may-remain")
 	}
+	if local {
+		if err = files.Stage(id, name, prepared.Body); err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		jsonReply(w, map[string]bool{"ok": true})
+		return
+	}
+	query := url.Values{"id": {id}, "name": {name}}
 	s.proxyBrowserFile(w, r, token, "POST", "/upload-file?"+query.Encode(), prepared.Body, prepared.Size)
 }
 
@@ -105,12 +119,17 @@ func (s *Server) proxyBrowserFile(w http.ResponseWriter, r *http.Request, token,
 	_, _ = io.Copy(w, response.Body)
 }
 
-func (s *Server) downloadInfo(ctx context.Context, id string) (desktopclient.BrowserDownloadInfo, error) {
+func (s *Server) downloadInfo(r *http.Request, id string) (desktopclient.BrowserDownloadInfo, error) {
 	if !desktopclient.BrowserFileID.MatchString(id) {
 		return desktopclient.BrowserDownloadInfo{}, errors.New("下载标识无效")
 	}
 	if saved, err := desktopclient.ReadSavedDownload(s.profile, id); err == nil {
 		return desktopclient.BrowserDownloadInfo{ID: id, Name: saved.Name, Path: saved.Path, State: "saved"}, nil
+	}
+	if files := s.browserFiles(r); files != nil {
+		if item, ok := files.Download(id); ok {
+			return item, nil
+		}
 	}
 	s.mu.Lock()
 	ready, token := s.ready, s.credentials.Token
@@ -118,7 +137,7 @@ func (s *Server) downloadInfo(ctx context.Context, id string) (desktopclient.Bro
 	if !ready {
 		return desktopclient.BrowserDownloadInfo{}, errors.New("请先启动环境或从已保存的位置打开文件")
 	}
-	item, err := s.guestDownloadInfo(ctx, token, id)
+	item, err := s.guestDownloadInfo(r.Context(), token, id)
 	if err != nil {
 		return desktopclient.BrowserDownloadInfo{}, err
 	}
@@ -186,12 +205,16 @@ func (s *Server) browserDownload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	item, err := s.downloadInfo(r.Context(), r.PathValue("id"))
+	item, err := s.downloadInfo(r, r.PathValue("id"))
 	if err != nil {
 		http.Error(w, err.Error(), 409)
 		return
 	}
 	if r.PathValue("action") != "content" {
+		// Save As copies the stream. Never offer a temporary path to open directly.
+		if item.State == "temporary" {
+			item.Path = ""
+		}
 		jsonReply(w, item)
 		return
 	}

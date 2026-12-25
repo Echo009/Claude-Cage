@@ -70,6 +70,9 @@ const urlHost = pattern => pattern.replace(/^[a-z]+:\/\//, "").replace(/\/.*$/, 
 function contributions(item) {
   const contributes = item?.contributes || {};
   const list = [];
+  if (contributes.host_browser === "camoucat") {
+    list.push({ key: "host-browser", icon: Globe2, title: translate("浏览器"), text: pluginText(item) });
+  }
   for (const app of contributes.desktop_apps || []) {
     list.push({ key: `app:${app.id}`, icon: Monitor, title: translate("应用「{0}」", app.title || app.id),
       text: translate("在环境中安装并运行厂商的官方桌面应用，默认使用最新版本，可在侧栏打开、更新或卸载。应用的登录与数据保留在环境里。") });
@@ -97,7 +100,7 @@ const contributionText = item => contributions(item).map(entry => entry.title).j
 // A legacy plugin declares one server. A page can also use MCP privately,
 // so only advertise Claude access for extensions after tool discovery.
 const hasServer = item => !item.contributes || Boolean(item.contributes.mcp_servers?.length);
-const hasWorkbenchUI = item => Boolean(item.contributes?.views?.length || item.contributes?.desktop_apps?.length);
+const hasWorkbenchUI = item => Boolean(item.contributes?.host_browser || item.contributes?.views?.length || item.contributes?.desktop_apps?.length);
 const pageNotice = item => item.contributes?.views?.length && hasServer(item) &&
   translate("扩展页面可以自动执行本插件的操作，不会逐次请求授权。");
 // Drafts and older remote workbenches can still include private page actions.
@@ -110,6 +113,7 @@ export function purposes(item) {
   const contributes = item.contributes || {};
   const list = [];
   if (offersClaudeTools(item)) list.push("Claude 工具");
+  if (contributes.host_browser) list.push("浏览器");
   if (contributes.views?.length) list.push("界面扩展");
   if (contributes.desktop_apps?.length) list.push("桌面应用");
   return list;
@@ -305,6 +309,7 @@ export function pluginEntries(model) {
   const offers = new Map();
   for (const item of view.catalog || []) offers.set(item.name, { ...item, source: "catalog" });
   for (const item of model.market?.entries || []) {
+    if (isRemoteClient() && item.name === "camoucat") continue;
     const bundled = offers.get(item.name);
     const downloads = entryDownloadCount(item.name, item.downloads, stats);
     const next = downloads > 0 ? { ...item, downloads, source: "market" } : { ...item, source: "market" };
@@ -404,6 +409,10 @@ export function pluginPages(model) {
   const pages = [];
   for (const plugin of model.view?.plugins || []) {
     if (plugin.enabled === false || !plugin.supported || plugin.problem || plugin.needs_settings) continue;
+    if (plugin.contributes?.host_browser === "camoucat" && !isRemoteClient()) {
+      pages.push({ key: "browser:camoucat", kind: "host-browser", plugin: plugin.name, title: pluginTitle(plugin),
+        icon: plugin.icon ? runtimeURL("/host-tools/icon?name=camoucat") : "" });
+    }
     for (const view of plugin.contributes?.views || []) {
       if (!view.url) continue;
       const title = !view.title || (plugin.display_name && view.title === plugin.display_name)

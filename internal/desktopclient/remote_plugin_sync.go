@@ -198,6 +198,10 @@ func (r *clientPluginSyncRunner) runOnce(ctx context.Context) (locked bool, busy
 		if err != nil || manifest.Name != name {
 			continue
 		}
+		if manifest.Contributes != nil && manifest.Contributes.HostBrowser != "" {
+			skipped = append(skipped, clientPluginSyncItem{Name: name, Version: manifest.Version, Reason: "浏览器仅在本机工作台运行"})
+			continue
+		}
 		if !hostbridge.SupportsPlatform(manifest, remoteManifest.Platform) {
 			skipped = append(skipped, clientPluginSyncItem{Name: name, Version: manifest.Version, Reason: "不支持远程主机系统（" + remoteManifest.Platform + "）"})
 			continue
