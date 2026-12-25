@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createWorkbench } from "./workbench-fixture.mjs";
+import { createWorkbench, importViewBase } from "./workbench-fixture.mjs";
 import { join } from "node:path";
 const dir = process.env.CAGE_IMPORT_PLUGIN_VIEW;
 if (!dir)
@@ -70,7 +70,7 @@ async function scenario(withRelays, single = false) {
           await request.fulfill({ json: { id: "start" } });
         });
       }
-      await page.route("**/import-test/*", async (route) => {
+      await page.route("**" + importViewBase + "*", async (route) => {
         const file = new URL(route.request().url()).pathname.split("/").at(-1);
         const body = await readFile(`${dir}/${file}`);
         await route.fulfill({
@@ -162,7 +162,7 @@ async function scenario(withRelays, single = false) {
                     {
                       id: "importer",
                       title: "容器迁移",
-                      url: "/import-test/index.html",
+                      url: importViewBase + "index.html",
                     },
                   ],
                 },
