@@ -144,25 +144,50 @@ type session struct {
 	err                           error
 }
 
+var errMissingInitialFrame = errors.New("browser opened a blank tab without a content frame")
+
 func browse(ctx context.Context, ws *websocket.Conn, in <-chan input, binary, root string, p cage.BrowserProxy, files *Files) error {
+	deadline := time.Now().Add(time.Minute)
+	newSession := func() *session {
+		return &session{files: files, ctx: ctx, ws: ws, language: p.Language, timezone: p.Timezone}
+	}
+	s := newSession()
+	err := s.run(in, binary, root, p, deadline, true)
+	if err != errMissingInitialFrame || ctx.Err() != nil || !time.Now().Before(deadline) {
+		return err
+	}
+	// run has already closed the old process and its temporary files.
+	// Keep the same gate lease and viewport without replaying user input.
+	next := newSession()
+	next.width, next.height, next.visible = s.width, s.height, s.visible
+	return next.run(in, binary, root, p, deadline, false)
+}
+
+func (s *session) missingInitialFrame() bool {
+	return s.lastState == nil && s.enabled == 3 && s.nextTab == 1 && s.active != nil &&
+		s.active.frame == "" && !s.active.ready && s.active.URL == ""
+}
+
+func (s *session) run(in <-chan input, binary, root string, p cage.BrowserProxy, deadline time.Time, first bool) error {
 	proc, err := start(binary, root, p)
 	if err != nil {
 		return err
 	}
 	defer proc.close()
-	dir, err := files.init(proc.scratch)
+	s.proc = proc
+	dir, err := s.files.init(proc.scratch)
 	if err != nil {
 		return err
 	}
-	defer files.close()
-	s := &session{files: files, ctx: ctx, proc: proc, ws: ws, language: p.Language, timezone: p.Timezone}
+	defer s.files.close()
 	// Install proxy authentication before accepting UI navigation. No protocol
 	// message or proxy secret ever goes back to the WebSocket.
 	s.call(nil, "Browser.enable", fields{"attachToDefaultContext": true})
 	s.call(nil, "Browser.setBrowserProxy", fields{"type": "http", "host": "127.0.0.1", "port": p.Port, "username": "proxy", "password": p.Token, "bypass": []string{}})
 	s.call(nil, "Browser.setDownloadOptions", fields{"downloadOptions": fields{"behavior": "saveToDisk", "downloadsDir": dir}})
 	// The first launch can also include platform code checks or translation.
-	startup := time.NewTimer(60 * time.Second)
+	startup := time.NewTimer(time.Until(deadline))
+	var initialFrame <-chan time.Time
 	defer startup.Stop()
 	defer s.cast.stopTimer()
 	for s.err == nil {
@@ -173,8 +198,13 @@ func browse(ctx context.Context, ws *websocket.Conn, in <-chan input, binary, ro
 			inputs = nil
 		}
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-s.ctx.Done():
+			return s.ctx.Err()
+		case <-initialFrame:
+			if s.missingInitialFrame() {
+				return errMissingInitialFrame
+			}
+			continue
 		case <-startup.C:
 			return errors.New("browser startup timed out")
 		case <-s.cast.wakeup():
@@ -199,8 +229,16 @@ func browse(ctx context.Context, ws *websocket.Conn, in <-chan input, binary, ro
 				continue
 			}
 		}
+		// On Windows the launcher can acknowledge all setup calls and attach a
+		// target without ever attaching its main frame. Reloading or opening a
+		// new tab in that process also stalls. Allow one fresh launch only in
+		// this state, before the first page becomes interactive.
+		if first && initialFrame == nil && s.missingInitialFrame() {
+			initialFrame = time.After(5 * time.Second)
+		}
 		if s.usable() {
 			if s.lastState == nil {
+				initialFrame = nil
 				startup.Stop()
 			}
 			s.syncCast()
