@@ -9,15 +9,19 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func testBrowserPipes() (*os.File, *os.File) {
+	get := windows.NewLazySystemDLL("ucrtbase.dll").NewProc("_get_osfhandle")
+	rd, _, _ := get.Call(3)
+	wr, _, _ := get.Call(4)
+	return os.NewFile(rd, "read"), os.NewFile(wr, "write")
+}
+
 // The Windows Firefox launcher looks up CRT file descriptors 3 and 4 before
 // it starts the browser. A second launch can skip this step after a crash.
 // Exercise the same CRT calls in a child, without a previously used install.
 func TestWindowsBrowserLauncherPipes(t *testing.T) {
 	if os.Args[len(os.Args)-1] == "pipe-child" {
-		get := windows.NewLazySystemDLL("ucrtbase.dll").NewProc("_get_osfhandle")
-		rd, _, _ := get.Call(3)
-		wr, _, _ := get.Call(4)
-		input, output := os.NewFile(rd, "read"), os.NewFile(wr, "write")
+		input, output := testBrowserPipes()
 		var b [4]byte
 		if _, err := io.ReadFull(input, b[:]); err != nil || string(b[:]) != "ping" {
 			t.Fatal("launcher cannot read command", err)

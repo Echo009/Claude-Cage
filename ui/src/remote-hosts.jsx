@@ -297,8 +297,11 @@ function Environment({ context, refresh, children }) {
       ++serial.current;
     };
   }, [load]);
+  // Closing the confirmation during a switch must not restart polling in the
+  // outgoing page. Both the chooser and the dialog use the same local status.
+  const showLocalStatus = showHosts || Boolean(decision);
   useEffect(() => {
-    if (!gateway || (local && !showHosts && !decision)) return;
+    if (!gateway || (local && !showLocalStatus)) return;
     let live = true,
       timer;
     async function poll() {
@@ -310,7 +313,7 @@ function Environment({ context, refresh, children }) {
       live = false;
       clearTimeout(timer);
     };
-  }, [gateway, local, showHosts, decision, readLocal]);
+  }, [gateway, local, showLocalStatus, readLocal]);
   useEffect(() => {
     if (!ready && !defaultLocal && !acknowledged.current && nativeAvailable()) {
       native("workbenchReady")

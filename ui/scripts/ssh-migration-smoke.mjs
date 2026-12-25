@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createWorkbench } from "./workbench-fixture.mjs";
+import { createWorkbench, importViewBase } from "./workbench-fixture.mjs";
 
 const host = {
   id: "trusted",
@@ -30,10 +30,15 @@ const client = {
   connection: { state: "connected" },
 };
 let sent = 0;
+let departingReads = 0;
+let remotePage = false;
 const { page, browser, errors } = await createWorkbench({
   clientContext: client,
   waitForReady: false,
   beforeNavigate: async (page, state) => {
+    page.on("framenavigated", frame => {
+      if (frame === page.mainFrame() && client.mode === "remote") remotePage = true;
+    });
     Object.assign(state.status, {
       local_vm_storage: true,
       ready: true,
@@ -60,7 +65,7 @@ const { page, browser, errors } = await createWorkbench({
                   {
                     id: "importer",
                     title: "容器迁移",
-                    url: "/import-test/index.html",
+                    url: importViewBase + "index.html",
                   },
                 ],
               },
@@ -71,7 +76,7 @@ const { page, browser, errors } = await createWorkbench({
         },
       }),
     );
-    await page.route("**/import-test/index.html", (route) =>
+    await page.route("**" + importViewBase + "index.html", (route) =>
       route.fulfill({ contentType: "text/html", body: "<h1>容器迁移</h1>" }),
     );
     const id = "c".repeat(24);
@@ -100,11 +105,12 @@ const { page, browser, errors } = await createWorkbench({
     await page.route("**/api/client/hosts", (route) =>
       route.fulfill({ json: { hosts: [host] } }),
     );
-    await page.route("**/api/client/local-status", (route) =>
-      route.fulfill({
+    await page.route("**/api/client/local-status", (route) => {
+      if (client.mode === "remote" && !remotePage) departingReads++;
+      return route.fulfill({
         json: { known: true, service_running: true, running: true },
-      }),
-    );
+      });
+    });
     await page.route("**/api/client/candidate", (route) => {
       client.candidate = { mode: "remote", id: "verified", connection };
       return route.fulfill({ json: client.candidate });
@@ -176,6 +182,8 @@ try {
   await page.getByRole("heading", { name: "已导入" }).waitFor();
   await page.getByText("等待首次启动").waitFor();
   assert.equal(sent, 3);
+  assert.equal(remotePage, true);
+  assert.equal(departingReads, 0, "the outgoing workbench must stop polling after switch confirmation");
   assert.deepEqual(errors, []);
   await click("返回工作台");
 } catch (e) {

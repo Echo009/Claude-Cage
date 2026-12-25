@@ -2,6 +2,10 @@
 import { createRequire } from "node:module";
 import { defaultAppearance, presets } from "../src/appearance-state.mjs";
 const require = createRequire(import.meta.url);
+
+// Production workbenches allow frames only in the plugin view directory.
+export const importViewBase = "/plugin-views/environment-import/" + "0".repeat(32) + "/importer/";
+
 export async function createWorkbench({
   viewport = { width: 1280, height: 850 },
   recordVideo,
