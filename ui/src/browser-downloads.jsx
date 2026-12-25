@@ -214,6 +214,7 @@ export function BrowserDownloads({
   ready,
   onStatus,
   menu = false,
+  sessionOnly = false,
   anchorRef,
 }) {
   const tr = useTranslation();
@@ -234,7 +235,7 @@ export function BrowserDownloads({
       anchor?.focus();
     };
     const position = () => {
-      const toolbar = anchor?.closest(".navigation-row");
+      const toolbar = anchor?.closest(".navigation-row, .hb-header");
       const bounds = toolbar?.getBoundingClientRect();
       const width = content.getBoundingClientRect().width;
       const top = Math.min(
@@ -273,7 +274,9 @@ export function BrowserDownloads({
       window.removeEventListener("resize", position);
     };
   }, [open, anchorRef]);
+  const readSaved = !sessionOnly || downloads.length > 0;
   useEffect(() => {
+    if (!readSaved) return;
     const refresh = () =>
       api("/browser/files/saved")
         .then((value) => setSaved(Array.isArray(value) ? value : []))
@@ -281,7 +284,7 @@ export function BrowserDownloads({
     refresh();
     window.addEventListener("cage-download-saved", refresh);
     return () => window.removeEventListener("cage-download-saved", refresh);
-  }, [open]);
+  }, [open, readSaved]);
   const items = downloads.map((item) => {
     const local = saved.find((entry) => entry.id === item.id);
     return local
@@ -295,12 +298,16 @@ export function BrowserDownloads({
         }
       : item;
   });
-  for (const item of saved)
-    if (!items.some((entry) => entry.id === item.id))
-      items.push({ ...item, localSaved: true, state: "saved" });
+  if (!sessionOnly) {
+    for (const item of saved)
+      if (!items.some((entry) => entry.id === item.id))
+        items.push({ ...item, localSaved: true, state: "saved" });
+  }
+  const unsaved = items.some((item) => item.state === "temporary");
   const failed = items.some((item) => item.state === "failed" || item.openError);
   const labels = {
     downloading: "正在下载",
+    temporary: "临时文件，关闭浏览器前请另存为。",
     saving: remote ? "正在保存到云端" : "正在保存到本机",
     saved: remote ? "已保存到云端" : "已保存到本机",
     failed: "保存失败",
@@ -324,7 +331,7 @@ export function BrowserDownloads({
         onClick={() => setOpen((value) => !value)}
       >
         <ArrowDownToLine size={16} />
-        {failed && !menu && <span className="browser-download-warning" aria-hidden="true" />}
+        {(failed || unsaved) && !menu && <span className={failed ? "browser-download-warning" : "browser-download-warning hb-unsaved"} aria-hidden="true" />}
         {menu && <span>{tr("下载")}</span>}
       </button>
       {open &&
@@ -399,7 +406,7 @@ export function BrowserDownloads({
                     )}
                     {item.error && <p role="status">{item.error}</p>}
                     {item.openError && <p role="status">{item.openError}</p>}
-                    {(item.state === "saved" || item.retryable) && (
+                    {(item.state === "saved" || item.state === "temporary" || item.retryable) && (
                       <div className="download-actions">
                         {(item.state === "saved" ||
                           item.target !== "desktop") && (

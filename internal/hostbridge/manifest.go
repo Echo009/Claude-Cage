@@ -21,6 +21,9 @@ type Engines struct {
 
 // Contributes lists what a plugin adds.
 type Contributes struct {
+	// HostBrowser selects a built-in engine adapter. The plugin cannot
+	// supply executable paths, proxy settings, page code or browser flags.
+	HostBrowser string       `json:"hostBrowser,omitempty"`
 	MCPServers  []MCPServer  `json:"mcpServers,omitempty"`
 	Views       []View       `json:"views,omitempty"`
 	URIHandlers []URIHandler `json:"uriHandlers,omitempty"`
@@ -68,6 +71,7 @@ func ValidSettingValue(value string) bool {
 // reads settings and view presentation fields; older ones reject manifests that
 // have them. 0.2.0 shipped before view presentation existed.
 var (
+	hostBrowserSince   = [3]int{0, 2, 9}
 	settingsSince      = [3]int{0, 2, 0}
 	floatingViewsSince = [3]int{0, 2, 1}
 )
@@ -160,8 +164,9 @@ type URIHandler struct {
 
 // Kinds of plugin: where its programs run.
 const (
-	KindHost  = "host"
-	KindGuest = "guest"
+	HostBrowserName = "camoucat"
+	KindHost        = "host"
+	KindGuest       = "guest"
 )
 
 var (
@@ -285,6 +290,20 @@ func (m *Manifest) check() error {
 	case m.Kind == KindGuest && len(m.Platforms) > 0:
 		return fmt.Errorf("platforms is for host plugins")
 	}
+	if c := m.Contributes; c.HostBrowser != "" {
+		if c.HostBrowser != HostBrowserName || m.Name != HostBrowserName || m.Kind != KindHost ||
+			len(c.MCPServers)+len(c.Views)+len(c.DesktopApps)+len(c.Settings)+len(c.URIHandlers)+len(m.ActivationEvents) > 0 {
+			return fmt.Errorf("hostBrowser requires the standalone Camoucat host plugin")
+		}
+		for _, permission := range []string{"commands", "network", "files"} {
+			if !slices.Contains(m.Permissions, permission) {
+				return fmt.Errorf("hostBrowser requires %s permission", permission)
+			}
+		}
+		if floor, ok := engineFloor(m.Engines.Cage); !ok || slices.Compare(floor[:], hostBrowserSince[:]) < 0 {
+			return fmt.Errorf("hostBrowser needs engines.cage >= 0.2.9")
+		}
+	}
 	var servers, views, schemes []string
 	for _, server := range m.Contributes.MCPServers {
 		switch {
@@ -383,6 +402,9 @@ func (m Manifest) requiredEngineFloor() [3]int {
 		}
 	}
 	if m.Contributes != nil {
+		if m.Contributes.HostBrowser != "" {
+			bump(hostBrowserSince)
+		}
 		if len(m.Contributes.Settings) > 0 {
 			bump(settingsSince)
 		}

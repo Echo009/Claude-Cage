@@ -64,6 +64,7 @@ type hostPluginView struct {
 
 // hostContributesView is what a plugin adds, as far as the page shows it.
 type hostContributesView struct {
+	HostBrowser string           `json:"host_browser,omitempty"`
 	Views       []hostViewView   `json:"views"`
 	URIHandlers []hostSchemeView `json:"uri_handlers"`
 	MCPServers  []hostServerView `json:"mcp_servers"`
@@ -105,7 +106,7 @@ func hostContributes(c *hostbridge.Contributes) *hostContributesView {
 	if c == nil {
 		return nil
 	}
-	view := &hostContributesView{Views: []hostViewView{}, URIHandlers: []hostSchemeView{}, MCPServers: []hostServerView{}, DesktopApps: []hostAppView{}}
+	view := &hostContributesView{HostBrowser: c.HostBrowser, Views: []hostViewView{}, URIHandlers: []hostSchemeView{}, MCPServers: []hostServerView{}, DesktopApps: []hostAppView{}}
 	for _, page := range c.Views {
 		urls := page.OpenURLs
 		if urls == nil {
@@ -315,6 +316,7 @@ func (s *Server) setAsideHostPlugin(name string) (string, error) {
 		return "", err
 	}
 	target := filepath.Join(aside, name+"-"+time.Now().Format("20060102-150405"))
+	s.stopHostBrowser(name)
 	return target, os.Rename(source, target)
 }
 
@@ -417,6 +419,9 @@ func (s *Server) recordHostPluginOn(name string, on bool) error {
 	s.mu.Lock()
 	s.preferences.HostPluginsOff = next.HostPluginsOff
 	s.mu.Unlock()
+	if !on {
+		s.stopHostBrowser(name)
+	}
 	return nil
 }
 

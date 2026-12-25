@@ -643,12 +643,13 @@ func (s *Server) fileInputUpload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "文件名或上传目标无效", 400)
 		return
 	}
-	if !s.fileTargetReady(target, id) {
-		http.Error(w, "文件目标已关闭或环境尚未就绪", 409)
+	if target == "browser" {
+		// The host browser owns its chooser independently of guest readiness.
+		s.browserUpload(w, r)
 		return
 	}
-	if target == "browser" {
-		s.browserUpload(w, r)
+	if !s.fileTargetReady(target, id) {
+		http.Error(w, "文件目标已关闭或环境尚未就绪", 409)
 		return
 	}
 	if r.ContentLength > desktopclient.BrowserFileLimit {

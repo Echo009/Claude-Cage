@@ -128,6 +128,10 @@ func StartGateControl(configPath, instanceDir string, gate *EgressGate) (func(),
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
+		if r.Method == http.MethodPost && r.URL.Path == "/browser-proxy" {
+			serveBrowserProxy(w, r, gate)
+			return
+		}
 		var operationError error
 		if r.Method == "POST" && r.URL.Path == "/control" {
 			var command gateCommand
@@ -304,11 +308,16 @@ func OpenGateClient(instanceDir string) (*GateClient, error) {
 	return &GateClient{record: record}, nil
 }
 
+func (c *GateClient) transport() *http.Transport {
+	return &http.Transport{Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 5 * time.Second,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", c.record.Socket)
+		}}
+}
+
 func (c *GateClient) request(ctx context.Context, command *gateCommand) (GateStatus, error) {
 	var state GateStatus
-	transport := &http.Transport{Proxy: nil, DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", c.record.Socket)
-	}}
+	transport := c.transport()
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("gate redirect refused") }}
 	method, path := "GET", "/status"

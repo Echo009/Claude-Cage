@@ -20,6 +20,10 @@ import (
 // It never uses host DNS or a direct transport, and exposes no gate controls.
 // token is a dedicated workload credential, not the upstream proxy credential.
 func GateProxy(gate *EgressGate, token string) (http.Handler, error) {
+	return gateProxy(context.Background(), gate, token)
+}
+
+func gateProxy(lifetime context.Context, gate *EgressGate, token string) (http.Handler, error) {
 	if len(token) != 64 || strings.Trim(token, "0123456789abcdef") != "" {
 		return nil, errors.New("invalid workload proxy credential")
 	}
@@ -27,6 +31,9 @@ func GateProxy(gate *EgressGate, token string) (http.Handler, error) {
 	// Existing remote sessions may still have the previous username in their environment.
 	legacyAuthorization := []byte("Basic " + base64.StdEncoding.EncodeToString([]byte("cage:"+token)))
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		if ctx.Err() != nil {
+			return nil, ErrGateClosed
+		}
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, ErrGateClosed
@@ -36,6 +43,9 @@ func GateProxy(gate *EgressGate, token string) (http.Handler, error) {
 			return nil, ErrGateClosed
 		}
 		if ip, err := netip.ParseAddr(host); err == nil {
+			if ip.Unmap().String() == DiagnosticHost {
+				return nil, ErrGateClosed
+			}
 			return gate.DialContext(ctx, "tcp", netip.AddrPortFrom(ip, uint16(p)).String())
 		}
 		if _, ok := dns.IsDomainName(host); !ok {
@@ -47,7 +57,7 @@ func GateProxy(gate *EgressGate, token string) (http.Handler, error) {
 			return nil, ErrGateClosed
 		}
 		for _, rr := range reply.Answer {
-			if record, ok := rr.(*dns.A); ok {
+			if record, ok := rr.(*dns.A); ok && record.A.String() != DiagnosticHost {
 				connection, err := gate.DialContext(ctx, "tcp", net.JoinHostPort(record.A.String(), port))
 				if err == nil {
 					return connection, nil
@@ -87,6 +97,10 @@ func GateProxy(gate *EgressGate, token string) (http.Handler, error) {
 				return
 			}
 			defer client.Close()
+			// http.Server.Close does not own hijacked connections. Revoke these
+			// as soon as the browser session is closed, even on an idle tunnel.
+			stop := context.AfterFunc(lifetime, func() { _ = upstream.Close(); _ = client.Close() })
+			defer stop()
 			_ = client.SetDeadline(time.Time{})
 			if _, err = buffer.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 				return

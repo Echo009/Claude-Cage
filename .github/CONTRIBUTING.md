@@ -73,6 +73,7 @@ Issue 按涉及的主机系统带有三个标签：`macOS 主机`、`Windows 主
 | 打开本机文件、通知与询问 | `internal/workbench/desktop_file_open.go`、`internal/desktop` | `desktop_file_open_unix.go` | `desktop_file_open_windows.go` | `desktop_file_open_unix.go` |
 | 按 Agent 活动防止空闲休眠 | `ui/src/agent-awake-settings.jsx`、`internal/workbench` | 本地虚拟机，`internal/keepawake/keepawake_darwin.go` | 不适用（仅 macOS 本地虚拟机） | 不适用（仅 macOS 本地虚拟机） |
 | 宿主资源度量 | `internal/cage/resources.go` | `internal/host/memory_darwin.go` | `memory_windows.go` | `memory_linux.go` |
+| 主机浏览器 | `ui/src/host-browser.jsx`、`internal/workbench/host_browser.go`、`internal/cage/browser_proxy.go`、`internal/hostbrowser` | `pipe_unix.go`（Apple Silicon、Intel） | `pipe_windows.go`（继承管道句柄） | `pipe_unix.go` |
 | 主机模式同步与后台命令的调度 | `internal/hostbridge/command.go`、`jobs.go` | `shell_unix.go`（taskpolicy，utility） | `shell_windows.go`（Below Normal） | `shell_unix.go`（nice +5） |
 | 代理核心的网卡与路由 | `internal/managedproxy/interface.go` | `platform_other.go` | `platform_windows.go`、`physical_interface_windows.go` | `platform_linux.go`、`interface_linux.go` |
 | 虚拟机驱动 | `internal/vm`、`third_party/lima/pkg/driver/qemu` | vz（Apple Silicon）、QEMU + HVF（Intel） | QEMU + WHPX（`cpu_windows_amd64.go`） | QEMU + KVM |

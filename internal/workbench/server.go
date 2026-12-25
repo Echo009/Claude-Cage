@@ -112,9 +112,10 @@ type Server struct {
 	projectShares                                    map[string]*projectShare
 	hostCLIUses                                      map[*hostCLIUse]bool
 	hostCLIBrowser                                   hostCLIFocus
-	hostPagesMu                                      sync.Mutex // serialize page startup with plugin changes; lock after op (if needed), before mu
-	hostPages                                        *hostTools // local page services, owned by the workbench
-	hostTools                                        *hostTools // environment plugins and Claude connection
+	localBrowser                                     *localBrowser // protected by hostPagesMu
+	hostPagesMu                                      sync.Mutex    // serialize page startup with plugin changes; lock after op (if needed), before mu
+	hostPages                                        *hostTools    // local page services, owned by the workbench
+	hostTools                                        *hostTools    // environment plugins and Claude connection
 	hostToolsRemoved                                 bool
 	hostMarket                                       hostMarketCache
 	hostMarketStats                                  hostMarketStatsCache
@@ -339,6 +340,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("GET /api/host/interfaces", s.hostInterfaces)
 	mux.HandleFunc("GET "+controlapi.SSHImportPath, s.receiveSSHMigration)
 	mux.HandleFunc("POST "+controlapi.SSHImportPath, s.receiveSSHMigration)
+	mux.HandleFunc("GET "+desktopclient.HostBrowserPath, s.hostBrowser)
 	mux.HandleFunc("GET /api/host-tools", s.getHostTools)
 	mux.HandleFunc("POST /api/host-tools", s.setHostTools)
 	mux.HandleFunc("POST "+controlapi.HostViewCallPath, s.callHostTool)

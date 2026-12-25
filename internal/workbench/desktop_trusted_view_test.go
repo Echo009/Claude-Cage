@@ -126,7 +126,7 @@ func TestDesktopEntryWindowCanManageRemotePlugins(t *testing.T) {
 	}
 }
 
-func TestLocalGatewayChecksApprovalWindowBeforeForwarding(t *testing.T) {
+func TestLocalGatewayChecksTrustedWindowBeforeForwarding(t *testing.T) {
 	var forwarded atomic.Int32
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		forwarded.Add(1)
@@ -148,9 +148,9 @@ func TestLocalGatewayChecksApprovalWindowBeforeForwarding(t *testing.T) {
 	browser := launchWindowSession(t, s, `{"token":"`+s.token+`"}`)
 	window := launchWindowSession(t, s, `{"token":"`+s.token+`","trusted_view":true}`)
 
-	for _, path := range []string{"events", "example"} {
+	for _, path := range []string{"/api/host-tools/approvals/events", "/api/host-tools/approvals/example", desktopclient.HostBrowserPath} {
 		method := http.MethodGet
-		if path != "events" {
+		if strings.HasSuffix(path, "/example") {
 			method = http.MethodPost
 		}
 		for _, tc := range []struct {
@@ -164,7 +164,7 @@ func TestLocalGatewayChecksApprovalWindowBeforeForwarding(t *testing.T) {
 			{"window", window, "", http.StatusNoContent},
 		} {
 			t.Run(path+"/"+tc.name, func(t *testing.T) {
-				r := httptest.NewRequest(method, s.origin+"/api/host-tools/approvals/"+path, nil)
+				r := httptest.NewRequest(method, s.origin+path, nil)
 				r.Header.Set("Origin", s.origin)
 				r.Header.Set(desktopclient.ConnectionHeader, target.Id)
 				r.Header.Set(desktopclient.JobInitiatorHeader, tc.initiator)
@@ -179,7 +179,7 @@ func TestLocalGatewayChecksApprovalWindowBeforeForwarding(t *testing.T) {
 			})
 		}
 	}
-	if got := forwarded.Load(); got != 2 {
-		t.Fatalf("forwarded %d requests, want only the two window requests", got)
+	if got := forwarded.Load(); got != 3 {
+		t.Fatalf("forwarded %d requests, want only the three window requests", got)
 	}
 }
