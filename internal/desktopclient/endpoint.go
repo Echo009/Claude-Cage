@@ -21,7 +21,8 @@ type State struct {
 }
 
 type Endpoint struct {
-	Updater appupdate.Updater
+	PrepareMigration func(context.Context, MigrationSelection) (*PreparedMigration, error)
+	Updater          appupdate.Updater
 	*State
 	Remote                                   *Gateway
 	Profile, ConfigPath, AppUpdateConfigPath string

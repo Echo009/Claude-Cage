@@ -3907,5 +3907,22 @@
   "新窗口使用独立的账号和磁盘，复用可用的系统镜像。关闭后可在这里重新打开。": "La nouvelle fenêtre a ses propres comptes et son propre disque. Elle réutilise l’image système disponible. Vous pouvez la rouvrir ici.",
   "包含订阅链接、节点凭据和线路。请在分身中确认并应用，后续修改互不影响。": "Inclut les liens d’abonnement, les identifiants des nœuds et les itinéraires. Confirmez et appliquez dans le clone. Les modifications ultérieures sont indépendantes.",
   "此分身名称已使用，请换一个名称": "Ce nom est déjà pris. Choisissez-en un autre.",
-  "分身已保留，未能打开窗口。请从列表重新打开。": "Clone enregistré, mais la fenêtre ne s’est pas ouverte. Rouvrez-la depuis la liste."
+  "分身已保留，未能打开窗口。请从列表重新打开。": "Clone enregistré, mais la fenêtre ne s’est pas ouverte. Rouvrez-la depuis la liste.",
+  "容器迁移": "Migration du conteneur",
+  "迁移到 SSH 主机": "Migrer vers un hôte SSH",
+  "请更新远端 Cage 后再迁移。": "Mettez à jour Cage sur le serveur avant la migration.",
+  "连接后选择要迁移的本机账号。": "Après la connexion, choisissez le compte local à migrer.",
+  "选择要迁移的本机账号": "Choisissez le compte local à migrer",
+  "准备并切换到远端": "Préparer et passer au serveur",
+  "请先保存工作。浏览器和 Desktop 会短暂关闭后重新打开。本机容器保持运行，确认后才发送。": "Enregistrez votre travail. Le navigateur et Desktop se fermeront puis se rouvriront. Le conteneur local restera actif. L’envoi nécessite votre confirmation.",
+  "未包含": "Non inclus",
+  "已保留": "Conservé",
+  "等待首次启动": "En attente du premier lancement",
+  "部分数据尚未恢复": "Restauration partielle",
+  "确认发送到远端": "Confirmer l’envoi au serveur",
+  "请在远端核对登录状态，可能需要重新登录。": "Vérifiez la session sur le serveur. Vous devrez peut-être vous reconnecter.",
+  "可重试，已恢复的数据会保留。": "Réessayez. Les données restaurées seront conservées.",
+  "仅添加账号，保留远端设备和网络。不传代理、项目或磁盘。15 分钟后或断开 SSH 时失效。": "Seul le compte est ajouté. L’appareil et le réseau distants restent inchangés. Le proxy, les projets et le disque sont exclus. Expire après 15 minutes ou à la déconnexion SSH.",
+  "请只向可信服务器发送登录数据。取消不会撤销网络更改。": "Envoyez vos données de connexion uniquement à un serveur de confiance. L’annulation conserve les changements réseau.",
+  "发送并导入": "Envoyer et importer"
 }

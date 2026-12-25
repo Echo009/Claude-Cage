@@ -76,6 +76,7 @@ export function savedHopsFromProxy(proxy) {
 // Single-node mode has no relays; its old exit must not become a transit hop.
 export function routeWithImportedExit(proxy, exitID) {
   const saved = savedHopsFromProxy(proxy);
+  if (!exitID && saved.at(-1).node_id) return saved;
   const relays = saved.length > 1 ? saved.slice(0, -1) : [relayHop()];
   const exit = exitID || saved.at(-1).node_id;
   return sanitizeRelayHopAfterExitChange([...relays, nodeHop(exit)], exit);
